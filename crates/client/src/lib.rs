@@ -104,8 +104,8 @@ pub use store::SavedAccount;
 pub use session::set_startup_status;
 
 use model::{
-    AppId, ChatGroup, ChatGroupMember, ChatMessage, ChatRoomChannel, ChatRoomId, GroupBanInfo, GroupChatId, GroupInviteInfo, GroupInviteLink,
-    GroupInviteRef, GroupMessage, OwnedApp, Persona, PersonaState, ProfileInfo, Relationship, SteamId,
+    AppId, ChatGroup, ChatGroupMember, ChatMessage, ChatRoomChannel, ChatRoomId, GroupBanInfo, GroupChange, GroupChatId, GroupInviteInfo, GroupInviteLink,
+    GroupInviteRef, GroupInvited, GroupMessage, OwnedApp, Persona, PersonaState, ProfileInfo, Relationship, SteamId,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -271,9 +271,14 @@ pub enum Command {
     LoadGroupInviteLinks { group_id: GroupChatId },
     DeleteGroupInviteLink { group_id: GroupChatId, code: String },
     ResolveGroupInvite { invite: GroupInviteRef },
+    /// `expiration_secs`: how long they cannot come back.
     KickGroupMember { group_id: GroupChatId, steam_id: SteamId, expiration_secs: i32 },
     BanGroupMember { group_id: GroupChatId, steam_id: SteamId, ban: bool },
     LoadGroupBanList { group_id: GroupChatId },
+    LoadGroupInvited { group_id: GroupChatId },
+    /// Roles, their rights, who has them, the order of the channels, what a group tells of.
+    ChangeGroup { group_id: GroupChatId, change: GroupChange },
+    SetGroupPicture { group_id: GroupChatId, picture: ChatPicture },
     UpdateGroupReaction { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
     /// Asks who gave a reaction in a group, for the first few of them.
     LoadReactors { group_id: GroupChatId, reaction: GroupReaction, reaction_type: i32 },
@@ -677,6 +682,9 @@ impl std::fmt::Debug for Command {
             Command::KickGroupMember { group_id, steam_id, expiration_secs } => f.debug_struct("KickGroupMember").field("group_id", group_id).field("steam_id", steam_id).field("expiration_secs", expiration_secs).finish(),
             Command::BanGroupMember { group_id, steam_id, ban } => f.debug_struct("BanGroupMember").field("group_id", group_id).field("steam_id", steam_id).field("ban", ban).finish(),
             Command::LoadGroupBanList { group_id } => f.debug_struct("LoadGroupBanList").field("group_id", group_id).finish(),
+            Command::LoadGroupInvited { group_id } => f.debug_struct("LoadGroupInvited").field("group_id", group_id).finish(),
+            Command::ChangeGroup { group_id, change } => f.debug_struct("ChangeGroup").field("group_id", group_id).field("change", change).finish(),
+            Command::SetGroupPicture { group_id, picture } => f.debug_struct("SetGroupPicture").field("group_id", group_id).field("picture", picture).finish(),
             Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateGroupReaction").field("group_id", group_id).field("chat_id", chat_id).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
             Command::LoadReactors { group_id, reaction, reaction_type } => f.debug_struct("LoadReactors").field("group_id", group_id).field("reaction", reaction).field("reaction_type", reaction_type).finish(),
             Command::DeleteGroupMessages { group_id, chat_id, messages } => f.debug_struct("DeleteGroupMessages").field("group_id", group_id).field("chat_id", chat_id).field("messages", messages).finish(),
@@ -1012,6 +1020,10 @@ pub enum Event {
     GroupInviteResolved { key: String, result: Result<GroupInviteInfo, String> },
     GroupInviteLinks { group_id: GroupChatId, result: Result<Vec<GroupInviteLink>, String> },
     GroupBanList { group_id: GroupChatId, result: Result<Vec<GroupBanInfo>, String> },
+    GroupInvited { group_id: GroupChatId, result: Result<Vec<GroupInvited>, String> },
+    /// Steam has made the change, or why not.
+    GroupChanged { group_id: GroupChatId, change: GroupChange, result: Result<(), String> },
+    GroupPictureSet { group_id: GroupChatId, result: Result<(), String> },
     GroupMemberSearch { group_id: GroupChatId, results: Vec<Persona> },
     /// Your Steam level.
     Level(u32),

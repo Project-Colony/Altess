@@ -13,7 +13,7 @@ use extensions::Action;
 use i18n::t;
 use model::voice::VoiceOp;
 use model::{
-    ChatGroup, ChatGroupMember, ChatRoomId, GroupChatId, GroupInviteRef, GroupMessage, GroupServerMessage, Persona, PersonaState, SteamId, art,
+    ChatGroup, ChatGroupMember, ChatRight, ChatRoomId, GroupChatId, GroupInviteRef, GroupMessage, GroupServerMessage, Persona, PersonaState, SteamId, art,
     account_to_steam_id, steam_id_to_account,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -37,14 +37,40 @@ pub enum GroupModal {
     CreateChannel { group_id: GroupChatId, name: String, allow_voice: bool },
     RenameChannel { group_id: GroupChatId, chat_id: ChatRoomId, name: String },
     ConfirmLeave { group_id: GroupChatId, name: String },
-    ConfirmKick { group_id: GroupChatId, steam_id: SteamId, name: String },
+    /// `seconds`: how long they cannot come back. Only the Steam interface asks for it.
+    ConfirmKick { group_id: GroupChatId, steam_id: SteamId, name: String, seconds: i32 },
     ConfirmBan { group_id: GroupChatId, steam_id: SteamId, name: String },
     /// `message`: its time and ordinal. `name`: who wrote it.
     ConfirmDelete { group_id: GroupChatId, chat_id: ChatRoomId, message: (u32, u32), name: String },
     ConfirmDeleteChannel { group_id: GroupChatId, chat_id: ChatRoomId },
+    /// Which messages the group and each of its channels tell of.
+    Notifications { group_id: GroupChatId },
+    CreateRole { group_id: GroupChatId, name: String },
+    ConfirmDeleteRole { group_id: GroupChatId, role: u64, name: String },
+    ConfirmRevoke { group_id: GroupChatId, steam_id: SteamId },
+    ConfirmUnban { group_id: GroupChatId, steam_id: SteamId },
+    ConfirmDeleteLink { group_id: GroupChatId, code: String },
+    /// Steam did not make a change.
+    Refused { why: String },
+}
+
+/// "Mute" and "Unmute", which other looks than Steam's have in place of the levels.
+/// A level for mentions gives way to none, and none to every message.
+pub fn mute(g: &ChatGroup, unread_muted: bool) -> Command {
+    let level = match (unread_muted, g.desktop_notification_level) {
+        (true, 2 | 3) => 1,
+        (false, 1) => 4,
+        (_, level) => level,
+    };
+    Command::SetGroupNotificationPrefs { group_id: g.id, unread_muted, desktop_level: Some(level) }
 }
 
 impl GroupModal {
+    /// Steam puts somebody out for an hour, unless one chooses otherwise.
+    pub fn kick(group_id: GroupChatId, steam_id: SteamId, name: String) -> Self {
+        Self::ConfirmKick { group_id, steam_id, name, seconds: 3600 }
+    }
+
     pub fn invite(group_id: GroupChatId, chat_id: Option<ChatRoomId>) -> Self {
         Self::InviteFriends { group_id, chat_id, filter: String::new(), selected: BTreeSet::new() }
     }
@@ -209,11 +235,7 @@ pub fn group_list_section(
                 }
                 let mute_label = if g_clone.unread_muted { t!("Unmute notifications") } else { t!("Mute notifications") };
                 if ui.button(format!("{}  {mute_label}", icons::BELL)).clicked() {
-                    client.send(Command::SetGroupNotificationPrefs {
-                        group_id: g_clone.id,
-                        unread_muted: !g_clone.unread_muted,
-                        desktop_level: Some(g_clone.desktop_notification_level),
-                    });
+                    client.send(mute(&g_clone, !g_clone.unread_muted));
                     ui.close();
                 }
                 if ui.button(format!("{}  {}", icons::GEAR, t!("Group settings…"))).clicked() {
@@ -245,11 +267,7 @@ pub fn header_actions(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sende
         }
         let mute_label = if g.unread_muted { t!("Unmute notifications") } else { t!("Mute notifications") };
         if w::menu_item(ui, t, icons::BELL, mute_label).clicked() {
-            client.send(Command::SetGroupNotificationPrefs {
-                group_id: g.id,
-                unread_muted: !g.unread_muted,
-                desktop_level: Some(g.desktop_notification_level),
-            });
+            client.send(mute(g, !g.unread_muted));
         }
         if perms.can_create_rename_delete_channel {
             if w::menu_item(ui, t, icons::PLUS, t!("New channel…")).clicked() {
@@ -326,7 +344,7 @@ pub fn group_view(
             ui.allocate_ui_with_layout(vec2(member_w - 8.0, body_h), Layout::top_down(Align::Min), |ui| {
                 ui.set_min_height(body_h);
                 ui.set_max_height(body_h);
-                member_list(ui, t, state, client, &g, &perms, ui_state, actions, body_h);
+                member_list(ui, t, state, client, &g, ui_state, actions, body_h);
             });
         }
     });
@@ -816,7 +834,6 @@ fn member_list(
     state: &State,
     client: &impl Sender,
     g: &ChatGroup,
-    perms: &model::ChatRoleActions,
     ui_state: &mut GroupUiState,
     actions: &mut Vec<Action>,
     height: f32,
@@ -829,7 +846,7 @@ fn member_list(
     egui::ScrollArea::vertical().id_salt(("gc-members", g.id)).max_height(scroll_h).auto_shrink([false, false]).show(ui, |ui| {
         if let Some(results) = found {
             for p in results {
-                member_row(ui, t, state, g, None, &p, perms, ui_state, actions);
+                member_row(ui, t, state, g, None, &p, ui_state, actions);
             }
             return;
         }
@@ -856,7 +873,7 @@ fn member_list(
             }
             w::caption(ui, t, &format!("{title} · {}", list.len()));
             for (m, p) in list {
-                member_row(ui, t, state, g, Some(m), &p, perms, ui_state, actions);
+                member_row(ui, t, state, g, Some(m), &p, ui_state, actions);
             }
             ui.add_space(6.0);
         }
@@ -874,7 +891,6 @@ fn member_row(
     g: &ChatGroup,
     m: Option<&ChatGroupMember>,
     p: &Persona,
-    perms: &model::ChatRoleActions,
     ui_state: &mut GroupUiState,
     actions: &mut Vec<Action>,
 ) {
@@ -902,7 +918,7 @@ fn member_row(
 
     let sid = p.steam_id;
     let is_me = sid == state.steam_id;
-    let can_mod = !is_me && g.my_rank > rank;
+    let me = steam_id_to_account(state.steam_id);
     if resp.clicked() && !is_me {
         actions.push(Action::OpenChat(sid));
     }
@@ -915,14 +931,14 @@ fn member_row(
             actions.push(Action::Navigate { page: "profile".into(), arg: Some(sid.to_string()) });
             ui.close();
         }
-        if can_mod && perms.can_kick {
+        if g.may_act_on(me, ChatRight::Kick, sid) {
             ui.separator();
             if ui.button(w::text(t!("Kick from group…"), 13.5, t.danger)).clicked() {
-                ui_state.modal = Some(GroupModal::ConfirmKick { group_id: g.id, steam_id: sid, name: name.clone() });
+                ui_state.modal = Some(GroupModal::kick(g.id, sid, name.clone()));
                 ui.close();
             }
         }
-        if can_mod && perms.can_ban {
+        if g.may_act_on(me, ChatRight::Ban, sid) {
             if ui.button(w::text(t!("Ban from group…"), 13.5, t.danger)).clicked() {
                 ui_state.modal = Some(GroupModal::ConfirmBan { group_id: g.id, steam_id: sid, name: name.clone() });
                 ui.close();
@@ -1119,11 +1135,7 @@ pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sende
                             client.send(Command::SetChatGroupTagline { group_id: *group_id, tagline: tagline.trim().to_string() });
                         }
                         if *unread_muted != g.unread_muted {
-                            client.send(Command::SetGroupNotificationPrefs {
-                                group_id: *group_id,
-                                unread_muted: *unread_muted,
-                                desktop_level: Some(g.desktop_notification_level),
-                            });
+                            client.send(mute(&g, *unread_muted));
                         }
                         close = true;
                     }
@@ -1235,12 +1247,12 @@ pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sende
                     }
                 });
             }
-            GroupModal::ConfirmKick { group_id, steam_id, name } => {
+            GroupModal::ConfirmKick { group_id, steam_id, name, seconds } => {
                 ui.add(egui::Label::new(w::text_bold(t!("Kick {name} from this group?", name = name), 17.0, t.text)).wrap());
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if w::button(ui, t, None, t!("Kick"), w::Kind::Danger, w::Size::Sm).clicked() {
-                        client.send(Command::KickGroupMember { group_id: *group_id, steam_id: *steam_id, expiration_secs: 300 });
+                        client.send(Command::KickGroupMember { group_id: *group_id, steam_id: *steam_id, expiration_secs: *seconds });
                         close = true;
                     }
                     if w::button(ui, t, None, t!("Cancel"), w::Kind::Ghost, w::Size::Sm).clicked() {
@@ -1261,8 +1273,8 @@ pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sende
                     }
                 });
             }
-            // Only the Steam interface asks this. It can still be open when the theme changes.
-            GroupModal::ConfirmDelete { .. } | GroupModal::ConfirmDeleteChannel { .. } => close = true,
+            // Only the Steam interface asks the rest. It can still be open when the theme changes.
+            _ => close = true,
         }
     });
     if close {
@@ -1287,6 +1299,17 @@ mod tests {
         assert_eq!(parse_invite_code("https://steamcommunity.com/chat/invite/XyZ_99/"), Some("XyZ_99".into()));
         assert_eq!(parse_invite_code("AbCd1234"), Some("AbCd1234".into()));
         assert_eq!(parse_invite_code("   "), None);
+    }
+
+    #[test]
+    fn mute_silences_mentions_too() {
+        let after = |level: i32, muted: bool| {
+            let Command::SetGroupNotificationPrefs { group_id: 7, unread_muted, desktop_level: Some(desktop_notification_level) } = mute(&ChatGroup { id: 7, desktop_notification_level: level, ..Default::default() }, muted) else { panic!() };
+            let g = ChatGroup { unread_muted, desktop_notification_level, ..Default::default() };
+            (desktop_notification_level, g.notifies(&GroupMessage { mentioned_me: true, named_me: true, ..Default::default() }))
+        };
+        assert_eq!([0, 2, 3, 4].map(|level| after(level, true)), [(0, false), (1, false), (1, false), (4, false)]);
+        assert_eq!([0, 1, 4].map(|level| after(level, false)), [(0, true), (4, true), (4, true)]);
     }
 
     struct Keep(std::cell::RefCell<Vec<String>>);

@@ -2829,6 +2829,26 @@ impl ChatRoleActions {
         }
     }
 
+    pub fn has(&self, right: ChatRight) -> bool {
+        *self.clone().of(right)
+    }
+
+    /// The field of a right.
+    pub fn of(&mut self, right: ChatRight) -> &mut bool {
+        match right {
+            ChatRight::Channels => &mut self.can_create_rename_delete_channel,
+            ChatRight::Kick => &mut self.can_kick,
+            ChatRight::Ban => &mut self.can_ban,
+            ChatRight::Invite => &mut self.can_invite,
+            ChatRight::Details => &mut self.can_change_tagline_avatar_name,
+            ChatRight::Chat => &mut self.can_chat,
+            ChatRight::EditRoles => &mut self.can_change_group_roles,
+            ChatRight::AssignRoles => &mut self.can_change_user_roles,
+            ChatRight::MentionAll => &mut self.can_mention_all,
+            ChatRight::Broadcast => &mut self.can_set_watching_broadcast,
+        }
+    }
+
     pub fn merge(&mut self, other: &Self) {
         self.can_create_rename_delete_channel |= other.can_create_rename_delete_channel;
         self.can_kick |= other.can_kick;
@@ -2842,6 +2862,48 @@ impl ChatRoleActions {
         self.can_mention_all |= other.can_mention_all;
         self.can_set_watching_broadcast |= other.can_set_watching_broadcast;
     }
+}
+
+/// The rights of a role that Steam's client lets one change. It leaves out
+/// "View History".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChatRight {
+    /// Create, rename, order and delete channels.
+    Channels,
+    Kick,
+    Ban,
+    Invite,
+    /// The name, the tagline and the picture of the group.
+    Details,
+    Chat,
+    /// Make roles and change what they may do.
+    EditRoles,
+    /// Give roles to members.
+    AssignRoles,
+    MentionAll,
+    Broadcast,
+}
+
+/// A change that one makes to a group chat or to how it tells of messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupChange {
+    CreateRole { name: String },
+    RenameRole { role: u64, name: String },
+    DeleteRole { role: u64 },
+    /// `ordinal`: 0 is the highest role.
+    MoveRole { role: u64, ordinal: u32 },
+    SetRight { role: u64, right: ChatRight, on: bool },
+    GiveRole { steam_id: SteamId, role: u64 },
+    TakeRole { steam_id: SteamId, role: u64 },
+    MoveChannel { chat_id: ChatRoomId, after: ChatRoomId },
+    RevokeInvite { steam_id: SteamId },
+    /// `chat_id`: only for this channel, where 0 is the level of the group.
+    /// The levels are those of [`ChatGroup::notifies`].
+    Notify { chat_id: Option<ChatRoomId>, level: i32 },
+    /// Whether unread messages are marked although nothing tells of them.
+    MarkUnread(bool),
+    /// Whether every member may write to me.
+    AllowDirectMessages(bool),
 }
 
 /// One text or voice channel inside a group chat.
@@ -2859,6 +2921,9 @@ pub struct ChatRoomChannel {
     pub time_first_unread: u32,
     pub time_last_mention: u32,
     pub unread_muted: bool,
+    /// 0 for that of the group, see [`ChatGroup::notifies`].
+    #[serde(default)]
+    pub desktop_notification_level: i32,
     /// Locally tracked unread messages arriving while this channel isn't open.
     pub unread: usize,
 }
@@ -2919,6 +2984,9 @@ pub struct ChatGroup {
     pub time_last_group_ack: u32,
     pub unread_muted: bool,
     pub desktop_notification_level: i32,
+    /// Members who are no friends may write to me.
+    #[serde(default)]
+    pub direct_messages_allowed: bool,
     pub full_loaded: bool,
     pub virtualized_members: bool,
 }
@@ -2997,6 +3065,174 @@ impl ChatGroup {
             perms.can_mention_all = self.my_rank >= 30;
         }
         perms
+    }
+
+    pub fn role(&self, role: u64) -> Option<&ChatRole> {
+        self.roles.iter().find(|r| r.role_id == role)
+    }
+
+    /// What a role may do. `None` for one that Steam did not describe.
+    pub fn rights(&self, role: u64) -> Option<&ChatRoleActions> {
+        self.role_actions.iter().find(|a| a.role_id == role)
+    }
+
+    /// The roles from the highest one to that of everybody.
+    pub fn sorted_roles(&self) -> Vec<&ChatRole> {
+        let mut roles: Vec<_> = self.roles.iter().collect();
+        roles.sort_by_key(|r| (r.role_id == self.default_role_id, r.ordinal));
+        roles
+    }
+
+    pub fn is_owner(&self, account: u32) -> bool {
+        account != 0 && self.owner_id == account_to_steam_id(account)
+    }
+
+    /// Whether I may do something to a member who is there: nobody can to the owner.
+    pub fn may_act_on(&self, me_account: u32, right: ChatRight, member: SteamId) -> bool {
+        member != self.owner_id && member != account_to_steam_id(me_account) && self.effective_permissions(me_account).has(right)
+    }
+
+    /// The highest of my roles that has `right`, by its ordinal.
+    fn highest(&self, me_account: u32, right: ChatRight) -> Option<u32> {
+        let mine = if self.my_role_ids.is_empty() { self.members.iter().find(|m| m.account_id == me_account).map(|m| &m.role_ids) } else { Some(&self.my_role_ids) };
+        mine?.iter().filter(|r| self.rights(**r).is_some_and(|a| a.has(right))).filter_map(|r| self.role(*r)).map(|r| r.ordinal).min()
+    }
+
+    /// Whether a role stands below my highest one with `right`. The owner is over all of them.
+    fn below(&self, me_account: u32, right: ChatRight, role: u64) -> bool {
+        self.is_owner(me_account) || self.rights(role).and(self.role(role)).zip(self.highest(me_account, right)).is_some_and(|(r, mine)| mine < r.ordinal)
+    }
+
+    /// Whether I may change this role, as Steam decides it.
+    pub fn may_edit_role(&self, me_account: u32, role: u64) -> bool {
+        self.below(me_account, ChatRight::EditRoles, role)
+    }
+
+    /// Whether I may give this role to a member or take it back. In the chat of
+    /// a community group that is done on the group's page, and everybody has
+    /// the default role.
+    pub fn may_assign_role(&self, me_account: u32, role: u64) -> bool {
+        self.clan_id == 0 && role != self.default_role_id && self.below(me_account, ChatRight::AssignRoles, role)
+    }
+
+    /// Whether a role can go one place up or down.
+    pub fn may_move_role(&self, me_account: u32, role: u64) -> (bool, bool) {
+        let order = self.sorted_roles();
+        let Some(at) = order.iter().position(|r| r.role_id == role) else { return (false, false) };
+        if self.clan_id != 0 || role == self.default_role_id || !self.may_edit_role(me_account, role) {
+            return (false, false);
+        }
+        let ordinal = order[at].ordinal;
+        let up = ordinal > 0 && at > 0 && (self.is_owner(me_account) || self.highest(me_account, ChatRight::EditRoles).is_some_and(|mine| ordinal > mine + 1));
+        (up, order.get(at + 1).is_some_and(|next| next.role_id != self.default_role_id))
+    }
+
+    /// Whether nobody could change the roles after `change` any more. The owner
+    /// always can. A group whose members are known only in part counts as if
+    /// the others could not.
+    pub fn loses_last_manager(&self, change: &GroupChange) -> bool {
+        let role = match change {
+            GroupChange::SetRight { role, right: ChatRight::EditRoles, on: false } | GroupChange::DeleteRole { role } | GroupChange::TakeRole { role, .. } => *role,
+            _ => return false,
+        };
+        let manages = |g: &Self, role: u64| g.rights(role).is_some_and(|a| a.can_change_group_roles);
+        if self.owner_id != 0 || !manages(self, role) {
+            return false;
+        }
+        let mut after = self.clone();
+        after.apply(change);
+        !after.members.iter().any(|m| m.role_ids.iter().any(|r| manages(&after, *r)))
+    }
+
+    /// What a change that Steam has taken does to what is known of the group.
+    /// A new role comes from Steam with its number.
+    pub fn apply(&mut self, change: &GroupChange) {
+        match change {
+            GroupChange::CreateRole { .. } | GroupChange::RevokeInvite { .. } => {}
+            GroupChange::RenameRole { role, name } => {
+                if let Some(r) = self.roles.iter_mut().find(|r| r.role_id == *role) {
+                    r.name.clone_from(name);
+                }
+            }
+            GroupChange::DeleteRole { role } => {
+                self.roles.retain(|r| r.role_id != *role);
+                self.role_actions.retain(|a| a.role_id != *role);
+                self.my_role_ids.retain(|r| r != role);
+                self.members.iter_mut().for_each(|m| m.role_ids.retain(|r| r != role));
+            }
+            GroupChange::MoveRole { role, ordinal } => {
+                let mut order: Vec<u64> = self.sorted_roles().iter().map(|r| r.role_id).filter(|r| r != role).collect();
+                order.insert((*ordinal as usize).min(order.len()), *role);
+                for r in &mut self.roles {
+                    r.ordinal = order.iter().position(|o| *o == r.role_id).unwrap_or(0) as u32;
+                }
+            }
+            GroupChange::SetRight { role, right, on } => {
+                if let Some(a) = self.role_actions.iter_mut().find(|a| a.role_id == *role) {
+                    *a.of(*right) = *on;
+                }
+            }
+            GroupChange::GiveRole { steam_id, role } | GroupChange::TakeRole { steam_id, role } => {
+                let give = matches!(change, GroupChange::GiveRole { .. });
+                let account = steam_id_to_account(*steam_id);
+                for m in self.members.iter_mut().filter(|m| m.account_id == account) {
+                    m.role_ids.retain(|r| r != role);
+                    m.role_ids.extend(give.then_some(*role));
+                }
+            }
+            GroupChange::MoveChannel { chat_id, after } => {
+                self.sort_rooms();
+                let Some(at) = self.rooms.iter().position(|r| r.id == *chat_id) else { return };
+                let room = self.rooms.remove(at);
+                let to = self.rooms.iter().position(|r| r.id == *after).map_or(0, |p| p + 1);
+                self.rooms.insert(to, room);
+                self.rooms.iter_mut().zip(0..).for_each(|(r, n)| r.sort_order = n);
+            }
+            // As in Steam, "every message" also shows again that something is unread.
+            GroupChange::Notify { chat_id: None, level } => {
+                self.desktop_notification_level = *level;
+                self.unread_muted &= *level != 4;
+            }
+            GroupChange::Notify { chat_id: Some(chat), level } => {
+                if let Some(r) = self.channel_mut(*chat) {
+                    r.desktop_notification_level = *level;
+                    r.unread_muted &= *level != 4;
+                }
+            }
+            GroupChange::MarkUnread(on) => self.unread_muted = !on,
+            GroupChange::AllowDirectMessages(on) => self.direct_messages_allowed = *on,
+        }
+    }
+
+    /// The level that counts for the group: 1 none, 2 when I am named, 3 also
+    /// for "@all" and "@online", 4 every message. Steam has one for those who
+    /// never chose: 4, or 3 in the chat of a community group.
+    pub fn notification_level(&self) -> i32 {
+        match self.desktop_notification_level {
+            0 if self.clan_id != 0 => 3,
+            0 => 4,
+            level => level,
+        }
+    }
+
+    /// Whether something tells of this message.
+    pub fn notifies(&self, m: &GroupMessage) -> bool {
+        let channel = self.channel(m.chat_id);
+        if channel.is_some_and(|c| c.unread_muted) {
+            return false;
+        }
+        let own = channel.map_or(0, |c| c.desktop_notification_level);
+        let level = self.notification_level();
+        // "Mute" of Altess's own look saves these two together. Steam never does.
+        if self.unread_muted && level == 4 && own == 0 {
+            return false;
+        }
+        match if own == 0 { level } else { own } {
+            1 => false,
+            2 => m.named_me,
+            3 => m.mentioned_me,
+            _ => true,
+        }
     }
 
     pub fn display_name(&self, resolve: impl Fn(SteamId) -> Option<String>, me: SteamId) -> String {
@@ -3088,10 +3324,23 @@ pub struct GroupMessage {
     pub server_msg: Option<GroupServerMessage>,
     #[serde(default)]
     pub reactions: Vec<MessageReaction>,
+    /// By name, or with "@all" or "@online".
     #[serde(default)]
     pub mentioned_me: bool,
+    /// By name.
+    #[serde(default)]
+    pub named_me: bool,
     #[serde(default)]
     pub media: Vec<ChatMedia>,
+}
+
+/// Somebody who was invited to a group chat and has not answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupInvited {
+    pub steam_id: SteamId,
+    /// Who invited them.
+    pub actor: SteamId,
+    pub time: u32,
 }
 
 /// An active invite link for a group chat.
@@ -4061,5 +4310,140 @@ mod name_tests {
         let mut names = ["Zelda", "Étoile", "été", "Ete", "Œuvre", "Horreur", "Épopée", "Ёлка", "Жук", "Егерь", "Öoo", "ete"];
         names.sort_by(|a, b| super::cmp_ignore_case(a, b));
         assert_eq!(names, ["Épopée", "Ete", "ete", "été", "Étoile", "Horreur", "Öoo", "Œuvre", "Zelda", "Егерь", "Ёлка", "Жук"]);
+    }
+}
+
+#[cfg(test)]
+mod group_role_tests {
+    use super::*;
+
+    const EVERYBODY: u64 = 9;
+
+    /// Three roles over that of everybody: the first may change roles, the second
+    /// may give them, the third may kick.
+    fn group(owner: u32, me: u32, mine: &[u64]) -> ChatGroup {
+        let role = |role_id, ordinal| ChatRole { role_id, name: role_id.to_string(), ordinal };
+        let member = |account_id, role_ids: &[u64]| ChatGroupMember { steam_id: account_to_steam_id(account_id), account_id, role_ids: role_ids.into(), ..Default::default() };
+        ChatGroup {
+            owner_id: if owner == 0 { 0 } else { account_to_steam_id(owner) },
+            default_role_id: EVERYBODY,
+            roles: vec![role(EVERYBODY, 3), role(3, 2), role(1, 0), role(2, 1)],
+            role_actions: vec![
+                ChatRoleActions { role_id: EVERYBODY, can_chat: true, ..Default::default() },
+                ChatRoleActions { role_id: 1, can_change_group_roles: true, can_change_user_roles: true, ..Default::default() },
+                ChatRoleActions { role_id: 2, can_change_user_roles: true, ..Default::default() },
+                ChatRoleActions { role_id: 3, can_kick: true, ..Default::default() },
+            ],
+            my_role_ids: mine.into(),
+            members: vec![member(me, mine), member(20, &[3, EVERYBODY]), member(30, &[EVERYBODY])],
+            ..Default::default()
+        }
+    }
+
+    fn order(g: &ChatGroup) -> Vec<u64> {
+        g.sorted_roles().iter().map(|r| r.role_id).collect()
+    }
+
+    #[test]
+    fn a_role_is_changed_from_above() {
+        let may = |g: &ChatGroup| order(g).into_iter().map(|r| (g.may_edit_role(10, r), g.may_assign_role(10, r))).collect::<Vec<_>>();
+        let (yes, no) = (true, false);
+        assert_eq!(order(&group(10, 10, &[EVERYBODY])), [1, 2, 3, EVERYBODY], "that of everybody is the last one");
+        assert_eq!(may(&group(10, 10, &[EVERYBODY])), [(yes, yes), (yes, yes), (yes, yes), (yes, no)], "the owner; nobody loses the role of everybody");
+        assert_eq!(may(&group(20, 10, &[1, EVERYBODY])), [(no, no), (yes, yes), (yes, yes), (yes, no)], "not one's own highest role");
+        assert_eq!(may(&group(20, 10, &[2, EVERYBODY])), [(no, no), (no, no), (no, yes), (no, no)]);
+        assert_eq!(may(&group(20, 10, &[3, EVERYBODY])), [(no, no); 4]);
+        let clan = ChatGroup { clan_id: 5, ..group(10, 10, &[1]) };
+        assert_eq!(may(&clan), [(yes, no); 4], "a community group gives its roles on its page");
+    }
+
+    #[test]
+    fn roles_move_within_what_one_may_change() {
+        let may = |g: &ChatGroup| order(g).into_iter().map(|r| g.may_move_role(10, r)).collect::<Vec<_>>();
+        assert_eq!(may(&group(10, 10, &[])), [(false, true), (true, true), (true, false), (false, false)]);
+        assert_eq!(may(&group(20, 10, &[1])), [(false, false), (false, true), (true, false), (false, false)], "not up beside one's own");
+        assert_eq!(may(&group(20, 10, &[3])), [(false, false); 4]);
+        let mut g = group(10, 10, &[]);
+        g.apply(&GroupChange::MoveRole { role: 3, ordinal: 1 });
+        assert_eq!(order(&g), [1, 3, 2, EVERYBODY]);
+        g.apply(&GroupChange::DeleteRole { role: 3 });
+        assert_eq!((order(&g), g.rights(3), g.members[1].role_ids.len()), (vec![1, 2, EVERYBODY], None, 1));
+    }
+
+    #[test]
+    fn somebody_can_always_change_the_roles() {
+        let take_right = GroupChange::SetRight { role: 1, right: ChatRight::EditRoles, on: false };
+        let take_role = GroupChange::TakeRole { steam_id: account_to_steam_id(10), role: 1 };
+        let delete = GroupChange::DeleteRole { role: 1 };
+        let g = group(0, 10, &[1, EVERYBODY]);
+        for change in [&take_right, &take_role, &delete] {
+            assert!(g.loses_last_manager(change), "{change:?}");
+            assert!(!group(30, 10, &[1]).loses_last_manager(change), "the owner is left");
+        }
+        // Another member with the role is left only where the role stays.
+        let mut two = g.clone();
+        two.apply(&GroupChange::GiveRole { steam_id: account_to_steam_id(20), role: 1 });
+        assert_eq!([&take_right, &take_role, &delete].map(|c| two.loses_last_manager(c)), [true, false, true]);
+        // And one with another role that has the right.
+        let mut other = two.clone();
+        other.apply(&GroupChange::SetRight { role: 3, right: ChatRight::EditRoles, on: true });
+        assert_eq!([&take_right, &take_role, &delete].map(|c| other.loses_last_manager(c)), [false; 3]);
+        // Nothing else is refused.
+        for change in [GroupChange::SetRight { role: 1, right: ChatRight::AssignRoles, on: false }, GroupChange::DeleteRole { role: 3 }, GroupChange::SetRight { role: 1, right: ChatRight::EditRoles, on: true }] {
+            assert!(!g.loses_last_manager(&change), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn a_right_counts_for_who_has_the_role() {
+        let mut g = group(20, 10, &[EVERYBODY]);
+        assert!(!g.may_act_on(10, ChatRight::Kick, account_to_steam_id(30)));
+        g.apply(&GroupChange::SetRight { role: EVERYBODY, right: ChatRight::Kick, on: true });
+        assert!(g.may_act_on(10, ChatRight::Kick, account_to_steam_id(30)));
+        assert!(!g.may_act_on(10, ChatRight::Kick, g.owner_id) && !g.may_act_on(10, ChatRight::Kick, account_to_steam_id(10)));
+        let all = ChatRoleActions::all();
+        for right in [ChatRight::Channels, ChatRight::Kick, ChatRight::Ban, ChatRight::Invite, ChatRight::Details, ChatRight::Chat, ChatRight::EditRoles, ChatRight::AssignRoles, ChatRight::MentionAll, ChatRight::Broadcast] {
+            let mut one = ChatRoleActions::default();
+            *one.of(right) = true;
+            assert!(all.has(right) && one.has(right) && one != ChatRoleActions::default());
+        }
+    }
+
+    #[test]
+    fn channels_go_after_another_one() {
+        let room = |id, sort_order| ChatRoomChannel { id, sort_order, ..Default::default() };
+        let mut g = ChatGroup { rooms: vec![room(1, 1), room(2, 2), room(3, 4)], ..Default::default() };
+        let ids = |g: &ChatGroup| g.rooms.iter().map(|r| (r.id, r.sort_order)).collect::<Vec<_>>();
+        g.apply(&GroupChange::MoveChannel { chat_id: 1, after: 2 });
+        assert_eq!(ids(&g), [(2, 0), (1, 1), (3, 2)]);
+        g.apply(&GroupChange::MoveChannel { chat_id: 3, after: 0 });
+        assert_eq!(ids(&g), [(3, 0), (2, 1), (1, 2)]);
+    }
+
+    #[test]
+    fn a_level_says_which_messages_are_told() {
+        let mut g = ChatGroup { rooms: vec![ChatRoomChannel { id: 1, ..Default::default() }, ChatRoomChannel { id: 2, ..Default::default() }], ..Default::default() };
+        let plain = GroupMessage { chat_id: 1, ..Default::default() };
+        let all = GroupMessage { mentioned_me: true, ..plain.clone() };
+        let named = GroupMessage { named_me: true, ..all.clone() };
+        let told = |g: &ChatGroup, chat_id| [&plain, &all, &named].map(|m| g.notifies(&GroupMessage { chat_id, ..(*m).clone() }));
+        assert_eq!(told(&g, 1), [true; 3], "who never chose hears of every message");
+        assert_eq!(told(&ChatGroup { clan_id: 5, ..g.clone() }, 1), [false, true, true]);
+        for (level, expected) in [(1, [false; 3]), (2, [false, false, true]), (3, [false, true, true]), (4, [true; 3])] {
+            g.apply(&GroupChange::Notify { chat_id: None, level });
+            assert_eq!(told(&g, 1), expected, "level {level}");
+        }
+        // One channel has its own level.
+        g.apply(&GroupChange::Notify { chat_id: Some(2), level: 1 });
+        assert_eq!((told(&g, 1), told(&g, 2)), ([true; 3], [false; 3]));
+        g.apply(&GroupChange::Notify { chat_id: Some(2), level: 0 });
+        assert_eq!(told(&g, 2), [true; 3]);
+        // The mark for unread messages is another matter, except for a group that Altess muted.
+        g.apply(&GroupChange::MarkUnread(false));
+        assert_eq!(told(&g, 1), [false; 3]);
+        g.apply(&GroupChange::Notify { chat_id: None, level: 3 });
+        assert_eq!((told(&g, 1), g.unread_muted), ([false, true, true], true));
+        g.apply(&GroupChange::Notify { chat_id: None, level: 4 });
+        assert_eq!((told(&g, 1), g.unread_muted), ([true; 3], false));
     }
 }

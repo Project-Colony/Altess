@@ -1776,6 +1776,19 @@ async fn online(
                 Some(Command::KickGroupMember { group_id, steam_id, expiration_secs }) => crate::chat_groups::kick_member(st.conn.clone(), group_id, steam_id, expiration_secs, sink.clone()),
                 Some(Command::BanGroupMember { group_id, steam_id, ban }) => crate::chat_groups::ban_member(st.conn.clone(), group_id, steam_id, ban, sink.clone()),
                 Some(Command::LoadGroupBanList { group_id }) => crate::chat_groups::load_ban_list(st.conn.clone(), group_id, sink.clone()),
+                Some(Command::LoadGroupInvited { group_id }) => crate::chat_groups::load_invited(st.conn.clone(), st.me, group_id, sink.clone()),
+                Some(Command::ChangeGroup { group_id, change }) => crate::chat_groups::change_group(st.conn.clone(), st.me, st.active_groups.clone(), group_id, change, sink.clone()),
+                Some(Command::SetGroupPicture { group_id, picture }) => {
+                    let (conn, me, active) = (st.conn.clone(), st.me, st.active_groups.clone());
+                    st.with_web(sink, move |web, sink| async move {
+                        let result = async { crate::chat_groups::set_picture(&conn, &*web?, group_id, &picture).await }.await;
+                        if let Err(e) = &result {
+                            tracing::warn!("picture of a group chat: {e}");
+                        }
+                        sink(Event::GroupPictureSet { group_id, result });
+                        crate::chat_groups::load_group_state(conn, me, group_id, active, sink);
+                    });
+                }
                 Some(Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add }) => {
                     crate::chat_groups::update_reaction(st.conn.clone(), st.me, group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add, sink.clone());
                 }

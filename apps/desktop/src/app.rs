@@ -1019,9 +1019,7 @@ impl SteamApp {
                 let open_fw = self.chat_window_shows(ctx, ChatTarget::Group(m.group_id));
                 if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages && !self.quiet() {
                     if let Some(g) = self.state.chat_groups.get(&m.group_id) {
-                        let ch_muted = g.channel(m.chat_id).is_some_and(|c| c.unread_muted);
-                        let should = !g.unread_muted && !ch_muted && (m.mentioned_me || !g.is_saved() || g.desktop_notification_level == 4);
-                        if should {
+                        if g.notifies(m) {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
                             let (preview, text) = match &m.invite {
@@ -1224,6 +1222,7 @@ impl SteamApp {
                 Event::ControllerLayoutApplied { app_id, source } => {
                     self.overlay.set_controller_applied(*app_id, source.clone());
                 }
+                Event::GroupChanged { .. } | Event::GroupPictureSet { .. } => crate::steam::group_settings::answered(self, now, &e),
                 Event::MoveFinished { .. } | Event::RestoreFinished { result: Ok(_), .. } => {
                     if let Ok(l) = local::load(Some(self.local.steam_root.clone())) {
                         self.set_local(l);

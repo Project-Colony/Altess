@@ -238,6 +238,7 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     finish(app, &ctx, asked, actions);
     dialogs::show(app, &ctx);
     voice::questions(app, &ctx);
+    super::group_settings::take(&mut app.steam.group_settings, &ctx, &mut app.friends_window.group_ui);
     group_chat::modals(&ctx, &app.prefs.theme.clone(), &app.state, &app.client, &mut app.friends_window.group_ui);
 }
 
@@ -1594,7 +1595,11 @@ fn chat_row(ui: &mut Ui, view: &mut State, cx: &mut Cx, g: &ChatGroup) {
         for (p, resp) in voice::channel(ui, state, cx.client, g, room, cx.groups, true) {
             let open = egui::Popup::is_id_open(ui.ctx(), menu::popup_id(resp.id));
             view.card.hover(ui, p.steam_id, resp.rect, resp.hovered() && !open, false);
-            menu::person_in_chat(&resp, cx, &p, false, |_, _| {});
+            let mut asks = None;
+            menu::person_in_chat(&resp, cx, &p, false, Some((g, &mut asks)), |_, _| {});
+            if asks.is_some() {
+                cx.groups.modal = asks;
+            }
         }
     }
     if unfolded {

@@ -473,13 +473,18 @@ pub fn close_button(ui: &Ui, corner: Pos2) -> bool {
     window_button(ui, corner, 1.0, "close", "Close", glyphs::CLOSE, hex(0x788a92), hex(0xe22a27))
 }
 
+/// Only the first of [`window_buttons`].
+pub fn window_cross(ui: &Ui, corner: Pos2) {
+    if close_button(ui, corner) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+    }
+}
+
 /// Minimise, maximise and close, 32 points each, with `corner` as the top
 /// right corner of the last one. For every window of the Steam interface.
 pub fn window_buttons(ui: &Ui, corner: Pos2) {
     let ctx = ui.ctx().clone();
-    if close_button(ui, corner) {
-        ctx.send_viewport_cmd(ViewportCommand::Close);
-    }
+    window_cross(ui, corner);
     let (name, glyph) = if crate::chrome::fills_screen(&ctx) { ("Restore", glyphs::RESTORE) } else { ("Maximize", glyphs::MAXIMISE) };
     if window_button(ui, corner, 2.0, "maximise", name, glyph, hex(0xacb2b8), s::MENU) {
         crate::chrome::toggle_maximized(&ctx);
