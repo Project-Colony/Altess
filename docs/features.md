@@ -19,7 +19,7 @@ and package.
 | Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. The Steam Desktop theme has Steam's charts. Payment is handled on Steam's website, on Linux in Altess's own window. |
 | Friends and chat | 0.75 | Friends list, presence, invites, direct messages, and group text chats. Altess has no connection to Steam's voice servers yet: its buttons for voice chat open Steam's web chat in Chrome, Chromium or Edge. |
 | Community | 0.75 | Activity feed, profile editing, game hubs, guides, discussions, and Steam groups. Posting and joining have not been tried with a real account. Some community actions still open Steam's website. |
-| Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
+| Workshop | 0.75 | Browse, subscribe, and download mods. With the Steam Desktop theme, a game's properties turn items off and set their load order, in the file that Steam's client uses; not yet tried with a real account. New collections are made on Steam's website. Publishing support covers single-file uploads through the in-game API. |
 | Inventory, trading, and Market | 0.5 | View inventory, check prices, list items, and send basic trade offers. The trade inbox and Market browsing open Steam's website. |
 | Steam Cloud | 1 | Per-game sync, conflict resolution with local backups, and viewing and deleting remote saves. |
 | Game launch and Proton | 1 | Native Linux launches, per-game Proton selection, and installing Proton and the Steam Linux Runtimes. The windowless Steam host is the default when available. Anti-cheat games use the official client unless you choose the host for a game. |

@@ -373,6 +373,17 @@ pub fn count(n: u64) -> String {
     web::grouped(n, ',')
 }
 
+/// The question before the account leaves `n` items of a Workshop, which have
+/// `bytes` in all. `Some(0)`: yes.
+pub fn leave_question(ui: &mut Ui, n: usize, bytes: u64) -> Option<usize> {
+    ui.set_width(s::dialog_width(ui.ctx(), 480.0));
+    let title = if n == 1 { t!("Unsubscribe from this item?").to_owned() } else { t!("Unsubscribe from {n} items?|steam", n = n) };
+    s::dialog_title(ui, &title, true);
+    s::dialog_text(ui, &t!("Items: {n}. Size: {size}.", n = n, size = ui::bytes_short(bytes, 2)));
+    s::dialog_text(ui, t!("The files on this computer are deleted too. You can subscribe again later in the Workshop."));
+    s::dialog_buttons(ui, &[(t!("Unsubscribe"), s::Look::Red, true), (t!("Cancel"), s::Look::Grey, true)])
+}
+
 /// The size of a file as the older pages write it: "0.281 MB" in every language.
 pub fn megabytes(bytes: u64) -> String {
     let whole = (bytes as f64 / 1024.0 / 1024.0 * 1000.0).round() as u64;

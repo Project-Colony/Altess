@@ -258,6 +258,15 @@ While developing, the launcher also finds
   Subscribed items missing on disk download when the game first asks for
   its subscriptions, like Steam does. Tested on Spacewar's Workshop: 50 of
   6325 items with details, one downloaded.
+  The load order and the items that are turned off come from
+  `userdata/<account>/ugc/<app>_subscriptions.vdf`, the file that Steam's
+  client keeps them in, so games on the windowless host read the same list.
+  An item that is off is left out of `GetSubscribedItems` unless the game
+  asks for it (interface 021), and `GetItemState` gives it
+  `k_EItemStateDisabledLocally`. `SetItemsDisabledLocally` and
+  `SetSubscriptionsLoadOrder` write that file. They return false while Steam
+  or the host runs, because both keep the list in memory. This part is only
+  covered by unit tests with made-up lists.
 - **Inventory** (`ISteamInventory`): the player's items (all, or by id) with
   their properties, playtime drops, promo items, consuming, crafting
   (`ExchangeItems`), stack splits and merges, dynamic property updates,
