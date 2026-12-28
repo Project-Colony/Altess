@@ -222,7 +222,7 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         match click {
             Click::File(id) => io.go(View::Item(id)),
             Click::Article(post) => hv.article = Some(*post),
-            Click::Web(url) => match super::super::route(&url) {
+            Click::Web(url) => match super::super::view_of(&url) {
                 Some(view) => io.go(view),
                 None => {
                     crate::links::open_http(&url);

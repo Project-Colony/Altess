@@ -1078,6 +1078,13 @@ impl SteamApp {
                 self.overlay.forget_account();
                 self.friend_dialog = None;
                 crate::music::player().forget_account();
+                // At the start nobody was signed in: a link may have led to a page already.
+                if self.state.steam_id != 0 {
+                    self.forget_way();
+                }
+            }
+            if let Event::ProfileUrlResolved { vanity, result: Ok(id) } = &e {
+                crate::links::learn_name(vanity, *id);
             }
             self.state.apply(&e);
             if matches!(e, Event::Apps(_)) && self.state.parental.enabled() {
@@ -1299,7 +1306,7 @@ impl SteamApp {
                     }
                 }
                 Event::MaybePaid => self.client.send(Command::MaybePaid),
-                Event::WebWindowClosed => self.client.send(Command::WebPageLeft { profile: self.state.steam_id, language: i18n::language().steam_name().into() }),
+                Event::WebWindowClosed => self.client.send(Command::WebPageLeft { profiles: vec![self.state.steam_id], language: i18n::language().steam_name().into() }),
                 Event::WebPageWaits => self.toast(now, i18n::t!("Opening Steam's website…"), i18n::t!("Altess is waiting for Steam to sign the page in.")),
                 Event::WebWindowToFront { pid, title } => {
                     #[cfg(target_os = "linux")]
@@ -1415,6 +1422,18 @@ impl SteamApp {
         self.registry.navigate(&page, arg.as_deref());
         self.prefs.page = page;
         self.current_arg = arg;
+    }
+
+    /// The pages that were visited belong to the account that has gone: its own
+    /// profile stands among them with its number or its name.
+    fn forget_way(&mut self) {
+        self.back.clear();
+        self.forward.clear();
+        self.steam.shell.forget_account();
+        if self.prefs.page == crate::steam::web_page::PAGE {
+            self.current_arg = None;
+            crate::steam::web_page::forget_account(self);
+        }
     }
 
     pub(crate) fn restore_desktop_page(&mut self) {

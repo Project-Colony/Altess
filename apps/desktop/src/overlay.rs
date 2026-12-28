@@ -1922,11 +1922,7 @@ fn achievements_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
 fn open_community(app: &mut SteamApp, view: crate::builtin::hub::View, fresh: bool) {
     use crate::builtin::hub::View;
     match view {
-        View::Page(page, arg) if page == "store" => {
-            if let Some(id) = arg.as_deref().and_then(|a| a.strip_prefix("app:")).and_then(|a| a.parse().ok()) {
-                open_store(app, id);
-            }
-        }
+        View::Page(page, arg) if page == "store" => app.overlay.show_page(page, arg),
         View::Page(..) => {}
         v => {
             app.overlay.community.open(v, fresh);

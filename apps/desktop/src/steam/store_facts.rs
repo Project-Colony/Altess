@@ -535,7 +535,7 @@ impl Store {
                     ui.add_space(if around.awards.is_empty() { -7.0 } else { 0.0 });
                     let (rt, films) = (store.rt.clone(), &mut store.steam.game.films);
                     if let Some(url) = text::show(ui, t, &rt, films, own, text::Look::BODY) {
-                        crate::links::open_http(&url);
+                        crate::links::open_link(&url);
                     }
                 }
             });

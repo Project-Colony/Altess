@@ -1229,10 +1229,10 @@
 "Steam's pages" = "Las páginas de Steam"
 "In a second window" = "En una segunda ventana"
 "In the browser" = "En el navegador"
-"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in the main window." = "Altess dibuja ella misma la tienda, la comunidad y los perfiles. El resto del sitio web de Steam se abre en la ventana principal."
-"The store, the community and profiles are the pages of Steam's website, as in Steam's client. While one is open Altess takes about 0.7 GB more memory." = "La tienda, la comunidad y los perfiles son las páginas del sitio web de Steam, como en el cliente de Steam. Mientras haya una abierta, Altess usa unos 0,7 GB más de memoria."
-"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in a second window." = "Altess dibuja ella misma la tienda, la comunidad y los perfiles. El resto del sitio web de Steam se abre en una segunda ventana."
-"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in your browser, which has a sign-in of its own." = "Altess dibuja ella misma la tienda, la comunidad y los perfiles. El resto del sitio web de Steam se abre en tu navegador, donde hay que iniciar sesión aparte."
+"What Altess doesn't draw itself opens in the main window." = "Lo que Altess no dibuja ella misma se abre en la ventana principal."
+"Steam's store, community and profiles. An open page takes about 0.7 GB of memory." = "La tienda, la comunidad y los perfiles de Steam. Una página abierta ocupa unos 0,7 GB de memoria."
+"What Altess doesn't draw itself opens in a second window." = "Lo que Altess no dibuja ella misma se abre en una segunda ventana."
+"What Altess doesn't draw itself opens in your browser, with a sign-in of its own." = "Lo que Altess no dibuja ella misma se abre en tu navegador, donde hay que iniciar sesión aparte."
 "You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out." = "Pagas en una segunda ventana, que muestra el nombre del sitio de PayPal o de tu banco. Sin WebKitGTK se usa el navegador. Las respuestas sobre las cookies y tu edad se olvidan al cerrar la sesión."
 
 # --- Properties of a game ---

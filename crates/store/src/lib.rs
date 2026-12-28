@@ -189,6 +189,8 @@ pub struct StoreClient {
     pub(crate) http: reqwest::Client,
     pub country: String,
     pub language: String,
+    /// What was saved on disk before this is not wanted any more.
+    since: Option<std::time::Instant>,
 }
 
 impl Default for StoreClient {
@@ -205,7 +207,7 @@ impl StoreClient {
                 .build()
                 .expect("http client")
         });
-        Self { http: HTTP.clone(), country: country.into(), language: language.into() }
+        Self { http: HTTP.clone(), country: country.into(), language: language.into(), since: None }
     }
 
     /// Price history from IsThereAnyDeal (needs the user's API key).
@@ -215,7 +217,12 @@ impl StoreClient {
 
     /// Same client with a different region/language (prices and text follow them).
     pub fn with_locale(&self, country: &str, language: &str) -> Self {
-        Self { http: self.http.clone(), country: country.to_lowercase(), language: language.into() }
+        Self { http: self.http.clone(), country: country.to_lowercase(), language: language.into(), since: self.since }
+    }
+
+    /// From now on ask Steam, and not the disk, for what was saved so far.
+    pub fn reload(&mut self) {
+        self.since = Some(std::time::Instant::now());
     }
 
     async fn get<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<T> {
@@ -228,6 +235,7 @@ impl StoreClient {
     pub(crate) async fn cached_json<T: for<'de> Deserialize<'de>>(&self, req: reqwest::RequestBuilder, max_age: std::time::Duration) -> Result<T> {
         let req = req.build()?;
         let key = req.url().to_string();
+        let max_age = self.since.map_or(max_age, |since| max_age.min(since.elapsed()));
         if let Some(v) = disk::read(&key, max_age).and_then(|b| serde_json::from_slice(&b).ok()) {
             return Ok(v);
         }
