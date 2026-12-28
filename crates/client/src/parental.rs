@@ -68,8 +68,10 @@ pub struct Guard {
     /// A game ran a minute ago, and whether it had to close.
     playing: bool,
     over: bool,
-    /// How many seconds the clock of this computer is behind Steam's.
-    behind: i64,
+    /// Steam's time at the sign-in, and [`uptime`] then.
+    told: Option<(u64, u64)>,
+    /// What pages have asked for while it was closed.
+    put_off: Vec<Command>,
     /// Where all this is kept. `None`: nowhere.
     folder: Option<PathBuf>,
 }
@@ -104,7 +106,7 @@ impl Guard {
     /// account has limits and the answer doesn't tell them.
     pub(crate) fn signed_in(&mut self, settings: Option<&[u8]>, flags: u32, time: u32) -> bool {
         if time != 0 {
-            self.behind = i64::from(time) - clock(0).now as i64;
+            self.told = Some((time.into(), uptime()));
             // The clock of this computer was ahead for a while.
             self.used.at = self.used.at.min(time.into());
         }
@@ -181,12 +183,21 @@ impl Guard {
         self.now.unlocked = false;
     }
 
-    /// The time by Steam's clock, in the time zone of this computer. It never goes
-    /// back, so the clock of the computer can't give a day twice.
+    /// The time by Steam's clock, in the time zone of this computer. From a sign-in
+    /// on it doesn't matter what the clock of the computer is set to. It never goes
+    /// back, so that clock can't give a day twice.
+    /// shortcut: a start without a connection has nothing else to go by, so a clock
+    /// that is set to tomorrow gives new minutes until the next sign-in.
     pub(crate) fn clock(&self) -> Clock {
-        let now = clock(self.behind);
+        let behind = self.told.map_or(0, |told| behind(told, uptime(), clock(0).now));
+        let now = clock(behind);
         let missing = self.used.at.saturating_sub(now.now);
-        if missing == 0 { now } else { clock(self.behind + missing as i64) }
+        if missing == 0 { now } else { clock(behind + missing as i64) }
+    }
+
+    /// The parts that are closed now, one bit each.
+    pub fn closed(&self) -> u32 {
+        self.now.closed(self.clock().now)
     }
 
     /// The minutes of today.
@@ -274,7 +285,19 @@ impl Guard {
     /// has no list of those that are allowed.
     pub(crate) fn tell_others(&self, clock: Clock) {
         let why = if self.now.settings.is_none() && self.now.locked() { Some(UNREADABLE) } else { self.now.out_of_time(clock, self.used(clock)).map(sentence) };
-        with_others(|o| o.closed = why);
+        // shortcut: on Linux only, where `began` can tell a process from a later one with
+        // its number. Elsewhere they are free once Altess was closed.
+        let file = self.folder.as_ref().filter(|_| cfg!(target_os = "linux") && self.now.enabled()).map(|folder| folder.join("parental-others.json"));
+        with_others(|o| {
+            o.closed = why;
+            if o.file != file {
+                // An earlier Altess may have started some that still run.
+                o.started.extend(file.as_deref().and_then(offline::read::<Vec<(u32, u64)>>).unwrap_or_default());
+                o.started.sort_unstable();
+                o.started.dedup();
+                o.file = file;
+            }
+        });
     }
 
     /// Why this command is not carried out. The second half: somebody has asked
@@ -289,9 +312,54 @@ impl Guard {
             Need::Game(app) => self.refuses_game(app, clock).map(|why| (why, true)),
             Need::Files(app) => self.now.blocks_app(app).then_some((Blocked::App(app), true)),
             Need::Look(part) => self.now.blocks(part, clock.now).map(|_| (Blocked::Part(part), false)),
+            Need::LookAny(parts) => parts.iter().all(|part| self.now.blocks(*part, clock.now).is_some()).then_some((Blocked::Part(parts[0]), false)),
             Need::Act(part) => self.now.blocks(part, clock.now).map(|_| (Blocked::Part(part), true)),
         }
     }
+
+    /// `cmd` was refused. What a page has asked for to show it is kept, because
+    /// the page asks only once. Everything else was somebody's click.
+    pub fn put_off(&mut self, cmd: Command) {
+        // What is printed of a command names it, but for this one.
+        let name = |cmd: &Command| if let Command::Screenshots(req) = cmd { format!("{req:?}") } else { format!("{cmd:?}") };
+        // A page can ask again every few seconds.
+        if matches!(need(&cmd, self.me), Need::Look(_) | Need::LookAny(_)) && !self.put_off.iter().any(|c| name(c) == name(&cmd)) {
+            self.put_off.push(cmd);
+        }
+    }
+
+    /// What was put off, once other limits apply. Some of it may be refused again.
+    pub fn again(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.put_off)
+    }
+}
+
+/// How many seconds the clock of this computer is behind Steam's, which has `told`
+/// its time.
+fn behind((time, then): (u64, u64), uptime: u64, clock: u64) -> i64 {
+    (time + uptime.saturating_sub(then)) as i64 - clock as i64
+}
+
+/// Seconds on a clock that nobody can set and that goes on while the computer sleeps.
+fn uptime() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the call fills in the two numbers.
+        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+        time.tv_sec as u64
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+        START.elapsed().as_secs()
+    }
+}
+
+/// The part that a page of the web belongs to, however its address is written.
+pub fn feature_of_url(url: &str, me: SteamId) -> Option<Feature> {
+    let normal = reqwest::Url::parse(url.trim()).map(String::from);
+    model::parental::feature_of_url(normal.as_deref().unwrap_or(url), me)
 }
 
 /// Whether this app stays out of the library. What a game needs to run is no
@@ -335,6 +403,8 @@ enum Need {
     Files(AppId),
     /// This part, to show something of it.
     Look(Feature),
+    /// One of these parts, whose pages all show it.
+    LookAny(&'static [Feature]),
     /// This part, to do something there.
     Act(Feature),
 }
@@ -436,19 +506,21 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::EquipReward { .. }
         | C::CraftBadge { .. }
         | C::ClearAliases => Act(Profile),
-        C::LoadProfileEdit { .. } | C::LoadLocations { .. } | C::LoadOwnedItems { .. } => Look(Profile),
+        C::LoadProfileEdit { .. } | C::LoadLocations { .. } => Look(Profile),
         C::PostComment { steam_id, .. } | C::DeleteComment { steam_id, .. } => Act(whose(steam_id)),
         C::LoadComments { steam_id, .. }
         | C::LoadShowcases { steam_id, .. }
         | C::LoadProfilePage { steam_id, .. }
         | C::LoadAliases { steam_id }
         | C::LoadBadges { steam_id, .. }
-        | C::LoadReviews { steam_id, .. }
         | C::LoadGroups { steam_id }
-        | C::LoadCardSet { steam_id, .. }
-        | C::LoadPlayerGames { steam_id, .. }
-        | C::LoadInventoryApps { steam_id }
-        | C::LoadInventory { steam_id, .. } => Look(whose(steam_id)),
+        | C::LoadCardSet { steam_id, .. } => Look(whose(steam_id)),
+        // Steam's list gives some pages of a profile to other parts than the profile itself.
+        C::LoadReviews { steam_id, .. } => LookAny(if *steam_id == me { &[Community, Profile] } else { &[Community, Friends] }),
+        C::LoadInventoryApps { steam_id } | C::LoadInventory { steam_id, .. } => LookAny(if *steam_id == me { &[Profile, Trading] } else { &[Profile, Friends, Trading] }),
+        // The library says how long the player has played.
+        C::LoadPlayerGames { steam_id, .. } if *steam_id == me => Nothing,
+        C::LoadPlayerGames { .. } => LookAny(&[Community, Friends, Profile]),
         C::ResolveProfileUrl { .. } => Look(Friends),
         C::Screenshots(crate::screenshots::Request::Upload { .. } | crate::screenshots::Request::Delete { .. }) => Act(Profile),
         C::Screenshots(_) => Look(Profile),
@@ -457,8 +529,8 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         C::WorkshopSubscribe { .. } | C::UnsubscribeWorkshop { .. } | C::WorkshopChange { .. } => Act(Community),
         C::MarketPrice { .. } | C::MarketPrices { .. } | C::LoadMyListings | C::WatchBroadcast(Some(_)) | C::WorkshopQuery { .. } | C::LoadWorkshopTags { .. } | C::LoadMyReview { .. } | C::WebPage(_) => Look(Community),
         C::Hub(req) => match req {
-            HubRequest::News { .. } => Look(News),
-            HubRequest::Achievements { steam_id, .. } => Look(whose(steam_id)),
+            // Pages of the community, by Steam's list too.
+            HubRequest::News { .. } | HubRequest::Achievements { .. } => Look(Community),
             HubRequest::Activity { .. } | HubRequest::Group { .. } | HubRequest::GroupPosts { .. } | HubRequest::GroupMembers { .. } | HubRequest::GroupEvents { .. } | HubRequest::GroupComments { .. } => Look(Friends),
             HubRequest::PostStatus { .. } | HubRequest::AnswerGroupInvite { .. } | HubRequest::JoinGroup { .. } | HubRequest::LeaveGroup { .. } | HubRequest::GroupComment { .. } => Act(Friends),
             HubRequest::Vote { .. } | HubRequest::Favorite { .. } | HubRequest::Reply { .. } | HubRequest::NewTopic { .. } => Act(Community),
@@ -475,12 +547,16 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         },
 
         C::WishlistAdd { .. } | C::WishlistRemove { .. } | C::WishlistMove { .. } | C::CartAdd { .. } | C::CartModify { .. } | C::CartRemove { .. } | C::IgnoreApp { .. } | C::FollowApp { .. } | C::SkipDiscoveryQueueItem { .. } | C::BuyReward(_) | C::TakeGift { .. } => Act(Store),
-        C::LoadWishlist | C::LoadCart | C::LoadDiscoveryQueue { .. } | C::LoadPointsBalance | C::LoadRewardApps | C::LoadGift { .. } | C::LoadStoreRecommendations { .. } | C::LoadAppReviews { .. } => Look(Store),
-        C::LoadUserWishlist { steam_id } => Look(whose(steam_id)),
+        C::LoadWishlist | C::LoadCart | C::LoadDiscoveryQueue { .. } | C::LoadPointsBalance | C::LoadRewardApps | C::LoadGift { .. } | C::LoadStoreRecommendations { .. } | C::LoadAppReviews { .. } | C::LoadUserWishlist { .. } | C::LoadOwnedItems { .. } => Look(Store),
         C::OpenWebPage(page) | C::OpenWebView { page, .. } => feature_of_url(&page.url, me).map_or(Nothing, Act),
 
         C::SetNotifyPrefs(_) | C::SetEmailOptOut(_) | C::SignOutDevice { .. } | C::GiveUpGame { .. } => Act(Settings),
         C::LoadEmailOptOut | C::LoadAccountSecurity | C::LoadDevices | C::LoadPurchases { .. } | C::LoadLicenses { .. } => Look(Settings),
+
+        // Not in Steam's list, which knows only the address of the page. Without the PIN
+        // the family can be looked at, and an invitation answered, but not changed.
+        C::CancelFamilyInvite { steam_id, .. } if *steam_id == me => Nothing,
+        C::CreateFamily { .. } | C::RenameFamily { .. } | C::InviteToFamily { .. } | C::CancelFamilyInvite { .. } | C::ResendFamilyInvite { .. } | C::RemoveFromFamily { .. } | C::DeleteFamily { .. } => Act(Always),
 
         C::LoginPassword { .. }
         | C::LoginQr
@@ -524,15 +600,8 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::LoadRemotePcs
         | C::AskRemotePc { .. }
         | C::LoadFamily { .. }
-        | C::CreateFamily { .. }
-        | C::RenameFamily { .. }
-        | C::InviteToFamily { .. }
-        | C::CancelFamilyInvite { .. }
-        | C::ResendFamilyInvite { .. }
         | C::JoinFamily { .. }
         | C::ConfirmJoinFamily { .. }
-        | C::RemoveFromFamily { .. }
-        | C::DeleteFamily { .. }
         | C::SetPreferredLender { .. }
         | C::LoadAchievementProgress { .. }
         | C::LoadAchievements { .. }
@@ -836,13 +905,35 @@ fn requests(purchases: CFamilyGroupsGetPurchaseRequestsResponse, others: CParent
 struct Others {
     /// Why no other one may start now.
     closed: Option<&'static str>,
-    /// Those that were started, by process.
-    pids: Vec<u32>,
+    /// Those that were started: the process, and when it [`began`].
+    started: Vec<(u32, u64)>,
+    /// Where they are kept, for the next Altess.
+    file: Option<PathBuf>,
+}
+
+impl Others {
+    fn keep(&self) {
+        if let Some(file) = &self.file {
+            offline::write(file, &self.started);
+        }
+    }
+}
+
+/// When this process began, by a clock of the system. `None`: it has ended.
+fn began(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        // "1234 (name) S 1 …": the 22nd of all.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(") ")?.1.split(' ').nth(19)?.parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    crate::launch::is_alive(pid).then_some(0)
 }
 
 #[cfg(not(test))]
 fn with_others<R>(f: impl FnOnce(&mut Others) -> R) -> R {
-    static OTHERS: std::sync::Mutex<Others> = std::sync::Mutex::new(Others { closed: None, pids: Vec::new() });
+    static OTHERS: std::sync::Mutex<Others> = std::sync::Mutex::new(Others { closed: None, started: Vec::new(), file: None });
     f(&mut OTHERS.lock().unwrap())
 }
 
@@ -868,14 +959,22 @@ pub fn sentence(why: OutOfTime) -> &'static str {
 }
 
 pub(crate) fn other_started(pid: u32) {
-    with_others(|o| o.pids.push(pid));
+    let Some(at) = began(pid) else { return };
+    with_others(|o| {
+        o.started.push((pid, at));
+        o.keep();
+    });
 }
 
 /// Those that still run.
-pub(crate) fn others(alive: impl Fn(u32) -> bool) -> Vec<u32> {
+pub(crate) fn others() -> Vec<u32> {
     with_others(|o| {
-        o.pids.retain(|pid| alive(*pid));
-        o.pids.clone()
+        let before = o.started.len();
+        o.started.retain(|(pid, at)| began(*pid) == Some(*at));
+        if o.started.len() != before {
+            o.keep();
+        }
+        o.started.iter().map(|(pid, _)| *pid).collect()
     })
 }
 

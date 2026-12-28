@@ -184,6 +184,11 @@ impl Parental {
         self.reason().filter(|_| !open)
     }
 
+    /// The parts that are closed now, one bit each.
+    pub fn closed(&self, now: u64) -> u32 {
+        Feature::ALL.iter().chain([&Feature::Always]).filter(|f| self.blocks(**f, now).is_some()).fold(0, |bits, f| bits | f.bit())
+    }
+
     /// The kinds of content that the store leaves out now.
     pub fn no_store(&self) -> &[u32] {
         self.settings.as_ref().filter(|_| self.locked()).map_or(&[], |s| &s.no_store)
@@ -279,6 +284,8 @@ const ADDRESSES: &[(&str, Option<Feature>)] = &{
         ("steamcommunity.com/news/client", None),
         ("steamcommunity.com/groups/SteamClientBeta", None),
         ("steamcommunity.com/linkfilter/?url=", None),
+        // How chats and the community lead to other sites today. Not in Steam's list.
+        ("steamcommunity.com/linkfilter/?u=", Some(Browser)),
         ("steamcommunity.com/~/", Some(Profile)),
         ("steamcommunity.com/~/home/", Some(Friends)),
         ("steamcommunity.com/~/friends", Some(Friends)),
@@ -316,6 +323,8 @@ const ADDRESSES: &[(&str, Option<Feature>)] = &{
         ("controller.steampowered.com", None),
         ("steamvr.steampowered.com", None),
         ("link.steampowered.com", None),
+        // It only passes sign-ins on. Not in Steam's list.
+        ("login.steampowered.com", None),
     ]
 };
 
@@ -335,12 +344,14 @@ fn begins(url: &str, pattern: &str) -> bool {
             _ => return false,
         }
     }
-    // "steamcommunity.com.example" and "/newsletter" are something else.
-    rest.is_empty() || pattern.ends_with('=') || rest.starts_with(['/', '?', '#', '&', ':'])
+    // "steamcommunity.com.example" and "/newsletter" are something else, and so is
+    // what has a port or a password, as in "steamcommunity.com:x@example.com".
+    rest.is_empty() || pattern.ends_with('=') || rest.starts_with(['/', '?', '#', '&'])
 }
 
 /// The part of Steam that a page of the web belongs to, for the player `me`.
-/// `None`: it is always open.
+/// `None`: it is always open. The address has to be in its normal form: this
+/// doesn't know that "/legal/../app/620" is the page of a game.
 pub fn feature_of_url(url: &str, me: SteamId) -> Option<Feature> {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
     if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
@@ -478,6 +489,9 @@ mod tests {
     fn unreadable_limits_close_everything() {
         let p = Parental { unreadable: true, ..Default::default() };
         assert!(Feature::ALL.iter().all(|f| p.blocks(*f, 0) == Some(Reason::Unreadable)));
+        assert_eq!(p.closed(0), 0b1000_0111_1111_1110);
+        assert_eq!(limits(Settings { features: Feature::Store.bit(), ..Default::default() }).closed(0), 0b1000_0111_1111_1100);
+        assert_eq!(Parental { unlocked: true, ..p.clone() }.closed(0), 0);
         assert!(p.blocks_app(620));
     }
 
@@ -570,6 +584,11 @@ mod tests {
             ("https://steamcommunity.com/my/friends/".into(), Some(Friends)),
             ("https://store.steampowered.com.evil.example/".into(), Some(Browser)),
             ("https://example.com/?https://help.steampowered.com/".into(), Some(Browser)),
+            ("https://help.steampowered.com:x@example.com/".into(), Some(Browser)),
+            ("https://help.steampowered.com@example.com/".into(), Some(Browser)),
+            ("https://help.steampowered.com:8443/".into(), Some(Browser)),
+            ("https://steamcommunity.com/linkfilter/?url=https://store.steampowered.com/".into(), None),
+            ("https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fexample.com%2F".into(), Some(Browser)),
             ("https://example.com".into(), Some(Browser)),
             ("file:///etc/passwd".into(), Some(Browser)),
         ] {

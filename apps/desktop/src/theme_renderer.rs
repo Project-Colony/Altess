@@ -593,18 +593,19 @@ fn render_shell_node(rctx: &mut ShellRenderCtx<'_, '_, '_>, ui: &mut Ui, node: &
                 })
                 .inner
             };
+            let [back, forward] = [&rctx.app.back, &rctx.app.forward].map(|steps| crate::parental::leads(&rctx.app.state, steps));
             if rtl {
-                if draw_arrow(ui, icons::ARROW_RIGHT, t!("Forward"), !rctx.app.forward.is_empty()) {
+                if draw_arrow(ui, icons::ARROW_RIGHT, t!("Forward"), forward) {
                     rctx.app.go_forward();
                 }
-                if draw_arrow(ui, icons::ARROW_LEFT, t!("Back"), !rctx.app.back.is_empty()) {
+                if draw_arrow(ui, icons::ARROW_LEFT, t!("Back"), back) {
                     rctx.app.go_back();
                 }
             } else {
-                if draw_arrow(ui, icons::ARROW_LEFT, t!("Back"), !rctx.app.back.is_empty()) {
+                if draw_arrow(ui, icons::ARROW_LEFT, t!("Back"), back) {
                     rctx.app.go_back();
                 }
-                if draw_arrow(ui, icons::ARROW_RIGHT, t!("Forward"), !rctx.app.forward.is_empty()) {
+                if draw_arrow(ui, icons::ARROW_RIGHT, t!("Forward"), forward) {
                     rctx.app.go_forward();
                 }
             }

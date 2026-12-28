@@ -1433,7 +1433,7 @@ fn when(time: u64) -> (String, String) {
     (date(there, true), clock(there))
 }
 
-fn clock(there: u64) -> String {
+pub(crate) fn clock(there: u64) -> String {
     clock_in(i18n::language(), crate::steam::clock(there % 86_400))
 }
 
@@ -1445,7 +1445,7 @@ fn clock_in(lang: Lang, text: String) -> String {
     }
 }
 
-fn date(there: u64, year: bool) -> String {
+pub(crate) fn date(there: u64, year: bool) -> String {
     date_in(i18n::language(), ui::date(there), ui::calendar_date(there).0, year)
 }
 

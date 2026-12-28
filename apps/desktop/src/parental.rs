@@ -232,9 +232,7 @@ pub fn share(state: &client::State, ctx: &Context) {
 /// At the start of a frame: what the pages of this frame may show. Leaves a page
 /// that is closed.
 pub fn begin(app: &mut SteamApp, ctx: &Context) {
-    let me = app.state.steam_id;
     share(&app.state, ctx);
-    crate::links::limit(app.state.parental.enabled().then(|| (app.state.parental.clone(), me)));
     let fresh = app.parental.drawn.as_ref() != Some(&app.state.parental);
     if fresh {
         app.parental.drawn = Some(app.state.parental.clone());
@@ -250,8 +248,13 @@ pub fn begin(app: &mut SteamApp, ctx: &Context) {
         return;
     }
     // Something that was open for a time can close without a new message.
-    if place(&app.state, &app.prefs.page, app.current_arg.as_deref()).is_some_and(|part| app.state.closed(part)) {
+    if let Some(part) = shut(&app.state, &app.prefs.page, app.current_arg.as_deref()) {
+        // A page of Steam's website may have gone there by itself: as after a click.
+        let url = app.current_arg.clone().filter(|_| !fresh && app.prefs.page == crate::steam::web_page::PAGE);
         app.leave_page();
+        if let Some(url) = url {
+            app.parental.dialog = Some(closed_dialog(part, Some(Then::Url(url))));
+        }
     }
     // Big Picture and the overlay open their pages by themselves. What was open
     // when the limits came closes without a question.
@@ -283,6 +286,17 @@ fn place(state: &client::State, page: &str, arg: Option<&str>) -> Option<Feature
         Some(("col" | "col-name", _)) => None,
         action => action.map_or(arg, |(_, id)| id).parse().ok().filter(|id| state.hides(*id)).map(|_| Feature::Always),
     }
+}
+
+/// The closed part that keeps a page closed now.
+fn shut(state: &client::State, page: &str, arg: Option<&str>) -> Option<Feature> {
+    place(state, page, arg).filter(|part| state.closed(*part))
+}
+
+/// Whether an arrow leads to a page, the last of `steps`. As in Steam it is dark in front
+/// of a closed one.
+pub fn leads(state: &client::State, steps: &[(String, Option<String>)]) -> bool {
+    steps.last().is_some_and(|(page, arg)| shut(state, page, arg.as_deref()).is_none())
 }
 
 /// Whether a page may be shown. If not, the question comes up.
@@ -339,9 +353,8 @@ pub fn on_event(app: &mut SteamApp, event: &client::Event, now: f64, hidden: boo
             }
         }
         client::Event::ParentalUnlocked(result) => {
-            let Some(Dialog::Closed { pin, note, busy, .. } | Dialog::Unlock { pin, note, busy }) = &mut app.parental.dialog else { return };
+            let Some(Dialog::Closed { note, busy, .. } | Dialog::Unlock { note, busy, .. }) = &mut app.parental.dialog else { return };
             *busy = false;
-            pin.clear();
             match result {
                 // The dialog closes by itself, see `show`.
                 Ok(()) => note.clear(),
@@ -420,8 +433,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context, place: Place, actions: &mut Vec<A
         app.parental.place = if settings { Place::Settings } else { place };
         app.parental.dialog = Some(closed_dialog(part, then));
     }
-    if let Some(url) = crate::links::take_refused() {
-        let part = crate::links::part_of(&url, app.state.steam_id).unwrap_or(Feature::Browser);
+    if let Some((part, url)) = crate::links::take_refused() {
         app.parental.place = place;
         app.parental.dialog = Some(closed_dialog(part, Some(Then::Url(url))));
     }
@@ -643,10 +655,16 @@ fn pin_dialog(ctx: &Context, t: &Theme, link: Link, reason: Option<Reason>, pad:
             w::autofocus(&field, true);
         }
         let whole = pin.len() == 4 && !busy;
-        let enter = whole && (field.lost_focus() || field.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        match choice(ui, t, &[(t!("OK"), whole), (t!("Cancel"), true)]) {
+        let enter = (field.lost_focus() || field.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let clicked = choice(ui, t, &[(t!("OK"), whole), (t!("Cancel"), true)]);
+        // The key and a click take the keyboard from the field. If the PIN was wrong, the
+        // next one is typed there.
+        if enter || clicked == Some(0) && !pad {
+            field.request_focus();
+        }
+        match clicked {
             Some(0) => Answer::Pin(std::mem::take(pin)),
-            None if enter => Answer::Pin(std::mem::take(pin)),
+            None if enter && whole => Answer::Pin(std::mem::take(pin)),
             Some(_) => Answer::Close,
             None => Answer::Stay,
         }
@@ -762,6 +780,17 @@ mod tests {
     }
 
     #[test]
+    fn the_search_and_the_pictures_of_big_picture_belong_to_the_store() {
+        use crate::bigpicture::{BigPicture, Page};
+        let state = client::State { steam_id: ME, ..Default::default() };
+        for (page, part) in [(Page::Shots(620, 0), Some(Feature::Store)), (Page::Search, Some(Feature::Store)), (Page::ProfileEdit, Some(Feature::Profile)), (Page::Notifications, None)] {
+            let mut big = BigPicture::default();
+            big.open(page.clone(), 0.0);
+            assert_eq!(big.part(&state), part, "{page:?}");
+        }
+    }
+
+    #[test]
     fn the_page_of_a_closed_game_is_closed_with_it() {
         let apps = Some([(620, model::OwnedApp { app_id: 620, ..Default::default() })].into());
         let state = client::State { parental: limits(Settings { apps: Some([(620, true)].into()), ..Default::default() }), steam_id: ME, apps, ..Default::default() };
@@ -782,6 +811,18 @@ mod tests {
             assert_eq!(place(&state, "library", arg), part, "{arg:?}");
         }
         assert_eq!(place(&state, "store", Some("app:440")), Some(Feature::Store));
+    }
+
+    #[test]
+    fn an_arrow_is_dark_in_front_of_a_closed_page() {
+        let settings = Settings { features: Feature::News.bit(), ..Default::default() };
+        let state = client::State { parental: limits(settings), steam_id: ME, ..Default::default() };
+        let step = |page: &str, arg: Option<&str>| (page.to_owned(), arg.map(str::to_owned));
+        let web = |url| step(crate::steam::web_page::PAGE, Some(url));
+        assert!(!leads(&state, &[]));
+        assert!(leads(&state, &[step("store", None), step("library", None)]));
+        assert!(!leads(&state, &[step("library", None), step("store", None)]));
+        assert!(leads(&state, &[web("https://store.steampowered.com/news/")]) && !leads(&state, &[web("https://store.steampowered.com/")]));
     }
 
     #[test]
@@ -891,6 +932,9 @@ mod tests {
         for events in [vec![], vec![], vec![Event::Text("1234".into())], vec![], vec![], vec![], vec![key(egui::Key::Enter, Modifiers::NONE)], vec![]] {
             frame(&mut first, events);
         }
+        // It was the wrong one, and the next is typed at once.
+        frame(&mut first, vec![Event::Text("9876".into())]);
+        assert!(matches!(&first, Dialog::Closed { pin, .. } if pin == "9876"));
         // Family View is on again, and somebody else sits here.
         stage.frame(vec![], |_| ());
         let mut second = closed_dialog(Feature::Store, None);

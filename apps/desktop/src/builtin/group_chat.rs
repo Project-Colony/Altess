@@ -50,17 +50,19 @@ pub enum GroupModal {
     ConfirmRevoke { group_id: GroupChatId, steam_id: SteamId },
     ConfirmUnban { group_id: GroupChatId, steam_id: SteamId },
     ConfirmDeleteLink { group_id: GroupChatId, code: String },
-    /// Steam did not make a change.
-    Refused { why: String },
+    /// Something to know: Steam did not make a change, or somebody put me out of a group.
+    Notice { title: String, text: String },
 }
 
 /// "Mute" and "Unmute", which other looks than Steam's have in place of the levels.
-/// A level for mentions gives way to none, and none to every message.
+/// A level for mentions gives way to none, and none to the level that Steam has
+/// for who never chose one.
 pub fn mute(g: &ChatGroup, unread_muted: bool) -> Command {
-    let level = match (unread_muted, g.desktop_notification_level) {
+    let level = match (unread_muted, g.notification_level()) {
         (true, 2 | 3) => 1,
+        (false, 1) if g.clan_id != 0 => 3,
         (false, 1) => 4,
-        (_, level) => level,
+        _ => g.desktop_notification_level,
     };
     Command::SetGroupNotificationPrefs { group_id: g.id, unread_muted, desktop_level: Some(level) }
 }
@@ -1303,13 +1305,17 @@ mod tests {
 
     #[test]
     fn mute_silences_mentions_too() {
-        let after = |level: i32, muted: bool| {
-            let Command::SetGroupNotificationPrefs { group_id: 7, unread_muted, desktop_level: Some(desktop_notification_level) } = mute(&ChatGroup { id: 7, desktop_notification_level: level, ..Default::default() }, muted) else { panic!() };
-            let g = ChatGroup { unread_muted, desktop_notification_level, ..Default::default() };
+        let after = |clan_id: u32, level: i32, muted: bool| {
+            let before = ChatGroup { id: 7, clan_id, desktop_notification_level: level, unread_muted: !muted, ..Default::default() };
+            let Command::SetGroupNotificationPrefs { group_id: 7, unread_muted, desktop_level: Some(desktop_notification_level) } = mute(&before, muted) else { panic!() };
+            let g = ChatGroup { unread_muted, desktop_notification_level, ..before };
             (desktop_notification_level, g.notifies(&GroupMessage { mentioned_me: true, named_me: true, ..Default::default() }))
         };
-        assert_eq!([0, 2, 3, 4].map(|level| after(level, true)), [(0, false), (1, false), (1, false), (4, false)]);
-        assert_eq!([0, 1, 4].map(|level| after(level, false)), [(0, true), (4, true), (4, true)]);
+        assert_eq!([0, 2, 3, 4].map(|level| after(0, level, true)), [(0, false), (1, false), (1, false), (4, false)]);
+        assert_eq!([0, 1, 4].map(|level| after(0, level, false)), [(4, true); 3]);
+        // Who never chose a level hears of mentions only in the chat of a community group.
+        assert_eq!([0, 3, 4].map(|level| after(5, level, true)), [(1, false), (1, false), (4, false)]);
+        assert_eq!([0, 1].map(|level| after(5, level, false)), [(0, true), (3, true)]);
     }
 
     struct Keep(std::cell::RefCell<Vec<String>>);

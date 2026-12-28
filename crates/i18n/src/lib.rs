@@ -138,7 +138,8 @@ pub fn tr_dyn(english: &str) -> String {
             return hit.to_string();
         }
         for template in WITH_VALUES {
-            if let Some(values) = values(english, template) {
+            if let Some(mut values) = values(english, template) {
+                values.iter_mut().filter(|v| v.0 == "why").for_each(|v| v.1 = tr_dyn(&v.1));
                 return trf(template, &values);
             }
         }
@@ -146,9 +147,10 @@ pub fn tr_dyn(english: &str) -> String {
     strip_context(english).to_string()
 }
 
-/// Errors that have a value in them, mostly of a start, a download, a move or an upload. They
-/// come as whole sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 32] = [
+/// Errors that have a value in them, mostly of a start, a download, a move, an upload or a group
+/// chat. They come as whole sentences, so [`tr_dyn`] has to find the values in them again. What
+/// stands for `why` is a sentence of its own.
+const WITH_VALUES: [&str; 51] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -173,6 +175,25 @@ const WITH_VALUES: [&str; 32] = [
     "{name} is in {library} again since it was moved. Its saves from before are still in {path}.",
     "Steam refused it (error {code})",
     "Couldn't join group chat: {why}",
+    "Couldn't create group chat: {why}",
+    "Couldn't invite friend to group: {why}",
+    "Couldn't leave group chat: {why}",
+    "Couldn't save group chat: {why}",
+    "Couldn't rename group chat: {why}",
+    "Couldn't update group tagline: {why}",
+    "Couldn't create channel: {why}",
+    "Couldn't rename channel: {why}",
+    "Couldn't delete channel: {why}",
+    "Couldn't create invite link: {why}",
+    "Couldn't delete invite link: {why}",
+    "Couldn't kick member: {why}",
+    "Couldn't update ban state: {why}",
+    "Couldn't update reaction: {why}",
+    "Couldn't delete messages: {why}",
+    "Couldn't save group notification settings: {why}",
+    "Invalid invite link: {why}",
+    "Message not sent: {why}",
+    "Steam error {code}",
     "Steam storage rejected the upload ({why}).",
     "Steam Chat couldn't start the upload ({why}).",
     "Steam Chat rejected the upload session ({why}).",
@@ -255,6 +276,8 @@ mod tests {
         assert_eq!(t!("Sign in"), "Войти");
         assert_eq!(t!("Playing {game}", game = "Dota 2"), "Играет в Dota 2");
         assert_eq!(decimal(82.44, 1), "82,4");
+        // The reason in an error is translated with it.
+        assert_eq!(tr_dyn("Couldn't kick member: Steam error 14"), "Не удалось выгнать участника: ошибка Steam 14");
         // Every language survives the round trip through the stored number.
         for lang in Lang::ALL {
             set_language(lang);
@@ -297,6 +320,7 @@ mod tests {
         assert_eq!(of("Steam Chat rejected the upload session (403 Forbidden)."), Some(vec![("why", "403 Forbidden".into())]));
         assert_eq!(of("no content servers available"), None);
         assert_eq!(of("Couldn't start Steam Link: No such file or directory"), Some(vec![("why", "No such file or directory".into())]));
+        assert_eq!(of("Couldn't kick member: Steam error 14"), Some(vec![("why", "Steam error 14".into())]));
         for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::English) {
             assert!(WITH_VALUES.iter().all(|t| table(lang).unwrap().contains_key(*t)), "{lang:?}");
         }

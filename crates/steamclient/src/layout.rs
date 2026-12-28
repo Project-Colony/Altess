@@ -178,14 +178,21 @@ fn want(engine: &mut Engine, before: Option<&(String, Vec<String>)>, (set, layer
     }
 }
 
+/// The controllers and the layout of this process are for one test at a time.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use vdf::controller::LayoutDocument;
 
-    /// The one test that uses the controllers of this process.
     #[test]
     fn the_layout_waits_for_the_keyboard_and_goes_on_after_a_game_server() {
+        let _alone = alone();
         let doc = LayoutDocument::parse(r#""controller_mappings" { "action_layers" { "Aim" { } } "group" { "id" "0" "mode" "joystick_mouse" }
             "group" { "id" "1" "mode" "four_buttons" "inputs" { "button_a" { "activators" { "Full_Press" { "bindings" { "binding" "mouse_wheel SCROLL_UP" "binding" "controller_action SCREENSHOT" } } } } } }
             "preset" { "id" "0" "name" "Play" "group_source_bindings" { "0" "right_joystick active" "1" "button_diamond active" } } "preset" { "id" "1" "name" "Aim" } }"#);

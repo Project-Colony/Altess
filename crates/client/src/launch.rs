@@ -1041,11 +1041,12 @@ fn shell_words(s: &str) -> Vec<String> {
     out
 }
 
-/// Kill a process and everything it started.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn is_alive(pid: u32) -> bool {
     win::is_alive(pid)
 }
 
+/// Kill a process and everything it started.
 pub fn kill_tree(pid: u32) {
     if pid == 0 {
         return;

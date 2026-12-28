@@ -14,6 +14,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::sync::{Mutex, mpsc};
+use model::parental::Feature;
 
 /// Where a copy listens as long as nobody else on this computer has the port.
 /// An older Altess knows no other.
@@ -73,26 +74,26 @@ pub fn steam_pages() -> bool {
 
 /// The limits of the signed-in account, if it has any, and the account.
 static LIMITS: std::sync::Mutex<Option<(model::parental::Parental, model::SteamId)>> = std::sync::Mutex::new(None);
-/// The last address that they kept closed.
-static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The last address that they kept closed, and the part that has to be opened for it.
+static REFUSED: std::sync::Mutex<Option<(Feature, String)>> = std::sync::Mutex::new(None);
 
 pub fn limit(limits: Option<(model::parental::Parental, model::SteamId)>) {
     *LIMITS.lock().unwrap() = limits;
 }
 
 /// An address that was to open and is closed: the player is told.
-pub fn take_refused() -> Option<String> {
+pub fn take_refused() -> Option<(Feature, String)> {
     REFUSED.lock().unwrap().take()
 }
 
-fn closes((limits, me): &(model::parental::Parental, model::SteamId), url: &str) -> bool {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    part_of(url, *me).is_some_and(|part| limits.blocks(part, now).is_some())
+/// Such an address waits for that.
+pub fn has_refused() -> bool {
+    REFUSED.lock().unwrap().is_some()
 }
 
 /// The part of Steam that an address belongs to. One's own profile is known by its chosen name too.
-pub(crate) fn part_of(url: &str, me: model::SteamId) -> Option<model::parental::Feature> {
-    model::parental::feature_of_url(by_number(url).as_deref().unwrap_or(url), me)
+pub(crate) fn part_of(url: &str, me: model::SteamId) -> Option<Feature> {
+    client::parental::feature_of_url(by_number(url).as_deref().unwrap_or(url), me)
 }
 
 /// The names that people have chosen for the addresses of their profiles, and
@@ -133,12 +134,18 @@ fn is_community(url: &reqwest::Url) -> bool {
     matches!(url.host_str(), Some("steamcommunity.com" | "www.steamcommunity.com"))
 }
 
-fn refused(url: &str) -> bool {
-    let closed = LIMITS.lock().unwrap().as_ref().is_some_and(|limits| closes(limits, url));
-    if closed {
-        *REFUSED.lock().unwrap() = Some(url.into());
-    }
-    closed
+/// The closed part that `url` needs. In the browser of the desktop every page also
+/// needs the web browser: from there any site can be reached.
+fn closed_part((limits, me): &(model::parental::Parental, model::SteamId), url: &str, in_browser: bool) -> Option<Feature> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let parts = [part_of(url, *me), in_browser.then_some(Feature::Browser)];
+    parts.into_iter().flatten().find(|part| limits.blocks(*part, now).is_some())
+}
+
+fn refused(url: &str, in_browser: bool) -> bool {
+    let Some(part) = LIMITS.lock().unwrap().as_ref().and_then(|limits| closed_part(limits, url, in_browser)) else { return false };
+    *REFUSED.lock().unwrap() = Some((part, url.into()));
+    true
 }
 
 /// Where the store, the community and the other pages of Steam's website open.
@@ -258,7 +265,7 @@ pub(crate) fn take_pages() -> Vec<extensions::Action> {
 /// also where Altess has its own; a link to either goes through [`web_action`].
 pub fn open_http(url: &str) -> bool {
     let Some(mut parsed) = validate_http_url(url) else { return false };
-    if refused(url) {
+    if refused(url, false) {
         return true;
     }
     match website(&parsed, web(), in_window()) {
@@ -276,7 +283,7 @@ pub fn open_http(url: &str) -> bool {
 /// is. Anything else goes to the user's browser.
 pub fn open_in_window(url: &str) -> bool {
     let Some(mut parsed) = validate_http_url(url) else { return false };
-    if refused(url) {
+    if refused(url, false) {
         return true;
     }
     if client::web_window::is_steam_page(&parsed)
@@ -302,7 +309,7 @@ pub fn web_page(url: reqwest::Url) -> client::web_window::WebPage {
 /// Open an external `https://` or `http://` URL in the user's browser.
 pub fn open_in_browser(url: &str) -> bool {
     let Some(parsed) = validate_http_url(url) else { return false };
-    if refused(url) {
+    if refused(url, true) {
         return true;
     }
     open::that_detached(parsed.as_str()).is_ok()
@@ -1570,7 +1577,6 @@ mod tests {
             assert_eq!(page(more).as_deref(), Some(own), "{more}");
         }
         assert_eq!((page("linksfriend/friends/"), page("linksother/inventory/")), (None, None));
-        use model::parental::Feature;
         for (more, part) in [("linksme/", Feature::Profile), ("linksme/friends/", Feature::Friends), ("linksfriend/", Feature::Friends), ("linksother/", Feature::Friends)] {
             assert_eq!(part_of(&format!("https://steamcommunity.com/id/{more}"), ME), Some(part), "{more}");
         }
@@ -1755,12 +1761,40 @@ mod tests {
 
     #[test]
     fn family_view_keeps_addresses_closed_too() {
-        let settings = model::parental::Settings { features: model::parental::Feature::Store.bit(), ..Default::default() };
+        let settings = model::parental::Settings { features: Feature::Store.bit(), ..Default::default() };
         let limits = (model::parental::Parental { settings: Some(settings.into()), ..Default::default() }, 5);
-        for (url, closed) in [("https://store.steampowered.com/cart", false), ("https://steamcommunity.com/market/", true), ("https://example.com/", true), ("https://help.steampowered.com/", false)] {
-            assert_eq!(closes(&limits, url), closed, "{url}");
+        for (url, closed) in [
+            ("https://store.steampowered.com/cart", None),
+            ("https://steamcommunity.com/market/", Some(Feature::Community)),
+            ("https://example.com/", Some(Feature::Browser)),
+            ("https://help.steampowered.com/", None),
+            // What only looks like an address that is always open.
+            ("https://help.steampowered.com:x@example.com/", Some(Feature::Browser)),
+            ("https://store.steampowered.com/legal/../account/", Some(Feature::Profile)),
+            ("https://store.steampowered.com/legal/%2e%2E/account/", Some(Feature::Profile)),
+            ("https:\\\\help.steampowered.com\\..\\..\\", None),
+            (&with_query("https://steamcommunity.com/linkfilter/", &[("u", "https://example.com/")]), Some(Feature::Browser)),
+        ] {
+            assert_eq!(closed_part(&limits, url, false), closed, "{url}");
+            // The browser of the desktop leads anywhere.
+            assert_eq!(closed_part(&limits, url, true), closed.or(Some(Feature::Browser)), "{url}");
         }
-        assert!(!closes(&(Default::default(), 5), "https://example.com/"));
+        assert_eq!(closed_part(&(Default::default(), 5), "https://example.com/", true), None);
+    }
+
+    #[test]
+    fn a_closed_address_is_kept_for_the_question() {
+        let _one = WINDOW_IN_TESTS.lock().unwrap();
+        let settings = model::parental::Settings { features: Feature::Store.bit(), ..Default::default() };
+        limit(Some((model::parental::Parental { settings: Some(settings.into()), ..Default::default() }, 5)));
+        use_web_window(None);
+        // Nothing but the browser could show the first one, as before the first frame.
+        for (url, part) in [("https://store.steampowered.com/sale/nextfest", Feature::Browser), ("https://steamcommunity.com/market/", Feature::Community)] {
+            assert!(open_http(url) && has_refused());
+            assert_eq!(take_refused(), Some((part, url.into())));
+        }
+        limit(None);
+        assert!(!has_refused());
     }
 
     #[test]

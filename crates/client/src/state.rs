@@ -172,6 +172,8 @@ pub struct State {
     pub download_queue: Vec<AppId>,
     /// What was asked for each game of the queue.
     pub download_requests: Vec<crate::download::InstallRequest>,
+    /// The whole queue. The limits of the account keep closed games out of those two.
+    pub sent_queue: Vec<crate::download::InstallRequest>,
     /// All downloads are paused, and the queue waits with them.
     pub downloads_held: bool,
     /// Proton versions and runtimes that Steam lists for Linux.
@@ -697,6 +699,7 @@ impl State {
                 }
                 self.apps = Some(apps.iter().map(|a| (a.app_id, a.clone())).collect());
                 self.show_my_games();
+                self.show_queue();
             }
             Event::Friends(list) => {
                 self.friends = list.iter().copied().collect();
@@ -840,7 +843,7 @@ impl State {
                     entry.active_member_count = *n;
                 }
             }
-            Event::ChatGroupRemoved(id) => {
+            Event::ChatGroupRemoved { group_id: id, .. } => {
                 self.chat_groups.remove(id);
                 self.group_invite_links.remove(id);
                 self.group_bans.remove(id);
@@ -884,15 +887,18 @@ impl State {
                 if m.from == self.steam_id && let Some(e) = &mut self.emoticons {
                     e.used_in(&m.raw, m.time);
                 }
+                let blocked = self.is_blocked(m.from);
                 if let Some(g) = self.chat_groups.get_mut(&m.group_id) {
                     let group_muted = g.unread_muted;
                     if let Some(ch) = g.channel_mut(m.chat_id) {
+                        // As in Steam, what blocked people write is read, unless something else waits already.
+                        let read = m.from == self.steam_id || blocked && ch.unread_badge() == 0;
                         ch.time_last_message = ch.time_last_message.max(m.time as u32);
                         ch.accountid_last_message = steam_id_to_account(m.from);
                         if !m.text.is_empty() {
                             ch.last_message = m.text.clone();
                         }
-                        if m.from == self.steam_id {
+                        if read {
                             ch.time_last_ack = ch.time_last_ack.max(m.time as u32);
                             ch.unread = 0;
                         } else if is_new && m.server_msg.is_none() && !group_muted && !ch.unread_muted {
@@ -1000,7 +1006,7 @@ impl State {
                 }
             }
             // The window that asked shows why.
-            Event::GroupChanged { .. } | Event::GroupPictureSet { .. } => {}
+            Event::GroupChanged { .. } | Event::GroupPictureSet { .. } | Event::GroupLinkMade { .. } => {}
             Event::GroupMemberSearch { group_id, results } => {
                 self.group_member_search.insert(*group_id, results.clone());
             }
@@ -1040,7 +1046,10 @@ impl State {
                     }
                 }
             }
-            Event::SteamTools(list) => self.tools = list.clone(),
+            Event::SteamTools(list) => {
+                self.tools = list.clone();
+                self.show_queue();
+            }
             Event::ToolRemoved { .. } => {}
             Event::AntiCheatWarning { app_id, .. } | Event::AgreementsWait { app_id, .. } | Event::LaunchChoice { app_id, .. } | Event::CdKeyFirst { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::SavesElsewhere { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
@@ -1087,9 +1096,8 @@ impl State {
                 self.downloads.insert(d.app_id, d.clone());
             }
             Event::DownloadQueue(q) => {
-                let shown = q.iter().filter(|r| !self.hides(r.app_id)).cloned().collect::<Vec<_>>();
-                self.download_queue = shown.iter().filter(|r| !r.waits).map(|r| r.app_id).collect();
-                self.download_requests = shown;
+                self.sent_queue = q.clone();
+                self.show_queue();
             }
             Event::DownloadsHeld(on) => self.downloads_held = *on,
             Event::DownloadsCleared(ids) => self.downloads.retain(|id, _| !ids.contains(id)),
@@ -1144,6 +1152,7 @@ impl State {
                 }
                 self.fill_feed();
                 self.show_my_games();
+                self.show_queue();
             }
             Event::PlaytimeLeft(minutes) => self.playtime_left = *minutes,
             Event::FamilyActivity { family_id, activity } if self.family_id() == Some(*family_id) => self.family_activity = activity.clone(),
@@ -1230,6 +1239,11 @@ impl State {
 
     pub fn persona(&self, id: SteamId) -> Persona {
         self.personas.get(&id).cloned().unwrap_or_else(|| Persona { steam_id: id, ..Default::default() })
+    }
+
+    /// Whether the player wants to hear nothing of somebody.
+    pub fn is_blocked(&self, id: SteamId) -> bool {
+        matches!(self.friends.get(&id), Some(Relationship::Blocked | Relationship::Ignored))
     }
 
     /// Accepted friends with their persona (if known yet).
@@ -1391,6 +1405,12 @@ impl State {
             let open = self.all_my_games.iter().filter(|g| !self.hides(g.app_id)).cloned().collect();
             self.player_games.insert(self.steam_id, Ok(open));
         }
+    }
+
+    /// The queue without the closed games.
+    fn show_queue(&mut self) {
+        self.download_requests = self.sent_queue.iter().filter(|r| !self.hides(r.app_id)).cloned().collect();
+        self.download_queue = self.download_requests.iter().filter(|r| !r.waits).map(|r| r.app_id).collect();
     }
 
     /// The limits of the account close this part of Steam now.
@@ -1865,6 +1885,12 @@ mod group_tests {
             media: Vec::new(),
             ..Default::default()
         };
+        // What somebody who is blocked writes is read as it comes.
+        s.friends.insert(9, Relationship::Blocked);
+        let unwanted = GroupMessage { from: 9, time: 40, ..msg.clone() };
+        s.apply(&Event::GroupMessage(unwanted));
+        assert_eq!((s.total_unread(), s.chat_groups[&100].rooms[0].time_last_ack), (0, 40));
+        s.group_messages.clear();
         s.apply(&Event::GroupMessage(msg.clone()));
         // Duplicate delivery is ignored.
         s.apply(&Event::GroupMessage(msg));
@@ -2072,6 +2098,28 @@ mod group_tests {
         limits.unlocked = false;
         s.apply(&Event::Parental(limits));
         assert_eq!(ids(&s, 1), [620]);
+    }
+
+    #[test]
+    fn closed_games_leave_the_queue_and_come_back() {
+        let mut s = State { steam_id: 1, ..Default::default() };
+        let settings = model::parental::Settings { apps: Some([(620, true)].into()), pin: true, ..Default::default() };
+        let mut limits = model::parental::Parental { settings: Some(settings.into()), ..Default::default() };
+        let waiting = |app_id, waits| crate::download::InstallRequest { app_id, waits, ..Default::default() };
+        s.apply(&Event::Parental(limits.clone()));
+        s.apply(&Event::DownloadQueue(vec![waiting(440, false), waiting(620, false), waiting(730, true)]));
+        let shown = |s: &State| (s.download_queue.clone(), s.download_requests.iter().map(|r| r.app_id).collect::<Vec<_>>());
+        assert_eq!(shown(&s), (vec![620], vec![620]));
+        limits.unlocked = true;
+        s.apply(&Event::Parental(limits.clone()));
+        assert_eq!(shown(&s), (vec![440, 620], vec![440, 620, 730]));
+        // Family View is back, and the library still has the game for a moment.
+        let app = |app_id| OwnedApp { app_id, ..Default::default() };
+        s.apply(&Event::Apps(vec![app(440), app(620)]));
+        limits.unlocked = false;
+        s.apply(&Event::Parental(limits));
+        s.apply(&Event::Apps(vec![app(620)]));
+        assert_eq!(shown(&s), (vec![620], vec![620]));
     }
 
     #[test]

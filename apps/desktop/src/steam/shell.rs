@@ -583,7 +583,7 @@ fn unknown_name(state: &client::State, url: &str) -> Option<String> {
 
 fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) {
     let (left, top) = (at.header.left() + 11.0, at.header.top());
-    for (i, (name, glyph, open)) in [("Back", glyphs::BACK, !app.back.is_empty()), ("Forward", glyphs::FORWARD, !app.forward.is_empty())].into_iter().enumerate() {
+    for (i, (name, glyph, open)) in [("Back", glyphs::BACK, crate::parental::leads(&app.state, &app.back)), ("Forward", glyphs::FORWARD, crate::parental::leads(&app.state, &app.forward))].into_iter().enumerate() {
         let rect = Rect::from_min_size(pos2(left + 32.0 * i as f32, top + 35.0), Vec2::splat(24.0));
         let glyph_at = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
         if !open {
