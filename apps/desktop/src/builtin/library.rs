@@ -349,6 +349,8 @@ enum MenuAct {
     Store,
     Help,
     Properties,
+    /// The controller layout, in the Steam interface.
+    Layout,
     ToggleCollection(usize),
     NewCollection,
     /// A picture of the player's own: "capsule", "hero" or "logo".
@@ -1074,6 +1076,8 @@ impl Library {
             }
             ("cdkeys", _) => self.steam_ask_keys(ctx, id),
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
+            ("layout", _) if ui::steam(ctx.theme) => self.steam_layout_of(id),
+            ("layout", _) => ctx.navigate("settings", Some(format!("controller:{id}"))),
             ("news", _) => self.reader = Some(Reader { app: id, index: 0 }),
             ("reviews", _) => {
                 let name = ctx.state.app_name(id).unwrap_or_default().to_string();
@@ -1569,6 +1573,7 @@ impl Library {
             MenuAct::Store => ctx.navigate("store", Some(format!("app:{id}"))),
             MenuAct::Help => ctx.navigate("support", Some(format!("game:{id}"))),
             MenuAct::Properties => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
+            MenuAct::Layout => self.steam_layout_of(id),
             MenuAct::ToggleCollection(i) => {
                 if let Some(c) = self.collections.get_mut(i) {
                     if c.games.contains(&id) {
@@ -4404,6 +4409,7 @@ impl Library {
         if ui::steam(&t) && !big_picture {
             self.finish_uninstalls(ctx);
             self.properties_window(ui, &t, ctx);
+            self.steam_layout_window(ui, ctx);
             self.over_any_page(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
             self.steam_questions(ui, ctx);

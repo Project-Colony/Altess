@@ -348,7 +348,7 @@ fn need(cmd: &Command, me: SteamId) -> Need {
     // One's own profile is another part than those of others.
     let whose = |id: &SteamId| if *id == me { Profile } else { Friends };
     match cmd {
-        C::Launch { app_id, .. } | C::LaunchWithoutCloud { app_id, .. } | C::JoinRunningGame { app_id, .. } | C::AttachGame { app_id, .. } => Game(*app_id),
+        C::Launch { app_id, .. } | C::LaunchWithoutCloud { app_id, .. } | C::JoinRunningGame { app_id, .. } | C::AttachGame { app_id, .. } | C::BringSaves { app_id, .. } => Game(*app_id),
         C::CloudSync { app_id, then_launch: Some(_), .. } => Game(*app_id),
         C::Install(crate::download::InstallRequest { app_id, .. }) | C::RequestFreeLicense { app_id } | C::LoadCdKey { app_id, .. } => Files(*app_id),
         C::AskRemotePc { ask: crate::client_comm::Ask::Install(app_id), .. } => Files(*app_id),
@@ -384,6 +384,8 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::BanGroupMember { .. }
         | C::UpdateGroupReaction { .. }
         | C::DeleteGroupMessages { .. }
+        | C::ChangeGroup { .. }
+        | C::SetGroupPicture { .. }
         | C::SetGroupNotificationPrefs { .. } => Act(Friends),
         // Altess sends its state by itself after a product key.
         C::SetPersonaState(_)
@@ -401,6 +403,8 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::LoadGroupInviteLinks { .. }
         | C::ResolveGroupInvite { .. }
         | C::LoadGroupBanList { .. }
+        | C::LoadGroupInvited { .. }
+        | C::LoadFriendsOfGame { .. }
         | C::LoadReactors { .. }
         | C::SearchGroupMembers { .. }
         | C::LoadFriendApps { .. }
@@ -429,14 +433,16 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::SetBackgroundFullScreen { .. }
         | C::SetFavoriteBadge { .. }
         | C::SetProfileTheme(_)
+        | C::EquipReward { .. }
+        | C::CraftBadge { .. }
         | C::ClearAliases => Act(Profile),
-        C::LoadProfileEdit { .. } | C::LoadLocations { .. } => Look(Profile),
+        C::LoadProfileEdit { .. } | C::LoadLocations { .. } | C::LoadOwnedItems { .. } => Look(Profile),
         C::PostComment { steam_id, .. } | C::DeleteComment { steam_id, .. } => Act(whose(steam_id)),
         C::LoadComments { steam_id, .. }
         | C::LoadShowcases { steam_id, .. }
         | C::LoadProfilePage { steam_id, .. }
         | C::LoadAliases { steam_id }
-        | C::LoadBadges { steam_id }
+        | C::LoadBadges { steam_id, .. }
         | C::LoadReviews { steam_id, .. }
         | C::LoadGroups { steam_id }
         | C::LoadCardSet { steam_id, .. }
@@ -449,7 +455,7 @@ fn need(cmd: &Command, me: SteamId) -> Need {
 
         C::SellItem { .. } | C::CancelListing { .. } | C::CancelBuyOrder { .. } | C::PostReview { .. } | C::DeleteReview { .. } | C::VoteReview { .. } => Act(Community),
         C::WorkshopSubscribe { .. } | C::UnsubscribeWorkshop { .. } | C::WorkshopChange { .. } => Act(Community),
-        C::MarketPrice { .. } | C::LoadMyListings | C::WatchBroadcast(Some(_)) | C::WorkshopQuery { .. } | C::LoadWorkshopTags { .. } | C::LoadMyReview { .. } | C::WebPage(_) => Look(Community),
+        C::MarketPrice { .. } | C::MarketPrices { .. } | C::LoadMyListings | C::WatchBroadcast(Some(_)) | C::WorkshopQuery { .. } | C::LoadWorkshopTags { .. } | C::LoadMyReview { .. } | C::WebPage(_) => Look(Community),
         C::Hub(req) => match req {
             HubRequest::News { .. } => Look(News),
             HubRequest::Achievements { steam_id, .. } => Look(whose(steam_id)),
@@ -468,11 +474,12 @@ fn need(cmd: &Command, me: SteamId) -> Need {
             | HubRequest::Explore(_) => Look(Community),
         },
 
-        C::WishlistAdd { .. } | C::WishlistRemove { .. } | C::WishlistMove { .. } | C::CartAdd { .. } | C::CartModify { .. } | C::CartRemove { .. } | C::IgnoreApp { .. } | C::FollowApp { .. } | C::SkipDiscoveryQueueItem { .. } => Act(Store),
-        C::LoadWishlist | C::LoadCart | C::LoadDiscoveryQueue { .. } | C::LoadPointsBalance | C::LoadStoreRecommendations { .. } | C::LoadAppReviews { .. } => Look(Store),
-        C::OpenWebPage(page) => feature_of_url(&page.url, me).map_or(Nothing, Act),
+        C::WishlistAdd { .. } | C::WishlistRemove { .. } | C::WishlistMove { .. } | C::CartAdd { .. } | C::CartModify { .. } | C::CartRemove { .. } | C::IgnoreApp { .. } | C::FollowApp { .. } | C::SkipDiscoveryQueueItem { .. } | C::BuyReward(_) | C::TakeGift { .. } => Act(Store),
+        C::LoadWishlist | C::LoadCart | C::LoadDiscoveryQueue { .. } | C::LoadPointsBalance | C::LoadRewardApps | C::LoadGift { .. } | C::LoadStoreRecommendations { .. } | C::LoadAppReviews { .. } => Look(Store),
+        C::LoadUserWishlist { steam_id } => Look(whose(steam_id)),
+        C::OpenWebPage(page) | C::OpenWebView { page, .. } => feature_of_url(&page.url, me).map_or(Nothing, Act),
 
-        C::SetNotifyPrefs(_) | C::SetEmailOptOut(_) | C::SignOutDevice { .. } => Act(Settings),
+        C::SetNotifyPrefs(_) | C::SetEmailOptOut(_) | C::SignOutDevice { .. } | C::GiveUpGame { .. } => Act(Settings),
         C::LoadEmailOptOut | C::LoadAccountSecurity | C::LoadDevices | C::LoadPurchases { .. } | C::LoadLicenses { .. } => Look(Settings),
 
         C::LoginPassword { .. }
@@ -562,6 +569,12 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::InspectInputConfig { .. }
         | C::QueryControllerLayouts { .. }
         | C::DownloadControllerLayout { .. }
+        | C::LookAtLeftGames
+        | C::SettleMoves { .. }
+        // Asks again for what Altess has shown already.
+        | C::WebPageLeft { .. }
+        // Videos on this computer.
+        | C::Recordings(_)
         | C::MaybePaid => Nothing,
     }
 }

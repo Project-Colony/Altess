@@ -330,7 +330,14 @@ pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>
                 }
                 continue;
             };
-            let height = if glyph.is_some() { 40.0 } else { 36.0 };
+            let side = if glyph.is_some() { 56.0 } else { 24.0 };
+            // A name that is too long for one line gets a second one.
+            let format = egui::TextFormat { line_height: Some(18.0), ..egui::TextFormat::simple(w::font(14.0), Color32::PLACEHOLDER) };
+            let mut job = egui::text::LayoutJob::single_section(name.to_string(), format);
+            (job.wrap.max_width, job.wrap.max_rows) = (ui.available_width() - 8.0 - side, 2);
+            let name_lines = ui.painter().layout_job(job);
+            let more = 18.0 * (name_lines.rows.len() as f32 - 1.0);
+            let height = if glyph.is_some() { 40.0 } else { 36.0 } + more;
             let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
             let on = *page == current;
             resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
@@ -343,13 +350,10 @@ pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>
             };
             let p = ui.painter();
             p.rect_filled(row, SQUARE, fill);
-            let mut left = row.left() + 24.0;
             if let Some(glyph) = glyph {
-                glyphs::paint(ui, Rect::from_min_size(pos2(left, row.center().y - 10.0), Vec2::splat(20.0)), *glyph, color);
-                left += 32.0;
+                glyphs::paint(ui, Rect::from_min_size(pos2(row.left() + 24.0, row.center().y - 10.0), Vec2::splat(20.0)), *glyph, color);
             }
-            let name = s::cut(p, name, w::font(14.0), color, row.right() - 8.0 - left);
-            s::galley(p, pos2(left, row.center().y), Align::Min, name, color);
+            s::galley(p, pos2(row.left() + side, row.center().y - more / 2.0), Align::Min, name_lines, color);
             s::focus(ui, &resp, row.shrink(3.0), SQUARE);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 picked = Some(*page);
@@ -612,6 +616,22 @@ mod tests {
             assert_eq!((card.left(), card.right(), card.top()), (column + 24.0, width - 26.0, 80.0), "{width}");
             assert_eq!(card.height(), 18.0 + 24.0);
         }
+    }
+
+    #[test]
+    fn a_long_name_gets_a_second_line_in_a_higher_entry() {
+        let ctx = steam();
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(850.0, 722.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            list(ui, "Altess", &[Entry::Page(1, "Current layout of all buttons of the controller", None), Entry::Page(2, "Short", None)], 1);
+        });
+        out.textures_delta.clear();
+        let entry = find(&rects(&out.shapes), s::MENU)[0];
+        assert_eq!((entry.top(), entry.height()), (80.0, 54.0));
+        let texts = texts(&out.shapes);
+        let place = |text: &str| texts.iter().find(|t| t.0.starts_with(text)).unwrap().1;
+        assert!(place("Current").height() > 20.0 && (place("Current").center().y - entry.center().y).abs() < 1.0, "{:?} in {entry:?}", place("Current"));
+        assert!(place("Short").center().y > 134.0);
     }
 
     #[test]

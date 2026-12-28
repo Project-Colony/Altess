@@ -215,6 +215,48 @@ pub fn save_custom_layout(account: u32, app_id: AppId, doc: &LayoutDocument) -> 
     Ok(BindingChoice::Custom(id))
 }
 
+/// Write a layout of the player again, after a change.
+pub fn update_custom_layout(account: u32, app_id: AppId, id: &LayoutId, doc: &LayoutDocument) -> Result<(), String> {
+    store_layout(account, app_id, "custom", &format!("{}.vdf", id.0), doc)
+}
+
+/// Delete a layout from Altess's own folder: one of the player, or a copy from the community.
+/// Files of Steam and of games are never touched.
+pub fn delete_layout(account: u32, app_id: AppId, choice: &BindingChoice) -> Result<(), String> {
+    let (kind, name) = match choice {
+        BindingChoice::Custom(id) => ("custom", format!("{}.vdf", id.0)),
+        BindingChoice::Community(id) => ("community", format!("{id}.vdf")),
+        _ => return Err("this layout is not Altess's to delete".into()),
+    };
+    managed(account, app_id, kind, false).and_then(|dir| dir.remove(&name)).map_err(|err| err.to_string())
+}
+
+/// Where a layout came from, as Steam writes it in `progenitor`.
+pub fn layout_address(choice: &BindingChoice) -> String {
+    match choice {
+        BindingChoice::Auto | BindingChoice::Custom(_) => String::new(),
+        BindingChoice::LocalFile(path) => path.display().to_string(),
+        BindingChoice::Workshop(id) | BindingChoice::Community(id) => format!("workshop://{id}"),
+        BindingChoice::Template(TemplateChoice::Installed(name)) => format!("template://{}", name.0),
+        BindingChoice::Template(TemplateChoice::BuiltIn(template)) => format!("template://altess/{template:?}"),
+    }
+}
+
+/// The layout behind [`layout_address`]. An address that Altess did not write leads nowhere.
+pub fn layout_at(account: u32, app_id: AppId, address: &str) -> Option<BindingChoice> {
+    if let Some(name) = address.strip_prefix("template://altess/") {
+        return BuiltInTemplate::ALL.into_iter().find(|t| format!("{t:?}") == name).map(|t| BindingChoice::Template(TemplateChoice::BuiltIn(t)));
+    }
+    if let Some(name) = address.strip_prefix("template://") {
+        return TemplateFileName::try_from(name.to_string()).ok().map(|name| BindingChoice::Template(TemplateChoice::Installed(name)));
+    }
+    if let Some(id) = address.strip_prefix("workshop://").and_then(|id| id.parse().ok()) {
+        let here = managed(account, app_id, "community", false).is_ok_and(|dir| dir.read(&format!("{id}.vdf")).is_ok());
+        return Some(if here { BindingChoice::Community(id) } else { BindingChoice::Workshop(id) });
+    }
+    Some(PathBuf::from(address)).filter(|path| path.is_absolute() && path.is_file()).map(BindingChoice::LocalFile)
+}
+
 pub fn managed_bindings_dir(account: u32, app_id: AppId) -> PathBuf {
     crate::store::config_dir()
         .join("controller-bindings")
@@ -229,8 +271,7 @@ fn managed(account: u32, app_id: AppId, kind: &str, create: bool) -> std::io::Re
 
 fn store_layout(account: u32, app_id: AppId, kind: &str, file: &str, doc: &LayoutDocument) -> Result<(), String> {
     let text = doc.write();
-    let checked = LayoutDocument::parse(&text).map_err(|err| err.to_string())?;
-    let _compiled = checked.legacy_map();
+    LayoutDocument::parse(&text).map_err(|err| err.to_string())?;
     managed(account, app_id, kind, true).and_then(|dir| dir.commit(file, text.as_bytes())).map_err(|err| err.to_string())
 }
 
@@ -483,6 +524,17 @@ pub(crate) async fn resolve_layout(
     ResolvedLayout::default()
 }
 
+/// The layout of the player's choice with the number of that choice. A choice that changes meanwhile is looked up again.
+pub(crate) async fn chosen_layout(conn: Option<&Connection>, app_id: AppId, account: u32, steam_root: &Path, install_dir: &Path) -> (u64, ResolvedLayout) {
+    loop {
+        let (revision, choice) = selection(app_id);
+        let layout = resolve_layout(conn, app_id, account, steam_root, install_dir, &choice, None).await;
+        if selection(app_id).0 == revision {
+            return (revision, layout);
+        }
+    }
+}
+
 pub fn binding_document(choice: &BindingChoice, steam_root: &Path, account: u32, app_id: AppId) -> Option<LayoutDocument> {
     LayoutDocument::parse(&explicit_local(choice, steam_root, account, app_id)?.text).ok()
 }
@@ -710,23 +762,15 @@ fn is_desktop_steam_template(file_name: &str) -> bool {
         || lower.contains("webbrowser"))
 }
 
-fn steam_template_rank(file_name: &str) -> u8 {
+/// Which of several templates with one title is listed: the lowest number. Files without the name of a controller are
+/// for the first Steam Controller, so they say nothing of the right stick and the direction pad of the others.
+fn steam_template_rank(file_name: &str) -> usize {
     let lower = file_name.to_ascii_lowercase();
     if !lower.starts_with("controller_") {
-        0 // Generic root templates (gamepad_*.vdf, wasd.vdf)
-    } else if lower.starts_with("controller_xboxone_") || lower.starts_with("controller_xbox360_") {
-        1
-    } else if lower.starts_with("controller_generic_") {
-        2
-    } else if lower.starts_with("controller_ps5_") || lower.starts_with("controller_ps4_") {
-        3
-    } else if lower.starts_with("controller_switch_pro_") {
-        4
-    } else if lower.starts_with("controller_neptune_") {
-        5
-    } else {
-        6
+        return usize::MAX;
     }
+    let kinds = ["xboxone_", "xbox360_", "generic_", "ps5_", "ps4_", "switch_pro_", "neptune_"];
+    kinds.iter().position(|kind| lower["controller_".len()..].starts_with(kind)).unwrap_or(kinds.len())
 }
 
 pub fn managed_options(steam_root: &Path, account: u32, app_id: AppId) -> Vec<BindingOption> {
@@ -906,6 +950,66 @@ mod tests {
             "duplicate Flick Stick: {labels:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_template_for_xbox_pads_stands_before_one_without_a_controller() {
+        let root = std::env::temp_dir().join(format!("sir-input-template-order-{}", std::process::id()));
+        let dir = root.join("controller_base").join("templates");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, title) in [("wasd.vdf", "Keys"), ("controller_ps4_wasd.vdf", "Keys"), ("controller_xboxone_wasd.vdf", "Keys"), ("gamepad_mouse_gyro.vdf", "Gyro"), ("controller_ps5_gamepad_mouse_gyro.vdf", "Gyro"), ("lone.vdf", "Lone")] {
+            std::fs::write(dir.join(file), format!(r#""controller_mappings" {{ "version" "3" "title" "{title}" }}"#)).unwrap();
+        }
+        let files: Vec<_> = managed_options(&root, 42, 4_000_000_002).into_iter().filter_map(|o| Some(o.path?.file_name()?.to_str()?.to_owned())).collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(files, ["controller_xboxone_wasd.vdf", "controller_ps5_gamepad_mouse_gyro.vdf", "lone.vdf"]);
+    }
+
+    /// The first change of a layout writes all of it anew. What the player did not touch works as before.
+    #[test]
+    fn a_first_change_of_a_template_changes_no_other_part() {
+        use std::{sync::Arc, time::Duration};
+        use vdf::controller::{engine::{Engine, Pad, Rest}, layout::Layout};
+        let answer = |doc: &LayoutDocument, pad: &Pad| {
+            let mut engine = Engine::new(Arc::new(Layout::read(doc)), Rest::default());
+            engine.step(Duration::ZERO, &Pad::default());
+            engine.step(Duration::from_millis(4), pad);
+            let frame = engine.step(Duration::from_millis(8), pad);
+            (frame.pad, frame.held, frame.mouse, frame.wheel)
+        };
+        let mut pads: Vec<Pad> = (0..24).map(|bit| Pad { buttons: 1 << bit, ..Pad::default() }).collect();
+        for way in [[0.1, 0.0], [0.5, 0.2], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+            pads.extend([Pad { left: way, ..Pad::default() }, Pad { right: way, ..Pad::default() }]);
+        }
+        for pull in [0.05, 0.15, 0.5, 1.0] {
+            pads.extend([Pad { triggers: [pull, 0.0], ..Pad::default() }, Pad { triggers: [0.0, pull], ..Pad::default() }]);
+        }
+        pads.push(Pad { gyro: Some([10.0, -90.0, 5.0]), accel: Some([0.0, 9.8, 0.0]), ..Pad::default() });
+        for template in BuiltInTemplate::ALL {
+            let before = LayoutDocument::parse(template.text()).unwrap();
+            let mut after = before.clone();
+            after.modernize();
+            let after = LayoutDocument::parse(&after.write()).unwrap();
+            for pad in &pads {
+                assert_eq!(answer(&before, pad), answer(&after, pad), "{template:?} {pad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_edited_layout_finds_its_way_back_and_can_be_deleted() {
+        use TemplateChoice::{BuiltIn, Installed};
+        for choice in [
+            BindingChoice::Template(BuiltIn(BuiltInTemplate::Keyboard)),
+            BindingChoice::Template(Installed(TemplateFileName("controller_xboxone_wasd.vdf".into()))),
+            BindingChoice::Workshop(1744110334),
+        ] {
+            assert_eq!(layout_at(1, 4_000_000_001, &layout_address(&choice)), Some(choice));
+        }
+        for lost in ["", "autosave://C:\\layout.vdf", "/no/such/layout.vdf", "template://../../secret"] {
+            assert_eq!(layout_at(1, 4_000_000_001, lost), None, "{lost}");
+        }
+        assert!(delete_layout(1, 4_000_000_001, &BindingChoice::LocalFile("/etc/hosts".into())).is_err());
     }
 
     #[test]

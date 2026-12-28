@@ -296,10 +296,10 @@ fn into(part: Feature) -> Vec<Command> {
     match part {
         Feature::Store => vec![Command::LoadCart, Command::WishlistAdd { app_id: 620 }, Command::LoadStoreRecommendations { language: String::new() }, page("https://store.steampowered.com/app/620")],
         Feature::Community => vec![Command::WorkshopSubscribe { app_id: 620, file_id: 1 }, Command::LoadMyListings, Command::Hub(Hub::Vote { file_id: 1, up: true }), page("https://steamcommunity.com/market/")],
-        Feature::Profile => vec![Command::SaveProfilePrivacy(Default::default()), Command::LoadBadges { steam_id: ME }, Command::PostComment { steam_id: ME, text: String::new() }],
+        Feature::Profile => vec![Command::SaveProfilePrivacy(Default::default()), Command::LoadBadges { steam_id: ME, language: String::new(), order: Default::default(), page: 1 }, Command::PostComment { steam_id: ME, text: String::new() }],
         Feature::Friends => vec![
             Command::SendMessage { to: them, text: String::new() }, Command::LoadHistory { friend: them }, Command::SetPersonaState(Default::default()),
-            Command::Voice(VoiceOp::CallFriend(them)), Command::LoadBadges { steam_id: them }, Command::Hub(Hub::LeaveGroup { group: 1 }),
+            Command::Voice(VoiceOp::CallFriend(them)), Command::LoadBadges { steam_id: them, language: String::new(), order: Default::default(), page: 1 }, Command::Hub(Hub::LeaveGroup { group: 1 }),
         ],
         Feature::News => vec![Command::Hub(Hub::News { app_id: 620, count: 1 }), page("https://store.steampowered.com/news/app/620")],
         Feature::Trading => vec![Command::LoadTradeOfferUrl, page("https://steamcommunity.com/tradeoffer/1")],

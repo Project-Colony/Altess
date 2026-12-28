@@ -2743,6 +2743,7 @@ async fn online(
                     crate::pads::stop();
                 }
                 if let Some(include_xbox) = st.vpad_users.remove(&app_id) {
+                    crate::host_input::end(app_id);
                     crate::pads::stop_virtual_pads(include_xbox);
                 }
                 if let Some(token) = st.launch_tokens.remove(&app_id) {
@@ -5226,7 +5227,10 @@ impl Online {
                 } else {
                     false
                 };
-                sink(Event::ControllerLayoutRoute { app_id, enabled: false });
+                if vpad_started {
+                    self.run_layout_outside(app_id, dir, sink);
+                }
+                sink(Event::ControllerLayoutRoute { app_id, enabled: vpad_started && cfg!(target_os = "linux") });
                 let (tx, sink, args, dir2) = (exit_tx.clone(), sink.clone(), args.clone(), dir.to_path_buf());
                 tokio::task::spawn_blocking(move || {
                     let started = || sink(Event::GameStarted { app_id });
@@ -5379,6 +5383,28 @@ impl Online {
             let _ = tx.send((launch::wait_in_dir_cancellable(app_id, &dir_owned, child, Some(&stop_flag)), None));
         });
         Ok(())
+    }
+
+    /// Run the controller layout of a game that our steamclient is not in, and follow the player's choice while it runs.
+    fn run_layout_outside(&self, app_id: AppId, dir: &std::path::Path, sink: &Sink) {
+        crate::host_input::begin(app_id, dir);
+        let (root, dir, account) = (self.steam_root.clone().unwrap_or_default(), dir.to_path_buf(), model::account_id(self.me));
+        let conn = (self.link == Link::Online).then(|| self.conn.clone());
+        let sink = sink.clone();
+        tokio::spawn(async move {
+            let mut known = None;
+            while crate::host_input::plays(app_id) {
+                if known != Some(crate::input_config::selection(app_id).0) {
+                    let (revision, layout) = crate::input_config::chosen_layout(conn.as_ref(), app_id, account, &root, &dir).await;
+                    known = Some(revision);
+                    if crate::host_input::set_layout(app_id, &layout.text) {
+                        tracing::info!(app_id, "controllers: the layout {} runs outside of the game", layout.source);
+                        sink(Event::ControllerLayoutApplied { app_id, source: layout.source });
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        });
     }
 
     /// A request from a game running with our steamclient DLL.
@@ -5716,20 +5742,9 @@ impl Online {
                 let online = self.link == Link::Online;
                 tokio::spawn(async move {
                     let mut cache = cache.lock().await;
-                    let (mut generation, mut choice) = crate::input_config::selection(app_id);
-                    loop {
-                        if cache.current.as_ref().is_some_and(|(current, _)| *current == generation) {
-                            break;
-                        }
-                        let layout = crate::input_config::resolve_layout(
-                            online.then_some(&conn), app_id, model::account_id(me), &root, &dir, &choice, None,
-                        ).await;
-                        let latest = crate::input_config::selection(app_id);
-                        if latest.0 == generation {
-                            cache.current = Some((generation, layout));
-                            break;
-                        }
-                        (generation, choice) = latest;
+                    let now = crate::input_config::selection(app_id).0;
+                    if !cache.current.as_ref().is_some_and(|(current, _)| *current == now) {
+                        cache.current = Some(crate::input_config::chosen_layout(online.then_some(&conn), app_id, model::account_id(me), &root, &dir).await);
                     }
                     let (revision, layout) = cache.current.as_ref().unwrap();
                     let response = match req {

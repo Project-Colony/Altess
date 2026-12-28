@@ -667,6 +667,8 @@ impl SteamApp {
             crate::demo::spawn(rt.handle(), &local, sink)
         } else {
             let c = Client::spawn(rt.handle(), sink);
+            let wake = cc.egui_ctx.clone();
+            client::set_front_probe(crate::overlay::in_front, move || wake.request_repaint_of(egui::ViewportId::ROOT));
             client::set_startup_status(prefs.startup_status);
             // Tell the session the setting before it signs in and would otherwise
             // resume saved downloads on its own.

@@ -277,9 +277,18 @@ While developing, the launcher also finds
   the player's own config, their Workshop choice per controller type, a
   config the game ships, or the game's official configs from its app info.
   Action sets and layers, digital and analog actions, origins, rumble.
-  Without bindings no controller is reported, so the game keeps its own
-  controller support. Tested: Spacewar's bindings found and parsed (no pad
-  was connected for a button test).
+  A layout without actions of the game reports no controller, so the game
+  keeps its own controller support. Tested: Spacewar's bindings found and
+  parsed (no pad was connected for a button test).
+- **Controller layouts**: Altess reads Steam's `.vdf` layouts (version 2 and
+  3) and runs them itself: every activator with its delays, toggle, turbo and
+  cycle, mode shifts, action sets and layers, stick, trackpad, trigger and
+  gyro modes, radial and touch menus. In a game started with Altess's
+  steamclient the layout runs inside the game. With the windowless Steam host
+  on Linux it runs in Altess and reaches the game through a virtual pad,
+  keyboard and mouse. Settings and commands Altess does not know stay in the
+  file and are named once in the log. All 79 layouts of an installed
+  `controller_base` and 265 public Workshop layouts were read in a test.
 - **Callbacks and call results**: both the `Steam_BGetCallback` path
   (steam_api's manual dispatch) and `ISteamUtils::GetAPICallResult`.
 
@@ -322,8 +331,18 @@ While developing, the launcher also finds
 - **Screenshots** stay on this PC: Steam's client uploads them and lists
   them in its own index.
 - **Steam Input**: gyro and accelerometer (`GetMotionData`) are bridged from
-  SDL3 pads; trackpads, mouse modes, haptics other than rumble and the binding
-  panel (Steam's overlay configurator) are not yet supported.
+  SDL3 pads. Trackpads and gyro reach a layout inside the game on Windows
+  only; under Proton the game sees sticks, triggers and buttons. The binding
+  panel that a game can open (Steam's overlay configurator) is missing.
+- **Controller layouts**: commands for what belongs to Steam's own client do
+  nothing: the light bar, the on-screen keyboard, brightness, the magnifier,
+  the screen reader, Game Recording, turning the controller off, quitting the
+  game. Neither do the modes that send camera angles to a game. The windowless
+  host on Windows runs no layouts. Its Linux version cannot put the pointer on
+  a fixed place of the screen, and types only while the game's window is in
+  front. On Wayland desktops other than Hyprland it can see that only of games
+  that use X11: one that is a Wayland program gets the pad of its layout, but no
+  keys and no mouse.
 - **Server browser**: friends, favorites, history and spectator lists come
   back empty.
 - **The overlay**: Altess's own Shift+Tab overlay, not Steam's. Global

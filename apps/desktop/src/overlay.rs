@@ -26,6 +26,7 @@ use std::time::Instant;
 use ui::{Theme, icons, widgets as w};
 
 mod achievement_notifications;
+mod controller_menus;
 
 /// The overlay's windows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -665,6 +666,17 @@ fn foreground_is_in(dir: &std::path::Path) -> bool {
         win_exe_in_dir(&exe, &dir.display().to_string())
     }
 }
+/// Whether a program from `dir` has the window in front.
+/// shortcut: on a Wayland desktop other than Hyprland only a window of X11 can be seen, so a game that is a Wayland
+/// program there is never in front. Each of these desktops would need a question of its own.
+pub(crate) fn in_front(dir: &std::path::Path) -> bool {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) && !crate::hyprland::is_available() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!("controllers: this desktop does not tell which Wayland window is in front; a controller layout types only into games that use X11"));
+    }
+    foreground_probe(dir).in_game
+}
 #[cfg(target_os = "linux")]
 fn foreground_probe(dir: &std::path::Path) -> ForegroundProbe {
     let our_pid = std::process::id();
@@ -1019,7 +1031,12 @@ fn ingame_frame(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Actio
     let has_toasts = !app.toasts.is_empty();
     let draw = active || app.overlay.any_pinned() || fps_visible || has_toasts || app.overlay.achievement_notifications.visible();
     let mut close = false;
-    s.run(ctx, draw, |ui| close |= content(app, ui, &t, actions, active));
+    let menus = controller_menus::open(app, Some(&s));
+    let draw = draw || !menus.is_empty();
+    s.run(ctx, draw, |ui| {
+        controller_menus::show(ui.ctx(), &menus);
+        close |= content(app, ui, &t, actions, active);
+    });
     if !app.overlay.pending_steam_links.is_empty() {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }

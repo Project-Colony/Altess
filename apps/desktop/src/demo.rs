@@ -15,6 +15,7 @@ mod extras;
 mod friends;
 mod game_page;
 pub mod groups;
+mod layouts;
 mod roles;
 mod profile_page;
 mod recordings;
@@ -850,7 +851,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 answer.into_iter().for_each(|e| sink(e));
                 continue;
             }
-            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).chain(chats.answer(&cmd, now())).chain(account.answer(&cmd, now())).for_each(|e| sink(e));
+            people.answer(&cmd).into_iter().chain(layouts::answer(&cmd)).chain(chat::events(&cmd, now())).chain(chats.answer(&cmd, now())).chain(account.answer(&cmd, now())).for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
                     ordinal += 1;
