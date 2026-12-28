@@ -1036,7 +1036,7 @@ impl SteamApp {
                 let open_fw = self.chat_window_shows(ctx, ChatTarget::Group(m.group_id));
                 if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages && !self.quiet() {
                     if let Some(g) = self.state.chat_groups.get(&m.group_id) {
-                        if g.notifies(m) {
+                        if g.notifies(m) && !self.state.is_blocked(m.from) {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
                             let (preview, text) = match &m.invite {
@@ -1085,6 +1085,10 @@ impl SteamApp {
             let nameless = crate::steam::game_invite::nameless(&self.state, &e);
             if !nameless.is_empty() {
                 self.client.send(Command::NameApps(nameless));
+            }
+            // A message of somebody who is blocked is read as it comes, also for Steam.
+            if let Event::GroupMessage(m) = &e && self.state.is_blocked(m.from) && self.state.chat_groups.get(&m.group_id).and_then(|g| g.channel(m.chat_id)).is_some_and(|c| c.unread_badge() == 0) {
+                self.client.send(Command::AckGroupMessage { group_id: m.group_id, chat_id: m.chat_id, timestamp: m.time as u32 });
             }
             if let Event::Message(m) = &e && self.chat_window_shows(ctx, ChatTarget::Friend(m.friend)) {
                 // Read as it comes, or the list would show it as unread for a frame.
