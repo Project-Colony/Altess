@@ -59,6 +59,11 @@ impl Count {
     }
 }
 
+/// A text as a file can hold it: one that starts like a `#token` would be looked up in the texts of the file.
+fn plain_text(text: &str) -> &str {
+    text.trim().trim_start_matches('#').trim_start()
+}
+
 /// Every command of an input, whatever makes it act.
 fn commands(input: &Obj) -> impl Iterator<Item = &str> {
     input.obj("activators").into_iter().flat_map(Obj::iter).filter_map(|(_, act)| {
@@ -144,9 +149,7 @@ impl LayoutDocument {
     /// Write a text of the mappings. An empty one goes.
     pub fn set_text(&mut self, key: &str, text: &str, most: usize) {
         let clean: String = text.chars().filter(|c| !c.is_control()).take(most).collect();
-        let clean = clean.trim();
-        // A text that starts like a token would be looked up in the file's texts.
-        let clean = clean.trim_start_matches('#').trim_start();
+        let clean = plain_text(&clean);
         self.mappings_mut().put(key, (!clean.is_empty()).then(|| Value::Str(clean.into())));
     }
 

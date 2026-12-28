@@ -2,7 +2,7 @@
 //! the file holds beside the change stays as it is.
 
 use super::layout::{Activator, ActivatorKind, Binding, Layout, Mode, Settings, Source, objects};
-use super::{Control, LayoutDocument, Output};
+use super::{Control, LayoutDocument, Output, plain_text};
 use crate::{Obj, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,6 +69,17 @@ fn commands_mut(o: &mut Obj, change: &mut impl FnMut(&mut String)) {
             Value::Str(_) => {}
         }
     }
+}
+
+/// The groups that the mode shifts among these commands lead to.
+fn shifts_in(o: &mut Obj) -> Vec<String> {
+    let mut found = Vec::new();
+    commands_mut(o, &mut |text| {
+        if let Some(Output::Shift(_, group)) = Output::parse(text) {
+            found.push(group);
+        }
+    });
+    found
 }
 
 impl LayoutDocument {
@@ -205,6 +216,13 @@ impl LayoutDocument {
     fn put_input(&mut self, group: &str, input: &str, what: Option<Obj>) {
         if let Some(group) = self.group_mut(group) {
             group.child("inputs").put(input, what.map(Value::Obj));
+        }
+    }
+
+    /// Give an input of a group all that it has in a group of another version of this layout, if it has something there.
+    pub fn copy_input(&mut self, input: &str, to: &str, of: &Self, from: &str) {
+        if let what @ Some(_) = of.input_of(from, input) {
+            self.put_input(to, input, what);
         }
     }
 
@@ -362,6 +380,36 @@ impl LayoutDocument {
         id
     }
 
+    /// The group of a mode shift goes with the last command that leads to it.
+    fn drop_shifts(&mut self, mut left: Vec<String>) {
+        while let Some(id) = left.pop() {
+            let root = self.mappings_mut();
+            if shifts_in(root).contains(&id) {
+                continue;
+            }
+            let mut bound = false;
+            for (_, preset) in root.0.iter_mut().filter(|(k, _)| k.eq_ignore_ascii_case("preset")) {
+                let Value::Obj(preset) = preset else { continue };
+                for (_, list) in preset.0.iter_mut().filter(|(k, _)| k.eq_ignore_ascii_case("group_source_bindings")) {
+                    let Value::Obj(list) = list else { continue };
+                    let shift = |text: &Value| text.as_str().is_some_and(|text| text.split_whitespace().any(|w| w == "modeshift"));
+                    list.0.retain(|(group, text)| *group != id || !shift(text));
+                    bound |= list.0.iter().any(|(group, _)| *group == id);
+                }
+            }
+            if bound {
+                continue;
+            }
+            root.0.retain_mut(|(key, value)| match value {
+                Value::Obj(group) if key.eq_ignore_ascii_case("group") && group.str("id") == Some(&id) => {
+                    left.extend(shifts_in(group));
+                    false
+                }
+                _ => true,
+            });
+        }
+    }
+
     pub fn set_setting(&mut self, group: &str, key: &str, value: Option<&str>) {
         if let Some(group) = self.group_mut(group) {
             if value.is_some() || group.obj("settings").is_some() {
@@ -375,12 +423,14 @@ impl LayoutDocument {
         let Some(group) = self.group_mut(group) else { return };
         let inputs = group.child("inputs");
         let one = inputs.child(input);
+        let left = shifts_in(one);
         let mut list = input_obj(activators);
         list.0.extend(one.obj("activators").into_iter().flat_map(|old| &old.0).filter(|(name, _)| ActivatorKind::parse(name).is_none()).cloned());
         one.put("activators", (!list.0.is_empty()).then_some(Value::Obj(list)));
         if one.0.is_empty() {
             inputs.put(input, None);
         }
+        self.drop_shifts(left);
     }
 
     /// Add an action set, empty or with a copy of another one. Its number is the result.
@@ -400,7 +450,7 @@ impl LayoutDocument {
         // Commands count sets first and layers after them.
         let at = if parent.is_some() { layout.sets.len() } else { layout.sets.iter().take_while(|s| !s.layer).count() };
         self.renumber(|n| Some(if n > at { n + 1 } else { n }));
-        let mut about = Obj::default().with("title", title.trim()).with("legacy_set", if layout.native { "0" } else { "1" });
+        let mut about = Obj::default().with("title", plain_text(title)).with("legacy_set", if layout.native { "0" } else { "1" });
         if let Some(parent) = parent.and_then(|p| layout.sets.get(p)) {
             about = about.with("set_layer", "1").with("parent_set_name", parent.name.clone());
         }
@@ -442,7 +492,7 @@ impl LayoutDocument {
     pub fn rename_set(&mut self, set: usize, title: &str) {
         let Some(set) = Layout::read(self).sets.into_iter().nth(set) else { return };
         let list = if set.layer { "action_layers" } else { "actions" };
-        self.mappings_mut().child(list).child(&set.name).put("title", Some(Value::Str(title.trim().into())));
+        self.mappings_mut().child(list).child(&set.name).put("title", Some(Value::Str(plain_text(title).into())));
     }
 
     /// Remove an action set with its layers, or a layer. The last set stays. Commands that led there go.
@@ -651,6 +701,35 @@ mod tests {
         assert!(doc.write().contains(&format!("\"mode_shift right_joystick {}, , , \"", own[0])), "and its button leads there");
         doc.set_group_mode(&shift, &Mode::Dpad);
         assert_eq!(doc.groups_of(0, Source::RightStick, true), [shift]);
+    }
+
+    #[test]
+    fn the_group_of_a_mode_shift_goes_with_its_last_command() {
+        let mut doc = LayoutDocument::automatic();
+        doc.set_binding(Control::RightStick, &Output::Pad(Control::RightStick));
+        let before = objects(doc.mappings(), "group").count();
+        let outer = doc.shift_group(0, Source::RightStick, &Mode::JoystickMouse);
+        let inner = doc.shift_group(0, Source::Dpad, &Mode::Dpad);
+        doc.set_activators(&outer, "click", &plain(Output::Shift(Source::Dpad, inner.clone())));
+        for control in [Control::LB, Control::RB] {
+            doc.set_binding(control, &Output::Shift(Source::RightStick, outer.clone()));
+        }
+        doc.set_binding(Control::LB, &Output::Key(0x20));
+        assert_eq!(doc.groups_of(0, Source::RightStick, true), [outer], "the other button still leads there");
+        doc.set_binding(Control::RB, &Output::Unassigned);
+        let doc = read(&doc);
+        assert_eq!((doc.groups_of(0, Source::RightStick, true).len(), doc.groups_of(0, Source::Dpad, true).len()), (0, 0));
+        assert_eq!(objects(doc.mappings(), "group").count(), before, "nor what only its own buttons led to");
+        assert_eq!(doc.active_group(0, Source::RightStick).unwrap().1, Mode::JoystickMove);
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_hash_is_shown() {
+        let mut doc = LayoutDocument::automatic();
+        doc.set_binding(Control::A, &Output::Pad(Control::A));
+        doc.rename_set(0, "#1 foot");
+        doc.add_set("#2 car", Some(0));
+        assert_eq!(Layout::read(&read(&doc)).sets.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["1 foot", "2 car"]);
     }
 
     #[test]

@@ -73,7 +73,7 @@ fn device(ui: &mut Ui, label: &str, list: &[AudioDevice], chosen: &mut Option<St
     // One that isn't plugged in shows as the default one, which stands in for it
     // until a click on that chooses it for good.
     let shown = chosen.as_ref().and_then(|id| list.iter().position(|d| d.id == *id));
-    if let Some(pick) = s::setting(ui, label, "", |ui| s::pick(ui, shown, &options)) {
+    if let Some(pick) = s::setting(ui, label, "", |ui| s::pick(ui, shown, &options, "")) {
         *chosen = pick.map(|i| list[i].id.clone());
     }
 }

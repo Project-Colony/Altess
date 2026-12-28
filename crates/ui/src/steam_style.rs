@@ -756,7 +756,7 @@ pub fn drop_row(ui: &mut Ui, list: List, label: &str, current: bool) -> Response
 
 /// A drop list for one of `options`, as settings have it. True when the choice changed.
 pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
-    match pick(ui, *value, options) {
+    match pick(ui, *value, options, "") {
         Some(option) if option != *value => {
             *value = option;
             true
@@ -766,20 +766,23 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
 }
 
 /// [`choose`] that gives the row that was clicked, also when it is the one shown.
-pub fn pick<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -> Option<T> {
-    let shown = options.iter().find(|o| o.0 == value).map_or("", |o| o.1);
+/// The closed field says `hint` while `value` is none of the options.
+pub fn pick<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)], hint: &str) -> Option<T> {
+    let shown = options.iter().find(|o| o.0 == value).map_or(hint, |o| o.1);
     let field = drop_field(ui, shown);
     // A long list scrolls, ten rows at a time, or as many as fit over or under the field.
     let window = ui.ctx().content_rect();
     let room = (field.rect.top() - window.top()).max(window.bottom() - field.rect.bottom());
     let most = (room - 4.0 - 2.0 * List::SETTINGS.pad[1] as f32).clamp(List::SETTINGS.row, 10.0 * List::SETTINGS.row);
+    let long = options.len() as f32 * List::SETTINGS.row > most;
     let mut picked = None;
     drop_list(&field, List::SETTINGS, |ui| {
         let mut rows = |ui: &mut Ui| {
             for &(option, label) in options {
                 let on = option == value;
                 let row = drop_row(ui, List::SETTINGS, label, on);
-                if on && field.clicked() {
+                // In a list without a scroll area of its own this would move the page under it.
+                if on && long && field.clicked() {
                     row.scroll_to_me(Some(Align::Center));
                 }
                 if row.clicked() {
@@ -788,7 +791,7 @@ pub fn pick<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -
                 }
             }
         };
-        if options.len() as f32 * List::SETTINGS.row > most {
+        if long {
             egui::ScrollArea::vertical().max_height(most).show(ui, rows);
         } else {
             rows(ui);
