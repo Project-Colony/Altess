@@ -264,7 +264,7 @@ impl CommunityHome {
                     self.open_broadcast(id);
                     return;
                 }
-                match hub::route(&url) {
+                match hub::view_of(&url) {
                     Some(v) => {
                         let (page, arg) = v.to_page();
                         ctx.navigate(&page, arg);

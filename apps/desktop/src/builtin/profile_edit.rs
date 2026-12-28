@@ -155,7 +155,7 @@ impl Profile {
                         self.edit.section = Section::Privacy;
                     }
                     if w::menu_item(ui, t, icons::STOREFRONT, t!("Points Shop")).clicked() {
-                        crate::links::open_http("https://store.steampowered.com/points/shop");
+                        crate::links::open_link("https://store.steampowered.com/points/shop");
                     }
                 });
             });
@@ -916,7 +916,7 @@ fn item_grid(
     if items.is_empty() {
         ui.label(w::text(t!("You don't own any yet. They're in the Points Shop."), 13.0, t.text_faint));
         if ui.link(w::text(t!("Open the Points Shop"), 12.5, t.accent)).clicked() {
-            crate::links::open_http("https://store.steampowered.com/points/shop");
+            crate::links::open_link("https://store.steampowered.com/points/shop");
         }
         return None;
     }

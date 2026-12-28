@@ -255,6 +255,12 @@ pub fn route(url: &str) -> Option<View> {
     crate::links::steam_pages().then(|| route_in_steam(&url)).flatten().or_else(|| route_in_all(&url))
 }
 
+/// Where a link in a text of the community goes in the app: one of these pages,
+/// or any other that Altess has.
+pub fn view_of(url: &str) -> Option<View> {
+    route(url).or_else(|| crate::links::in_app(&rich::unwrap_link(url)).map(|(page, arg)| View::Page(page, arg)))
+}
+
 /// Pages that only the Steam interface has: the Market, the front of the
 /// Workshop and its lists, the discussions, two more tabs of a hub.
 fn route_in_steam(url: &str) -> Option<View> {
@@ -553,7 +559,7 @@ impl HubView {
                 }
             }
             rich::Click::Link(url) => {
-                if let Some(v) = route(&url) {
+                if let Some(v) = view_of(&url) {
                     io.go(v);
                 } else {
                     crate::links::open_http(&url);
@@ -897,6 +903,9 @@ mod tests {
 
     #[test]
     fn routes_steam_links() {
+        // As in the other themes.
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        crate::links::use_steam_pages(false);
         assert_eq!(route("https://steamcommunity.com/sharedfiles/filedetails/?id=123456&searchtext="), Some(View::Item(123456)));
         assert_eq!(route("https://steamcommunity.com/workshop/filedetails/?id=9"), Some(View::Item(9)));
         assert_eq!(route("https://steamcommunity.com/app/413150/guides/"), Some(View::Guides(413150)));
@@ -967,6 +976,29 @@ mod tests {
         ] {
             assert_eq!(route_in_steam(url), view, "{url}");
         }
+    }
+
+    #[test]
+    fn links_in_texts_lead_to_every_page_that_altess_has() {
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        crate::links::use_steam_pages(true);
+        let state = client::State::default();
+        let local_state = local::LocalState::default();
+        for (url, page, arg) in [
+            ("https://store.steampowered.com/specials", "store", "section:specials"),
+            ("https://store.steampowered.com/points/shop", "store", "points"),
+            ("https://store.steampowered.com/search/?term=hades", "store", "search:hades"),
+            ("https://store.steampowered.com/charts/", "store", "charts:"),
+            ("https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fstore.steampowered.com%2Fwishlist%2F", "store", "wishlist"),
+            ("https://steamcommunity.com/id/hubsomebody/", "profile", "id:hubsomebody"),
+            ("https://steamcommunity.com/profiles/76561197960287930/games/", "profile", "76561197960287930/games"),
+            ("https://steamcommunity.com/app/620/guides/", "guides", "620"),
+        ] {
+            let mut io = Io::new(&state, &local_state, false);
+            HubView::default().follow(&mut io, rich::Click::Link(url.into()));
+            assert_eq!(io.open.first().map(View::to_page), Some((page.into(), Some(arg.into()))), "{url}");
+        }
+        assert_eq!(view_of("https://store.steampowered.com/sale/winter"), None);
     }
 
     #[test]

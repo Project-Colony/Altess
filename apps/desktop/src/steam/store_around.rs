@@ -199,7 +199,7 @@ impl Store {
                 }
             }
             if let Some(url) = go {
-                crate::links::open_http(&url);
+                crate::links::open_link(&url);
             }
         }
         let whole = Rect::from_min_max(at, pos2(at.x + wide, ui.cursor().top()));
@@ -336,7 +336,7 @@ impl Store {
         }
         self.steam.game.now.texts = Some(texts);
         if let Some(url) = go {
-            crate::links::open_http(&url);
+            crate::links::open_link(&url);
         }
     }
 
@@ -347,7 +347,7 @@ impl Store {
             self.folded(ui, (id, "legal"), 400.0, web::GROUND, |store, ui| {
                 let look = text::Look { size: 11.0, line: 13.0, color: hex(0x566168), italic: false };
                 if let Some(url) = text::show(ui, t, &store.rt, &mut store.steam.game.films, legal, look) {
-                    crate::links::open_http(&url);
+                    crate::links::open_link(&url);
                 }
             });
             ui.add_space(30.0);
