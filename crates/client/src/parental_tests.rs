@@ -710,8 +710,19 @@ mod session {
         pc.runs(game).await;
         assert_eq!(pc.blocked_after_start().await, Blocked::Time(game, OutOfTime::Minutes));
         pc.until("end", |e| matches!(e, Event::GameStopped { .. }).then_some(())).await;
+        // The last minutes are still on their way to Steam when the game stops.
         let steam = pc.steam.clone();
-        assert_eq!(steam.lock().unwrap().minutes, 60, "{:?}", steam.lock().unwrap().calls);
+        let told = async {
+            while steam.lock().unwrap().minutes < 60 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(10), told).await;
+        let (told, calls) = {
+            let steam = steam.lock().unwrap();
+            (steam.minutes, format!("{:?}", steam.calls))
+        };
+        assert_eq!(told, 60, "{calls}");
         pc.start(game);
         assert_eq!(pc.blocked().await, Blocked::Time(game, OutOfTime::Minutes));
         // Neither does a game that isn't Steam's.

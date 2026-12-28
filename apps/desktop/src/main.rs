@@ -50,6 +50,14 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    // Left behind by an Altess that closed during a game of the official client.
+    let mut args = std::env::args().skip_while(|arg| arg != client::AFTER_GAME).skip(1);
+    if let Some(steam) = args.next() {
+        if let Ok(pid) = steam.parse() {
+            client::close_steam_after_game(pid);
+        }
+        return Ok(());
+    }
     tune_malloc();
     // A `steam://` link (or a plain second launch) goes to the running copy.
     let link = std::env::args().skip(1).find(|a| a.starts_with("steam://"));
@@ -84,6 +92,9 @@ fn main() -> eframe::Result {
 
     init_logging();
     diagnostics::watch_crashes();
+    if !separate {
+        client::take_steam_back();
+    }
     if adopted {
         client::store::adopt_sign_ins();
     }
