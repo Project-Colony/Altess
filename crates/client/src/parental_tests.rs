@@ -398,6 +398,26 @@ fn what_a_page_has_asked_for_comes_after_the_pin() {
     assert!(g.again().is_empty());
 }
 
+#[test]
+fn a_family_can_be_looked_at_but_not_changed() {
+    let (family_id, language) = (1, String::new);
+    for (cmd, open) in [
+        (Command::LoadFamily { language: language() }, true),
+        (Command::JoinFamily { family_id, language: language() }, true),
+        (Command::CancelFamilyInvite { family_id, steam_id: ME, language: language() }, true),
+        (Command::CancelFamilyInvite { family_id, steam_id: ME + 1, language: language() }, false),
+        (Command::CreateFamily { name: "x".into(), language: language() }, false),
+        (Command::RenameFamily { family_id, name: "x".into(), language: language() }, false),
+        (Command::InviteToFamily { family_id, steam_id: 5, role: model::FamilyRole::Adult, language: language() }, false),
+        (Command::RemoveFromFamily { family_id, steam_id: ME, language: language() }, false),
+        (Command::DeleteFamily { family_id, language: language() }, false),
+    ] {
+        // Even with every part open, as an adult can have it with a list of games.
+        let g = guard(&ParentalSettings { enabled_features: Some(u32::MAX), ..with_pin(message(), "1234") });
+        assert_eq!(g.refuses(&cmd, NOW), (!open).then_some((Blocked::Part(Feature::Always), true)), "{cmd:?}");
+    }
+}
+
 /// All ways to start a game.
 fn starts(app_id: AppId) -> Vec<Command> {
     let (install_dir, args) = (std::path::PathBuf::from("/none"), LaunchArgs::default());

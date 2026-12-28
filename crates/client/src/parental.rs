@@ -553,6 +553,11 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         C::SetNotifyPrefs(_) | C::SetEmailOptOut(_) | C::SignOutDevice { .. } | C::GiveUpGame { .. } => Act(Settings),
         C::LoadEmailOptOut | C::LoadAccountSecurity | C::LoadDevices | C::LoadPurchases { .. } | C::LoadLicenses { .. } => Look(Settings),
 
+        // Not in Steam's list, which knows only the address of the page. Without the PIN
+        // the family can be looked at, and an invitation answered, but not changed.
+        C::CancelFamilyInvite { steam_id, .. } if *steam_id == me => Nothing,
+        C::CreateFamily { .. } | C::RenameFamily { .. } | C::InviteToFamily { .. } | C::CancelFamilyInvite { .. } | C::ResendFamilyInvite { .. } | C::RemoveFromFamily { .. } | C::DeleteFamily { .. } => Act(Always),
+
         C::LoginPassword { .. }
         | C::LoginQr
         | C::LoginSaved { .. }
@@ -595,15 +600,8 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::LoadRemotePcs
         | C::AskRemotePc { .. }
         | C::LoadFamily { .. }
-        | C::CreateFamily { .. }
-        | C::RenameFamily { .. }
-        | C::InviteToFamily { .. }
-        | C::CancelFamilyInvite { .. }
-        | C::ResendFamilyInvite { .. }
         | C::JoinFamily { .. }
         | C::ConfirmJoinFamily { .. }
-        | C::RemoveFromFamily { .. }
-        | C::DeleteFamily { .. }
         | C::SetPreferredLender { .. }
         | C::LoadAchievementProgress { .. }
         | C::LoadAchievements { .. }

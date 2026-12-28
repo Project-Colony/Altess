@@ -100,8 +100,7 @@ impl AccountPages {
             });
         });
         if create {
-            self.family_busy = true;
-            ctx.send(Command::CreateFamily { name: self.family_create_name.trim().to_string(), language: language() });
+            self.change_family(ui, ctx, Command::CreateFamily { name: self.family_create_name.trim().to_string(), language: language() });
         }
         ui.add_space(8.0);
         if wide_button(ui, t!("Create or Join a Steam Family")) {
@@ -154,8 +153,7 @@ impl AccountPages {
                 }
             });
             if again {
-                self.family_busy = true;
-                ctx.send(Command::ResendFamilyInvite { family_id: family.id, steam_id: *id });
+                self.change_family(ui, ctx, Command::ResendFamilyInvite { family_id: family.id, steam_id: *id });
             }
             if cancel {
                 self.family_confirm = Some(FamilyConfirm::CancelInvite { family_id: family.id, steam_id: *id, name });
@@ -245,8 +243,7 @@ impl AccountPages {
                 self.family_renaming = false;
             }
             if save {
-                self.family_busy = true;
-                ctx.send(Command::RenameFamily { family_id: family.id, name: self.family_rename_text.trim().to_string(), language: language() });
+                self.change_family(ui, ctx, Command::RenameFamily { family_id: family.id, name: self.family_rename_text.trim().to_string(), language: language() });
             }
         }
         let places = t!("{n} free spots", n = family.free_spots);

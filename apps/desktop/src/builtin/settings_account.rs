@@ -610,6 +610,15 @@ impl AccountPages {
         self.family_notice = None;
     }
 
+    /// Send a change of the family. In Family View the question for the PIN comes instead,
+    /// and nothing waits for an answer.
+    fn change_family(&mut self, ui: &Ui, ctx: &mut Ctx, change: Command) {
+        if crate::parental::opens(ui.ctx(), Some(model::parental::Feature::Always), None) {
+            self.family_busy = true;
+            ctx.send(change);
+        }
+    }
+
     fn family_confirm_modal(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         self.family_join_modal(ui, t, ctx);
         let Some(confirm) = self.family_confirm.clone() else { return };
@@ -655,15 +664,19 @@ impl AccountPages {
         });
         if confirmed {
             self.family_confirm = None;
-            self.family_busy = true;
             let me = ctx.state.steam_id;
-            match confirm {
-                FamilyConfirm::Leave { family_id, .. } => ctx.send(Command::RemoveFromFamily { family_id, steam_id: me, language: language() }),
-                FamilyConfirm::RemoveMember { family_id, steam_id, .. } => ctx.send(Command::RemoveFromFamily { family_id, steam_id, language: language() }),
-                FamilyConfirm::CancelInvite { family_id, steam_id, .. } => ctx.send(Command::CancelFamilyInvite { family_id, steam_id, language: language() }),
-                FamilyConfirm::DeclineInvite { family_id, .. } => ctx.send(Command::CancelFamilyInvite { family_id, steam_id: me, language: language() }),
-                FamilyConfirm::DeleteFamily { family_id, .. } => ctx.send(Command::DeleteFamily { family_id, language: language() }),
-            }
+            let change = match confirm {
+                FamilyConfirm::Leave { family_id, .. } => Command::RemoveFromFamily { family_id, steam_id: me, language: language() },
+                FamilyConfirm::RemoveMember { family_id, steam_id, .. } => Command::RemoveFromFamily { family_id, steam_id, language: language() },
+                FamilyConfirm::CancelInvite { family_id, steam_id, .. } => Command::CancelFamilyInvite { family_id, steam_id, language: language() },
+                FamilyConfirm::DeclineInvite { family_id, .. } => {
+                    // An answer to somebody else, which needs no PIN.
+                    self.family_busy = true;
+                    return ctx.send(Command::CancelFamilyInvite { family_id, steam_id: me, language: language() });
+                }
+                FamilyConfirm::DeleteFamily { family_id, .. } => Command::DeleteFamily { family_id, language: language() },
+            };
+            self.change_family(ui, ctx, change);
         } else if cancelled {
             self.family_confirm = None;
         }
@@ -774,8 +787,7 @@ impl AccountPages {
         if let Some(steam_id) = chosen {
             self.family_invite_open = false;
             self.family_invite_query.clear();
-            self.family_busy = true;
-            ctx.send(Command::InviteToFamily {
+            self.change_family(ui, ctx, Command::InviteToFamily {
                 family_id: family.id,
                 steam_id,
                 role: self.family_invite_role,
@@ -869,8 +881,7 @@ impl AccountPages {
                         let can_create = !self.family_create_name.trim().is_empty();
                         ui.add_enabled_ui(can_create, |ui| {
                             if w::button(ui, t, Some(icons::USERS_THREE), t!("Create family"), w::Kind::Primary, w::Size::Md).clicked() {
-                                self.family_busy = true;
-                                ctx.send(Command::CreateFamily { name: self.family_create_name.trim().to_string(), language: language() });
+                                self.change_family(ui, ctx, Command::CreateFamily { name: self.family_create_name.trim().to_string(), language: language() });
                             }
                         });
                     });
@@ -894,8 +905,7 @@ impl AccountPages {
                 let can_save = !self.family_rename_text.trim().is_empty() && !self.family_busy;
                 ui.add_enabled_ui(can_save, |ui| {
                     if w::button(ui, t, Some(icons::CHECK), t!("Save"), w::Kind::Primary, w::Size::Sm).clicked() {
-                        self.family_busy = true;
-                        ctx.send(Command::RenameFamily {
+                        self.change_family(ui, ctx, Command::RenameFamily {
                             family_id: family.id,
                             name: self.family_rename_text.trim().to_string(),
                             language: language(),
@@ -1032,8 +1042,7 @@ impl AccountPages {
                                         });
                                     }
                                     if w::button(ui, t, Some(icons::REFRESH), t!("Resend"), w::Kind::Secondary, w::Size::Sm).clicked() {
-                                        self.family_busy = true;
-                                        ctx.send(Command::ResendFamilyInvite { family_id: family.id, steam_id: *id });
+                                        self.change_family(ui, ctx, Command::ResendFamilyInvite { family_id: family.id, steam_id: *id });
                                     }
                                 });
                             });
@@ -1166,6 +1175,25 @@ mod tests {
 
     fn themes() -> [Theme; 2] {
         [Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }, Theme::default()]
+    }
+
+    #[test]
+    fn in_family_view_an_invitation_can_be_answered_and_nothing_else_changed() {
+        let settings = model::parental::Settings { pin: true, ..Default::default() };
+        let limits = model::parental::Parental { settings: Some(settings.into()), ..Default::default() };
+        for theme in themes() {
+            for unlocked in [false, true] {
+                let mut bench = Bench::new(theme.clone(), [1010.0, 800.0], FamilyRole::Adult);
+                bench.state.parental = model::parental::Parental { unlocked, ..limits.clone() };
+                crate::parental::share(&bench.state, &bench.egui);
+                bench.pages.family_create_name = "Us".into();
+                let sent = bench.press(if ui::steam(&theme) { "Create" } else { "Create family" });
+                assert_eq!((matches!(sent[..], [Command::CreateFamily { .. }]), bench.pages.family_busy), (unlocked, unlocked), "{sent:?}");
+                bench.pages.family_busy = false;
+                bench.press("Decline");
+                assert!(matches!(&bench.press("Decline")[..], [Command::CancelFamilyInvite { family_id: 7, steam_id: 1, .. }]));
+            }
+        }
     }
 
     #[test]
