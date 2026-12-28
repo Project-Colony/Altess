@@ -625,7 +625,7 @@ pub fn filter_row(ui: &mut Ui, label: &str, count: Option<u64>, on: bool) -> Res
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), on, label));
     let p = ui.painter();
-    let y = rect.center().y;
+    let y = rect.center().y - 1.0;
     if on {
         w::gradient(p, rect.shrink2(vec2(4.0, 0.0)), hex(0x62b9ea), hex(0x3d7596), true);
     }
@@ -640,9 +640,9 @@ pub fn filter_row(ui: &mut Ui, label: &str, count: Option<u64>, on: bool) -> Res
     let end = s::galley(p, pos2(rect.left() + 41.0, y), Align::Min, cut(p, label, w::font(13.0), color, rect.width() - 90.0), color).right();
     if let Some(n) = count {
         let mut job = egui::text::LayoutJob::default();
-        let grey = if on { hex(0xd5e4ee) } else { hex(0x6f8696) };
-        job.append(&n.to_string(), 0.0, egui::TextFormat { italics: true, ..egui::TextFormat::simple(w::font(12.0), grey) });
-        s::galley(p, pos2(end + 5.0, y), Align::Min, p.layout_job(job), grey);
+        let grey = if on { hex(0xd5e4ee) } else { hex(0x8d949c) };
+        job.append(&n.to_string(), 0.0, egui::TextFormat { italics: true, ..egui::TextFormat::simple(w::font(13.0), grey) });
+        s::galley(p, pos2(end + 3.0, y), Align::Min, p.layout_job(job), grey);
     }
     s::focus(ui, &resp, mark, SQUARE);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -654,24 +654,24 @@ pub fn tick(p: &Painter, rect: Rect, width: f32, color: Color32) {
     p.add(Shape::line(vec![at(0.0, 0.5), at(0.35, 0.95), at(1.0, 0.05)], Stroke::new(width, color)));
 }
 
-/// A block of the column of filters: a title 26 high and its content in a thin
+/// A block of the column of filters: a title 25 high, 26 over its content in a thin
 /// frame. A click on the title folds the block.
 pub fn filter_block(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
     let id = ui.scope_id().with(("steam-filter", title));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open);
-    let (head, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    let (head, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if open { 26.0 } else { 25.0 }), Sense::click());
     ui.painter().rect_filled(head, SQUARE, hex(0x323e4c));
     let color = w::mix(hex(0xb4c1cc), Color32::WHITE, over(ui, &resp));
-    s::line(ui.painter(), pos2(head.left() + 6.0, head.center().y), Align::Min, title, w::font(12.0), color);
+    s::line(ui.painter(), pos2(head.left() + 6.0, head.top() + 13.0), Align::Min, title, w::font(12.0), color);
     if named(ui, resp, Role::Button, title).clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
     if open {
         let top = ui.cursor().top();
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         add(ui);
-        ui.add_space(6.0);
+        ui.add_space(5.0);
         let frame = Rect::from_min_max(pos2(head.left(), top), pos2(head.right(), ui.cursor().top()));
         ui.painter().rect_stroke(frame, SQUARE, Stroke::new(1.0, hex(0x303c4b)), StrokeKind::Inside);
     }
@@ -710,7 +710,7 @@ pub fn entry(ui: &mut Ui, id: Id, rect: Rect, value: &mut String, hint: (&str, C
 pub fn section(ui: &mut Ui, title: &str, action: Option<&str>) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let p = ui.painter();
-    s::line(p, pos2(rect.left(), rect.top() + 11.0), Align::Min, title, w::font_medium(14.0), Color32::WHITE);
+    s::line(p, pos2(rect.left(), rect.top() + 11.0), Align::Min, title, w::font(14.0), Color32::WHITE);
     let line = Rect::from_min_size(pos2(rect.left(), rect.top() + 23.0), vec2(rect.width(), 1.0));
     w::gradient(p, line, hex(0x3a6e8b), GROUND, true);
     action.is_some_and(|label| {

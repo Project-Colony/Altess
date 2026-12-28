@@ -59,7 +59,8 @@ pub(crate) fn address(arg: Option<&str>, me: model::SteamId) -> String {
         ("section", "new_releases") => "explore/new/".into(),
         ("section", "coming_soon") => "explore/upcoming/".into(),
         ("search", _) => return search("term"),
-        ("developer" | "publisher", _) => return search(kind),
+        ("developer" | "publisher" | "franchise", _) => return search(kind),
+        ("results", query) => format!("search/?{query}"),
         ("tag", _) => return search("tags"),
         ("browse", _) => "search/".into(),
         ("points", "") => "points/shop".into(),
@@ -69,6 +70,7 @@ pub(crate) fn address(arg: Option<&str>, me: model::SteamId) -> String {
         // The website has no address of its own for the daily players.
         ("charts", path) => format!("charts/{}", path.trim_end_matches("/daily")),
         _ if arg.starts_with("discovery") => "explore/".into(),
+        _ if arg.starts_with("wishlist/") => format!("wishlist/profiles/{}/", &arg["wishlist/".len()..]),
         _ => String::new(),
     };
     format!("https://store.steampowered.com/{path}")
@@ -88,6 +90,7 @@ pub(crate) fn arg_of_url(url: &reqwest::Url, me: model::SteamId) -> Option<Optio
         ["explore", "upcoming"] => "section:coming_soon".into(),
         ["wishlist"] => "wishlist".into(),
         ["wishlist", "profiles", id] if me != 0 && id == me.to_string() => "wishlist".into(),
+        ["wishlist", "profiles", id] => format!("wishlist/{}", id.parse::<model::SteamId>().ok()?),
         ["cart"] => "cart".into(),
         ["points"] | ["points", "shop"] => "points".into(),
         ["points", "shop", "app", id] => format!("points:{}", id.parse::<AppId>().ok()?),
@@ -99,7 +102,7 @@ pub(crate) fn arg_of_url(url: &reqwest::Url, me: model::SteamId) -> Option<Optio
             match (first.as_ref().map(|(name, value)| (&**name, &**value)), second) {
                 (None, _) => "browse".into(),
                 (Some(("term", text)), None) => format!("search:{text}"),
-                (Some((kind @ ("developer" | "publisher"), name)), None) => format!("{kind}:{name}"),
+                (Some((kind @ ("developer" | "publisher" | "franchise"), name)), None) => format!("{kind}:{name}"),
                 (Some(("tags", tag)), None) => format!("tag:{}", tag.parse::<u32>().ok()?),
                 _ => return None,
             }

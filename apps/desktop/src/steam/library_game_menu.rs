@@ -28,6 +28,7 @@ enum Pick {
     /// Not to be suggested any more.
     Dismiss,
     CdKeys,
+    GiveUp,
     /// Something for this other computer.
     Far(u64, Ask),
 }
@@ -126,6 +127,7 @@ impl Library {
             Some(Pick::Route(route)) => self.set_game_launch_route(id, route),
             Some(Pick::Dismiss) => self.steam.home.saved.dismissed.push(id),
             Some(Pick::CdKeys) => self.steam_ask_keys(ctx, id),
+            Some(Pick::GiveUp) => self.steam_ask_to_give_up(id),
             Some(Pick::Far(pc, ask)) => self.steam_ask_pc(ctx, pc, ask, id),
             None => {}
         }
@@ -327,6 +329,9 @@ impl Library {
         if let Some(private) = ctx.state.app_private(id) {
             line(ui, if private { t!("Unmark as Private") } else { t!("Mark as Private") }, MenuAct::Private(!private));
         }
+        if super::give_up::offered(ctx.state, id) != model::Removal::No {
+            entry(ui, t!("Remove from account"), Pick::GiveUp, pick);
+        }
         if let Some((pc, app)) = far {
             if app.is_some_and(|app| app.installed && !app.uninstalling) {
                 s::menu_line(ui);
@@ -449,6 +454,15 @@ mod tests {
         assert_eq!(manage(&mut library, &[], true), ["Set custom artwork", "Hide this game"]);
         library.hidden.insert(620);
         assert_eq!(manage(&mut library, &[], false), ["Remove from Hidden"]);
+    }
+
+    #[test]
+    fn a_free_game_can_be_taken_off_the_account_before_its_files_are_backed_up() {
+        let mut bench = super::super::bench::Bench::new(&[(1, 0, 0), (2, 0, 0)], 2);
+        bench.state.apps.as_mut().unwrap().get_mut(&1).unwrap().removal = model::Removal::Free;
+        let mut lines = |id| bench.with(|l, cx| texts(&painted(|ui| l.steam_manage_lines(ui, cx, id, false, None, &Cell::new(None)))).into_iter().map(|t| t.0).collect::<Vec<_>>());
+        assert_eq!(lines(1)[2..5], ["Hide this game", "Remove from account", "Back up game files…"]);
+        assert!(!lines(2).contains(&"Remove from account".to_owned()), "a bought one");
     }
 
     #[test]

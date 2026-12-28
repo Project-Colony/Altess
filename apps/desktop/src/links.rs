@@ -1581,6 +1581,9 @@ mod tests {
         let expected = Some(("profile".to_string(), Some("76561197999984396".to_string())));
         assert_eq!(in_app("steam://url/SteamIDPage/76561197999984396"), expected);
         assert_eq!(in_app("steam://openurl/https://steamcommunity.com/profiles/76561197999984396"), expected);
+        let cards = |arg: &str| Some(("profile".to_string(), Some(arg.to_string())));
+        assert_eq!(in_app("https://steamcommunity.com/id/x/gamecards/570/"), cards("id:x/cards/570"));
+        assert_eq!(in_app("https://steamcommunity.com/profiles/76561197999984396/gamecards/570?border=1"), cards("76561197999984396/cards/570/foil"));
         assert!(!is_aurora_link("steam://url/SteamIDPage/not-an-id"));
         assert!(!is_aurora_link("steam://openurl/https://example.org/"));
     }

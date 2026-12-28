@@ -187,7 +187,8 @@ Get the latest build from
 > for the smoothest host Steam, Proton, and in-game overlay integration.
 
 Store trailers and game recordings on Linux need `ffmpeg`, and `libpulse` for
-sound. Making a video file of a clip needs `ffmpeg` on Windows too.
+sound. `ffmpeg` also reads the AVIF pictures in the descriptions of games.
+Making a video file of a clip needs `ffmpeg` on Windows too.
 
 Pages that only Steam's website has open in Aurora, signed in, when WebKitGTK
 4.1 is installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and

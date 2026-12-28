@@ -54,6 +54,8 @@ pub struct Offer {
     pub as_set: bool,
     /// When a sale ends (unix seconds, 0 = no end date or no sale).
     pub ends: u64,
+    /// Sold before it is out.
+    pub presale: bool,
 }
 
 /// What Steam offers beside the game itself.
@@ -169,7 +171,7 @@ impl StoreClient {
         if articles.is_empty() {
             return Ok(Offers { main, ..Default::default() });
         }
-        let data = serde_json::json!({ "include_assets": true, "include_platforms": true, "include_included_items": true });
+        let data = serde_json::json!({ "include_assets": true, "include_platforms": true, "include_included_items": true, "include_release": true });
         let mut found: Vec<RawItem> = self.get_items(articles.iter().map(id_of).collect(), data).await?;
         let mut list: Vec<Offer> = articles
             .into_iter()
@@ -244,6 +246,7 @@ fn offer_of(article: Article, i: RawItem) -> Offer {
         as_set: o.must_purchase_as_set,
         giftable: o.user_can_purchase_as_gift,
         ends: sale_end(&o.active_discounts),
+        presale: i.release.is_coming_soon,
         price: price_of(o),
     }
 }
@@ -291,6 +294,7 @@ struct RawItem {
     included_items: RawIncluded,
     included_types: Vec<u32>,
     included_appids: Vec<AppId>,
+    release: RawRelease,
 }
 
 impl RawItem {
@@ -312,6 +316,12 @@ struct RawPlatforms {
     windows: bool,
     mac: bool,
     steamos_linux: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawRelease {
+    is_coming_soon: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -363,7 +373,7 @@ mod tests {
 
     fn bundle(parts: Vec<OfferPart>, pct: u32, cents: u64, text: &str) -> Offer {
         let price = Price { final_: Some(cents), formatted: Some(text.into()), ..Default::default() };
-        Offer { article: Article::Bundle(1), name: "B".into(), art: String::new(), platforms: Default::default(), music: false, addon: false, parts, price: Some(price), giftable: true, bundle_pct: pct, as_set: false, ends: 0 }
+        Offer { article: Article::Bundle(1), name: "B".into(), art: String::new(), platforms: Default::default(), music: false, addon: false, parts, price: Some(price), giftable: true, bundle_pct: pct, as_set: false, ends: 0, presale: false }
     }
 
     fn rest(your: YourPrice) -> (usize, String, String, u8) {
@@ -464,7 +474,9 @@ mod tests {
             "included_items":{"included_apps":[{"appid":620,"id":620,"name":"Portal 2"}]}}"#;
         let o = offer_of(Article::Package(7877), serde_json::from_str(json).unwrap());
         assert_eq!((o.parts.len(), o.parts[0].apps[0], o.art.as_str(), o.ends), (1, 620, model::art::header(620).as_str(), 1799085600));
-        assert!(!o.addon && !o.giftable);
+        assert!(!o.addon && !o.giftable && !o.presale);
+        let soon = r#"{"item_type":1,"id":1,"name":"Deluxe","release":{"steam_release_date":1799989200,"is_coming_soon":true}}"#;
+        assert!(offer_of(Article::Package(1), serde_json::from_str(soon).unwrap()).presale);
         // Not sold here.
         assert_eq!(offer_of(Article::Package(1), RawItem::default()).price, None);
     }

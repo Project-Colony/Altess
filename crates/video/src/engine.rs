@@ -75,6 +75,27 @@ pub fn video_thread(sh: Arc<Shared>) {
             }
         }
         let p = plan.clone().unwrap();
+        #[cfg(not(windows))]
+        if let Some(size) = p.film {
+            let Some(data) = sh.wait_data(p.init_url(), Some(epoch)) else { continue };
+            let again = sh.lock().looping;
+            let mut film = match mf::Film::new(data, size, again) {
+                Ok(f) => f,
+                Err(e) => return sh.fail(e),
+            };
+            let mut any = false;
+            while sh.epoch() == epoch && !sh.stopped() {
+                let Some(pic) = film.next() else { break };
+                any = true;
+                emit(&sh, epoch, target, size, pic, &mut px);
+            }
+            if !any && sh.epoch() == epoch && !sh.stopped() {
+                return sh.fail("ffmpeg can't read this video");
+            }
+            drop(film);
+            end_of_stream(&sh, epoch);
+            continue;
+        }
         let n = if p.single { 1 } else { p.segs.len() };
 
         // The track header (init segment, or the whole file).
@@ -112,17 +133,9 @@ pub fn video_thread(sh: Arc<Shared>) {
             pics.clear();
             let _ = d.drain(&mut pics);
             for pic in pics.drain(..) {
-                emit(&sh, epoch, target, t, pic, &mut px);
+                emit(&sh, epoch, target, (t.width, t.height), pic, &mut px);
             }
-            let mut st = sh.lock();
-            if st.epoch == epoch {
-                st.video_eos = true;
-                sh.notify();
-                sh.repaint();
-            }
-            while st.epoch == epoch && !sh.stopped() {
-                st = sh.wait(st, 200);
-            }
+            end_of_stream(&sh, epoch);
             continue;
         }
 
@@ -147,7 +160,7 @@ pub fn video_thread(sh: Arc<Shared>) {
                 tracing::debug!("video: decode: {e}");
             }
             for pic in pics.drain(..) {
-                emit(&sh, epoch, target, t, pic, &mut px);
+                emit(&sh, epoch, target, (t.width, t.height), pic, &mut px);
             }
         }
         if sh.epoch() == epoch {
@@ -159,20 +172,33 @@ pub fn video_thread(sh: Arc<Shared>) {
                 pics.clear();
                 let _ = d.drain(&mut pics);
                 for pic in pics.drain(..) {
-                    emit(&sh, epoch, target, t, pic, &mut px);
+                    emit(&sh, epoch, target, (t.width, t.height), pic, &mut px);
                 }
             }
         }
     }
 }
 
+/// The last picture is queued: say so, then wait until playback starts over or stops.
+fn end_of_stream(sh: &Shared, epoch: u64) {
+    let mut st = sh.lock();
+    if st.epoch == epoch {
+        st.video_eos = true;
+        sh.notify();
+        sh.repaint();
+    }
+    while st.epoch == epoch && !sh.stopped() {
+        st = sh.wait(st, 200);
+    }
+}
+
 /// Convert a decoded picture and queue it (waiting for room).
-fn emit(sh: &Shared, epoch: u64, target: f64, t: &Track, pic: mf::Picture, px: &mut Vec<egui::Color32>) {
+fn emit(sh: &Shared, epoch: u64, target: f64, (width, height): (u32, u32), pic: mf::Picture, px: &mut Vec<egui::Color32>) {
     // Pictures between the key frame and a seek target are only decoded.
     if pic.pts < target - 0.02 {
         return;
     }
-    let (w, h) = (t.width as usize, t.height as usize);
+    let (w, h) = (width as usize, height as usize);
     let (w, h) = (if w == 0 { pic.stride } else { w.min(pic.stride) }, if h == 0 { pic.rows } else { h.min(pic.rows) });
     if w == 0 || h == 0 || w > mp4::MAX_DIM as usize || h > mp4::MAX_DIM as usize {
         return;
@@ -226,7 +252,7 @@ pub fn audio_thread(sh: Arc<Shared>) {
         while !st.ready && !sh.stopped() && st.error.is_none() {
             st = sh.wait(st, 100);
         }
-        st.audio_plan.clone()
+        st.audio_plan.clone().filter(|_| !sh.silent)
     };
     if sh.stopped() {
         return;

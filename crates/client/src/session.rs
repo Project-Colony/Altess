@@ -779,11 +779,17 @@ struct Online {
     without_tools: HashSet<AppId>,
     /// Owned packages and their access tokens, as Steam last sent them.
     licenses: Vec<pics::License>,
+    /// Games that the account has given up since. Those licenses still bring them,
+    /// so they are left out of the library until Steam sends new ones.
+    gone: std::sync::Arc<std::sync::Mutex<HashSet<AppId>>>,
     /// The library being asked from Steam (again after a failure), stopped
     /// when a newer request, a new connection or a sign-out replaces it.
     library_load: tokio::task::JoinSet<()>,
     /// The broadcast on show: asks for it and tells Steam that it is watched.
     broadcast: tokio::task::JoinSet<()>,
+    /// Questions to the Market. They stop with the session: the prices are in
+    /// the currency of its wallet, and many take minutes.
+    prices: tokio::task::JoinSet<()>,
     /// Games whose files are being verified, with the check's progress.
     verifying: HashMap<AppId, std::sync::Arc<local::manage::Progress>>,
     limit_kbps: u64,
@@ -992,8 +998,10 @@ async fn online(
         tools: Vec::new(),
         without_tools: HashSet::new(),
         licenses: Vec::new(),
+        gone: Default::default(),
         library_load: Default::default(),
         broadcast: Default::default(),
+        prices: Default::default(),
         verifying: HashMap::new(),
         active: None,
         with_steam: Default::default(),
@@ -1719,6 +1727,14 @@ async fn online(
                 Some(Command::LoadInventory { steam_id, app_id, context_id, language }) => st.load_inventory(steam_id, app_id, context_id, language, sink),
                 Some(Command::LoadInventoryApps { steam_id }) => st.load_inventory_apps(steam_id, sink),
                 Some(Command::MarketPrice { app_id, hash_name, currency, country, full }) => st.market_price(app_id, hash_name, currency, country, full, sink),
+                Some(Command::MarketPrices { app_id, names, currency }) => st.ask_market(sink, move |web, sink| async move {
+                    let found = |hash_name, price| sink(Event::MarketPrice { app_id, hash_name, result: Ok(price) });
+                    let result = crate::market::price_pages(web.as_deref().ok(), app_id, &names, currency, found).await;
+                    if let Err(e) = &result {
+                        tracing::info!("market prices of {app_id}: {e}");
+                    }
+                    sink(Event::MarketPricesDone { app_id, busy: result.is_err_and(|e| e == crate::market::MARKET_BUSY) });
+                }),
                 Some(Command::SellItem { app_id, context_id, asset_id, amount, receive }) => st.sell_item(app_id, context_id, asset_id, amount, receive, sink),
                 Some(Command::LoadMyListings) => st.my_listings(sink),
                 Some(Command::LoadProfileEdit { language }) => {
@@ -2012,9 +2028,9 @@ async fn online(
                         }
                     });
                 }
-                Some(Command::LoadBadges { steam_id }) => st.with_web(sink, move |web, sink| async move {
-                    let result = crate::social::badges(web.as_deref().ok(), steam_id).await;
-                    sink(Event::Badges { steam_id, result });
+                Some(Command::LoadBadges { steam_id, language, order, page }) => st.with_web(sink, move |web, sink| async move {
+                    let result = crate::social::badges(web.as_deref().ok(), steam_id, &language, order, page).await;
+                    sink(Event::Badges { steam_id, order, page, result });
                 }),
                 Some(Command::LoadReviews { steam_id, page }) => st.with_web(sink, move |web, sink| async move {
                     let result = crate::social::reviews(web.as_deref().ok(), steam_id, page).await;
@@ -2086,9 +2102,20 @@ async fn online(
                     };
                     sink(Event::TradeOfferSent { partner, result });
                 }),
-                Some(Command::LoadCardSet { steam_id, app_id, foil }) => st.with_web(sink, move |web, sink| async move {
-                    let result = crate::social::card_set(web.as_deref().ok(), steam_id, app_id, foil).await;
+                Some(Command::LoadCardSet { steam_id, app_id, foil, language }) => st.with_web(sink, move |web, sink| async move {
+                    let result = crate::social::card_set(web.as_deref().ok(), steam_id, app_id, foil, &language).await;
                     sink(Event::CardSet { steam_id, app_id, foil, result });
+                }),
+                Some(Command::CraftBadge { app_id, foil, craft }) => st.with_web(sink, move |web, sink| async move {
+                    let result = match web {
+                        Ok(web) => crate::once::craft(&web, app_id, foil, &craft).await,
+                        // Without a sign-in nothing was sent.
+                        Err(_) => Err(crate::once::Miss::Nothing),
+                    };
+                    if let Err(e) = &result {
+                        tracing::warn!("craft the badge of {app_id}: {e:?}");
+                    }
+                    sink(Event::BadgeCrafted { app_id, foil, result });
                 }),
                 Some(Command::LoadNotifications) => st.load_notifications(sink),
                 Some(Command::MarkNotificationsRead { ids }) => st.mark_read(ids, sink),
@@ -2280,6 +2307,7 @@ async fn online(
                 Some(Command::LoadAchievementProgress { app_ids }) => st.load_achievement_progress(app_ids, sink),
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
                 Some(Command::LoadGamePage { app_id, language }) => st.load_game_page(app_id, language, sink),
+                Some(Command::LoadFriendsOfGame { app_id }) => st.load_friends_of_game(app_id, sink),
                 Some(Command::LoadGameActivity { app_id, language, before }) => {
                     let (conn, sink, me, pages) = (conn.clone(), sink.clone(), st.me, st.pages.clone());
                     tokio::spawn(async move { pages.older_activity(&conn, me, app_id, &language, before, &sink).await });
@@ -2376,6 +2404,7 @@ async fn online(
                     });
                 }
                 Some(Command::LoadWishlist) => st.load_wishlist(sink),
+                Some(Command::LoadUserWishlist { steam_id }) => st.load_user_wishlist(steam_id, sink),
                 Some(Command::WishlistAdd { app_id }) => st.wishlist_change(app_id, true, sink),
                 Some(Command::WishlistRemove { app_id }) => st.wishlist_change(app_id, false, sink),
                 Some(Command::WishlistMove { app_id, to }) => st.wishlist_move(app_id, to, sink),
@@ -2388,6 +2417,63 @@ async fn online(
                     tokio::spawn(async move {
                         let res = fetch_points_balance(&conn, &refresh, me).await;
                         sink(Event::PointsBalance(res));
+                    });
+                }
+                Some(Command::LoadOwnedItems { apps }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::owned(&conn, &apps).await.inspect_err(|e| tracing::warn!("community items: {e}"));
+                        sink(Event::OwnedItems { apps, result });
+                    });
+                }
+                Some(Command::LoadRewardApps) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::RewardApps(crate::once::reward_apps(&conn).await)) });
+                }
+                Some(Command::BuyReward(order)) => {
+                    let (conn, sink, refresh, me) = (conn.clone(), sink.clone(), st.refresh_token.clone(), st.me);
+                    tokio::spawn(async move {
+                        let (result, has) = crate::once::buy(&conn, &order).await;
+                        if let Err(e) = &result {
+                            tracing::warn!("buy item {} of the Points Shop: {e:?}", order.defid);
+                        }
+                        sink(Event::PointsBalance(fetch_points_balance(&conn, &refresh, me).await));
+                        sink(Event::OwnedItems { apps: order.gives.iter().map(|g| g.0).collect(), result: has });
+                        sink(Event::RewardBought { defid: order.defid, result });
+                    });
+                }
+                Some(Command::LoadGift { language }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::gift(&conn, &language).await.map_err(|_| crate::once::Miss::Unknown);
+                        sink(Event::Gift { taken: false, result });
+                    });
+                }
+                Some(Command::TakeGift { language }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::take_gift(&conn, &language).await.inspect_err(|e| tracing::warn!("free item: {e:?}"));
+                        if let Some(app) = result.as_ref().ok().and_then(|g| g.item.as_ref()).map(|i| i.app_id) {
+                            sink(Event::OwnedItems { apps: vec![app], result: crate::once::owned(&conn, &[app]).await });
+                        }
+                        sink(Event::Gift { taken: true, result });
+                    });
+                }
+                Some(Command::EquipReward { class, app_id, id }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::equip(&conn, class, app_id, id).await.inspect_err(|e| tracing::warn!("equip item {id}: {e}"));
+                        sink(Event::RewardEquipped { id, result });
+                    });
+                }
+                Some(Command::GiveUpGame { app_id }) => {
+                    let (conn, sink, gone) = (conn.clone(), sink.clone(), st.gone.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::give_up(&conn, app_id).await.inspect_err(|e| tracing::warn!("give up {app_id}: {e:?}"));
+                        if result.is_ok() {
+                            gone.lock().unwrap().insert(app_id);
+                        }
+                        sink(Event::GameGivenUp { app_id, result });
                     });
                 }
                 Some(Command::SkipDiscoveryQueueItem { app_id }) => {
@@ -2494,7 +2580,8 @@ async fn online(
                     }
                 }
             },
-            Some(apps) = apps_rx.recv() => {
+            Some(mut apps) = apps_rx.recv() => {
+                st.leave_out_gone(&mut apps);
                 st.keep_apps(&apps);
                 sink(Event::Apps(apps));
                 // Installs queued while the saved library was showing go now.
@@ -2853,17 +2940,18 @@ impl Online {
         match p.emsg {
             emsg::CLIENT_LICENSE_LIST => {
                 let list: CMsgClientLicenseList = p.body()?;
-                let licenses: Vec<pics::License> = list
-                    .licenses
-                    .iter()
+                let licenses: Vec<pics::License> = in_force(&list)
                     .map(|l| pics::License {
                         package_id: l.package_id(),
                         access_token: l.access_token(),
                         created_at: Some(l.time_created() as u64).filter(|t| *t > 0),
+                        own: is_own(l, self.me),
+                        subscription: Some(l.master_package_id()).filter(|p| *p != 0),
                     })
                     .collect();
                 sink(Event::Licenses(own_packages(&list, self.me)));
                 self.licenses = licenses.clone();
+                self.gone.lock().unwrap().clear();
                 let (conn, tx, sink, me) = (self.conn.clone(), apps_tx.clone(), sink.clone(), self.me);
                 self.library_load.abort_all();
                 self.library_load.spawn(async move {
@@ -3950,6 +4038,16 @@ impl Online {
         });
     }
 
+    /// The same service as for the account's own, with another SteamID.
+    fn load_user_wishlist(&self, steam_id: SteamId, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        tokio::spawn(async move {
+            use proto::webui::*;
+            let answer = conn.call::<_, CWishlistGetWishlistResponse>("Wishlist.GetWishlist#1", &CWishlistGetWishlistRequest { steamid: Some(steam_id) }).await;
+            sink(Event::UserWishlist { steam_id, result: wishlist_shown(answer) });
+        });
+    }
+
     /// Add to or remove from the wishlist the way the store page does (Steam
     /// can refuse the wishlist service from a client), with the service as a
     /// fallback. Steam's list is sent again afterwards either way.
@@ -4213,24 +4311,7 @@ impl Online {
                 )
                 .await;
             if let Ok(items) = items {
-                let url = |i: &Option<ProfileItem>| {
-                    i.as_ref().map(|i| i.image_large()).filter(|s| !s.is_empty()).map(model::art::community_item)
-                };
-                info.background = url(&items.profile_background);
-                info.background_full = items.profile_background.as_ref().is_some_and(|i| i.equipped_flags() & 1 != 0);
-                info.mini_background = url(&items.mini_profile_background);
-                info.animated_avatar = items
-                    .animated_avatar
-                    .as_ref()
-                    .map(|i| i.image_small())
-                    .filter(|s| !s.is_empty())
-                    .map(model::art::community_item);
-                info.avatar_frame = items
-                    .avatar_frame
-                    .as_ref()
-                    .map(|i| i.image_small())
-                    .filter(|s| !s.is_empty())
-                    .map(model::art::community_item);
+                equip(&mut info, &items);
             }
             let custom: Result<CPlayerGetProfileCustomizationResponse, _> = conn
                 .call("Player.GetProfileCustomization#1", &CPlayerGetProfileCustomizationRequest { steamid: Some(steam_id), ..Default::default() })
@@ -4302,14 +4383,32 @@ impl Online {
         F: FnOnce(Result<std::sync::Arc<crate::market::Web>, String>, Sink) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
+        tokio::spawn(self.web_task(sink, f));
+    }
+
+    /// The same for prices: nothing of it is left once the session has ended.
+    fn ask_market<F, Fut>(&mut self, sink: &Sink, f: F)
+    where
+        F: FnOnce(Result<std::sync::Arc<crate::market::Web>, String>, Sink) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        while self.prices.try_join_next().is_some() {}
+        self.prices.spawn(self.web_task(sink, f));
+    }
+
+    fn web_task<F, Fut>(&self, sink: &Sink, f: F) -> impl Future<Output = ()> + Send + use<F, Fut>
+    where
+        F: FnOnce(Result<std::sync::Arc<crate::market::Web>, String>, Sink) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
         let (conn, sink, me, refresh, cache) = (self.conn.clone(), sink.clone(), self.me, self.refresh_token.clone(), self.web.clone());
-        tokio::spawn(async move {
+        async move {
             let web = crate::market::web(&conn, me, &refresh, &cache).await;
             if let Err(e) = &web {
                 tracing::warn!("web sign-in: {e}");
             }
             f(web, sink).await;
-        });
+        }
     }
 
     /// Go into the chat of a group. A second click while the first one is on its
@@ -4341,8 +4440,8 @@ impl Online {
         });
     }
 
-    fn market_price(&self, app_id: AppId, hash_name: String, currency: i32, country: String, full: bool, sink: &Sink) {
-        self.with_web(sink, move |web, sink| async move {
+    fn market_price(&mut self, app_id: AppId, hash_name: String, currency: i32, country: String, full: bool, sink: &Sink) {
+        self.ask_market(sink, move |web, sink| async move {
             let result = crate::market::price(web.as_deref().ok(), app_id, &hash_name, currency, &country, full).await;
             sink(Event::MarketPrice { app_id, hash_name, result });
         });
@@ -4491,8 +4590,7 @@ impl Online {
         if self.pages.due(app_id, Block::Achievements, std::time::Instant::now()) {
             self.load_achievements(app_id, language.clone(), None, sink);
         }
-        let c = conn.clone();
-        self.page_block(app_id, Block::Friends, sink, async move { page::friends(&c, app_id).await });
+        self.load_friends_of_game(app_id, sink);
         // Steam names the country and the wallet shortly after the sign-in.
         // Prices of another country would stay for an hour.
         if let Some(country) = self.store_country() {
@@ -4505,6 +4603,13 @@ impl Online {
             page::badge(&web, app_id, &lang).await
         });
         self.page_block(app_id, Block::Activity, sink, async move { page::activity(&conn, app_id, &language, None).await.map(Part::Activity) });
+    }
+
+    fn load_friends_of_game(&self, app_id: AppId, sink: &Sink) {
+        if self.link == Link::Online {
+            let conn = self.conn.clone();
+            self.page_block(app_id, crate::game_page::Block::Friends, sink, async move { crate::game_page::friends(&conn, app_id).await });
+        }
     }
 
     /// Run `load` if this block of the page is due, and keep the answer.
@@ -4555,7 +4660,7 @@ impl Online {
                 Err(_) if watch.is_some() => return,
                 Err(e) => Err(e.to_string()),
                 Ok(schema) => {
-                    let image = |file: &str| if file.is_empty() { String::new() } else { format!("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{app_id}/{file}") };
+                    let image = |file: &str| if file.is_empty() { String::new() } else { format!("https://shared.akamai.steamstatic.com/community_assets/images/apps/{app_id}/{file}") };
                     let mut achievements = Vec::new();
                     let list = schema
                         .achievements
@@ -5746,6 +5851,11 @@ impl Online {
         crate::chat_groups::load_my_groups(self.conn.clone(), self.me, self.active_groups.clone(), sink.clone());
     }
 
+    fn leave_out_gone(&self, apps: &mut Vec<OwnedApp>) {
+        let gone = self.gone.lock().unwrap();
+        apps.retain(|a| !gone.contains(&a.app_id));
+    }
+
     /// The library, from Steam or as it was saved.
     fn keep_apps(&mut self, apps: &[OwnedApp]) {
         self.apps = apps.iter().map(|a| (a.app_id, a.clone())).collect();
@@ -5987,7 +6097,7 @@ fn emit_stored_achievements(sink: &Sink, app_id: AppId, unlocks: Vec<crate::ipc:
         let icon = a.icon.rsplit('/').next().filter(|s| !s.is_empty() && s.len() <= 80
             && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
             && !matches!(*s, "." | ".."))
-            .map(|file| format!("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{app_id}/{file}"))
+            .map(|file| format!("https://shared.akamai.steamstatic.com/community_assets/images/apps/{app_id}/{file}"))
             .unwrap_or_default();
         Some(model::Achievement { name, icon, unlocked: true, ..Default::default() })
     }).collect();
@@ -6095,10 +6205,22 @@ fn key_error(detail: i32, result: i32) -> String {
     .into()
 }
 
+/// Steam's marks on a license that no longer counts: pending, expired, canceled
+/// by the user, by Steam or for a payment that was taken back.
+const LICENSE_ENDED: u32 = 0x4 | 0x8 | 0x10 | 0x20 | 0x400;
+
+/// The licenses that count. Steam's list can hold some that have ended.
+fn in_force(list: &CMsgClientLicenseList) -> impl Iterator<Item = &c_msg_client_license_list::License> {
+    list.licenses.iter().filter(|l| l.flags() & LICENSE_ENDED == 0)
+}
+
+fn is_own(license: &c_msg_client_license_list::License, me: SteamId) -> bool {
+    [0, model::account_id(me)].contains(&license.owner_id())
+}
+
 /// The packages of `me`. The list also has those that the family lends.
 fn own_packages(list: &CMsgClientLicenseList, me: SteamId) -> Vec<u32> {
-    let own = |owner: u32| owner == 0 || owner == model::account_id(me);
-    list.licenses.iter().filter(|l| own(l.owner_id())).map(|l| l.package_id()).collect()
+    in_force(list).filter(|l| is_own(l, me)).map(|l| l.package_id()).collect()
 }
 
 /// A copy to put in the cart. Steam takes the number of a package or of a bundle.
@@ -6236,6 +6358,31 @@ fn card_set<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone, hash_nam
     }
     let app = tag("Game").and_then(|n| n.strip_prefix("app_")?.parse().ok()).or_else(|| hash_name.split_once('-')?.0.parse().ok())?;
     Some((app, tag("cardborder") == Some("cardborder_1")))
+}
+
+/// What a profile has equipped, with the video of what moves.
+fn equip(info: &mut model::ProfileInfo, items: &CPlayerGetProfileItemsEquippedResponse) {
+    let file = |i: &Option<ProfileItem>, of: fn(&ProfileItem) -> &str| i.as_ref().map(of).filter(|s| !s.is_empty()).map(model::art::community_item);
+    info.background = file(&items.profile_background, ProfileItem::image_large);
+    info.background_video = file(&items.profile_background, ProfileItem::movie_mp4);
+    info.background_full = items.profile_background.as_ref().is_some_and(|i| i.equipped_flags() & 1 != 0);
+    info.mini_background = file(&items.mini_profile_background, ProfileItem::image_large);
+    info.mini_background_video = file(&items.mini_profile_background, ProfileItem::movie_mp4);
+    info.animated_avatar = file(&items.animated_avatar, ProfileItem::image_small);
+    info.avatar_frame = file(&items.avatar_frame, ProfileItem::image_small);
+}
+
+#[cfg(test)]
+#[test]
+fn a_profile_has_the_videos_of_its_backgrounds() {
+    let item = |image: &str, movie: &str| Some(ProfileItem { image_large: Some(image.into()), movie_mp4: Some(movie.into()), equipped_flags: Some(1), ..Default::default() });
+    let mut info = model::ProfileInfo::default();
+    equip(&mut info, &CPlayerGetProfileItemsEquippedResponse { profile_background: item("items/1/a.jpg", "items/1/a.mp4"), mini_profile_background: item("items/1/b.jpg", ""), ..Default::default() });
+    let at = |file: &str| Some(format!("https://shared.fastly.steamstatic.com/community_assets/images/items/1/{file}"));
+    assert_eq!((info.background, info.background_video), (at("a.jpg"), at("a.mp4")));
+    // A still one has no video.
+    assert_eq!((info.mini_background, info.mini_background_video), (at("b.jpg"), None));
+    assert!(info.background_full && info.avatar_frame.is_none());
 }
 
 /// A profile's community visibility, from its public XML summary.
@@ -6651,6 +6798,20 @@ mod reorder_tests {
     }
 
     #[tokio::test]
+    async fn a_question_to_the_market_ends_with_the_session() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        let mut st = session(&net::Connection::loopback().0, 76561198000000128, 76561198000000999);
+        // It waits for a sign-in to the website that nobody answers.
+        st.market_price(730, "Case".into(), 3, String::new(), false, &sink);
+        drop(sink);
+        let next = std::time::Duration::from_millis(200);
+        assert!(tokio::time::timeout(next, rx.recv()).await.is_err());
+        drop(st);
+        assert!(tokio::time::timeout(next, rx.recv()).await.expect("the task is gone").is_none());
+    }
+
+    #[tokio::test]
     async fn an_upload_that_waited_for_another_sync_is_seen() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
@@ -6675,8 +6836,10 @@ mod reorder_tests {
         let (ipc, _) = crate::ipc::Server::start();
         super::Online {
             licenses: Vec::new(),
+            gone: Default::default(),
             library_load: Default::default(),
             broadcast: Default::default(),
+            prices: Default::default(),
             conn: conn.clone(),
             me,
             account: "tester".into(),
@@ -7665,6 +7828,32 @@ mod reorder_tests {
     }
 
     #[tokio::test]
+    async fn a_game_that_was_given_up_stays_out_of_the_library() {
+        let license = |package_id, flags| proto::c_msg_client_license_list::License { package_id: Some(package_id), flags: Some(flags), ..Default::default() };
+        // 8 was canceled by the user, 9 has expired; 0x1 is a license that renews itself.
+        let list = proto::CMsgClientLicenseList { eresult: Some(1), licenses: vec![license(7, 0x1), license(8, 0x10), license(9, 0x8)] };
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::State::default()));
+        let sink: crate::Sink = std::sync::Arc::new({
+            let state = state.clone();
+            move |e| state.lock().unwrap().apply(&e)
+        });
+        let mut st = session(&net::Connection::loopback().0, 76561198000000123, 76561198000000999);
+        // Steam has said yes, and a refresh still goes by the licenses from before.
+        st.gone.lock().unwrap().insert(440);
+        let library = || [440, 620].map(|app_id| model::OwnedApp { app_id, ..Default::default() }).to_vec();
+        let left = |st: &super::Online| {
+            let mut apps = library();
+            st.leave_out_gone(&mut apps);
+            apps.iter().map(|a| a.app_id).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&st), [620]);
+        receive(&mut st, net::emsg::CLIENT_LICENSE_LIST, &list, &sink);
+        assert_eq!(st.licenses.iter().map(|l| l.package_id).collect::<Vec<_>>(), [7]);
+        assert_eq!(state.lock().unwrap().packages, [7].into());
+        assert_eq!(left(&st), [440, 620], "added again, it is there again");
+    }
+
+    #[tokio::test]
     async fn a_friend_in_a_lobby_can_be_joined() {
         let (conn, mut sent) = net::Connection::loopback();
         let mut st = session(&conn, 76561198000000123, 76561198000000999);
@@ -8157,6 +8346,28 @@ fn wishlist_in_order(items: &[proto::webui::CWishlistGetWishlistResponseWishlist
         items.iter().map(|i| crate::wishlist::Ranked { app_id: i.appid(), priority: i.priority(), added: i.date_added() as u64 }).collect();
     crate::wishlist::sort(&mut ranked);
     ranked.into_iter().map(|r| (r.app_id, r.added)).collect()
+}
+
+/// Somebody's wishlist as Steam shows it. A hidden one comes empty, so a refusal counts as that too.
+fn wishlist_shown(answer: net::Result<proto::webui::CWishlistGetWishlistResponse>) -> Result<Vec<(AppId, u64)>, String> {
+    match answer {
+        Ok(r) => Ok(wishlist_in_order(&r.items)),
+        Err(net::Error::EResult(eresult::ACCESS_DENIED, _)) => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_wishlist_that_is_hidden_is_an_empty_one() {
+    use proto::webui::*;
+    let item = |appid, priority, date_added| CWishlistGetWishlistResponseWishlistItem { appid: Some(appid), priority: Some(priority), date_added: Some(date_added) };
+    // By rank. Games without one stand at the end.
+    let answer = CWishlistGetWishlistResponse { items: vec![item(10, 0, 5), item(20, 2, 6), item(30, 1, 7)] };
+    assert_eq!(wishlist_shown(Ok(answer)), Ok(vec![(30, 7), (20, 6), (10, 5)]));
+    assert_eq!(wishlist_shown(Ok(Default::default())), Ok(vec![]));
+    assert_eq!(wishlist_shown(Err(net::Error::EResult(eresult::ACCESS_DENIED, String::new()))), Ok(vec![]));
+    assert!(wishlist_shown(Err(net::Error::Timeout)).is_err());
 }
 
 /// The games of an account, or why Steam does not tell them ("private").
