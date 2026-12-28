@@ -124,7 +124,8 @@ impl Activator {
     }
 
     fn outputs(&self, press: usize) -> Vec<&Output> {
-        if self.kind == ActivatorKind::Analog && let Some(axis) = self.settings.number("activator_output_axis").and_then(|n| AXES.get(n as usize)) {
+        // The commands of an analog activator are not used: without the setting it is the first axis, as Steam's editor shows.
+        if self.kind == ActivatorKind::Analog && let Some(axis) = AXES.get(self.settings.or("activator_output_axis", 0.0) as usize) {
             return vec![axis];
         }
         let all = self.bindings.iter().map(|b| &b.output);
@@ -248,6 +249,7 @@ impl Machine {
     }
 
     fn pulse(&mut self, input: &Input, now: Duration) {
+        self.only_holds = false;
         let short = |act: &Activator| act.plain() || matches!(act.kind, ActivatorKind::Start | ActivatorKind::Release);
         for (act, state) in input.activators.iter().zip(&mut self.acts).filter(|(act, _)| short(act)) {
             state.pulse(act, now);

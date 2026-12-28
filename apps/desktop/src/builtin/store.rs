@@ -418,21 +418,44 @@ impl Store {
         if (self.locale.0.as_str(), self.locale.1.as_str()) != (country.as_str(), language) {
             self.api = self.api.with_locale(&country, language);
             self.locale = (country, language.to_string());
-            // The cart has prices too.
-            self.lists_requested = false;
-            self.front = None;
-            self.details.clear();
-            self.browse.clear();
-            self.recent.clear();
-            // Browse results carry prices too: load them again in the new currency.
-            self.query = None;
-            self.tv_search = None;
-            self.tags = None;
-            self.ratings.lock().unwrap().clear();
-            self.ai_notes.lock().unwrap().clear();
-            self.steam.forget_answers();
+            self.forget_answers();
         }
         true
+    }
+
+    /// Ask Steam once more for what the pages show. What the player looks at stays, the
+    /// discovery queue too.
+    pub(crate) fn reload(&mut self, ctx: &Ctx) {
+        self.api.reload();
+        self.forget_answers();
+        self.points.forget_answers();
+        // What goes by the games in it, which stay the same.
+        (self.wish_items, self.cart_names) = Default::default();
+        self.players.clear();
+        self.history.clear();
+        self.recs_asked = false;
+        if let View::WishlistOf(id) = self.view {
+            ctx.send(client::Command::LoadUserWishlist { steam_id: id });
+        }
+        if let Some((_, answer)) = &mut self.search {
+            *answer = None;
+        }
+    }
+
+    fn forget_answers(&mut self) {
+        // The cart has prices too.
+        self.lists_requested = false;
+        self.front = None;
+        self.details.clear();
+        self.browse.clear();
+        self.recent.clear();
+        // Browse results carry prices too: load them again in the new currency.
+        self.query = None;
+        self.tv_search = None;
+        self.tags = None;
+        self.ratings.lock().unwrap().clear();
+        self.ai_notes.lock().unwrap().clear();
+        self.steam.forget_answers();
     }
 
     /// `Some(true)` = fine to show, `Some(false)` = filtered out by the
@@ -582,6 +605,9 @@ impl Store {
             View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()),
             _ => None,
         };
+        if let (View::Points, points::Shelf::Game(id)) = (&self.view, self.points.shelf) {
+            return address(Some(&format!("points:{id}")), me);
+        }
         address(view_arg(&shown.map_or_else(|| self.view.clone(), View::App)).as_deref(), me)
     }
 

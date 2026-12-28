@@ -1114,6 +1114,18 @@ fn keep_ticking(app: &mut SteamApp, ctx: &egui::Context) {
 
 /// Drive the overlay from `App::logic`, including when the main window is hidden.
 pub fn logic(app: &mut SteamApp, ctx: &egui::Context) {
+    if client::controller_screenshot() {
+        // shortcut: only the overlay that draws inside the game can take one. The window that stands in for it sees nothing of the game.
+        app.overlay.take_shot_requested = app.overlay.ingame.is_some();
+        if app.overlay.ingame.is_none() {
+            tracing::info!("controllers: the layout asks for a screenshot, but the overlay is not inside this game");
+        }
+    }
+    drive(app, ctx);
+    client::set_game_covered(app.overlay.open);
+}
+
+fn drive(app: &mut SteamApp, ctx: &egui::Context) {
     let links = std::mem::take(&mut app.overlay.pending_steam_links);
     if !links.is_empty() {
         let mut routed = Vec::new();
@@ -1910,11 +1922,7 @@ fn achievements_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
 fn open_community(app: &mut SteamApp, view: crate::builtin::hub::View, fresh: bool) {
     use crate::builtin::hub::View;
     match view {
-        View::Page(page, arg) if page == "store" => {
-            if let Some(id) = arg.as_deref().and_then(|a| a.strip_prefix("app:")).and_then(|a| a.parse().ok()) {
-                open_store(app, id);
-            }
-        }
+        View::Page(page, arg) if page == "store" => app.overlay.show_page(page, arg),
         View::Page(..) => {}
         v => {
             app.overlay.community.open(v, fresh);

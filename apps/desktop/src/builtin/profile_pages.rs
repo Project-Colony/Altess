@@ -172,7 +172,7 @@ impl Profile {
 
     fn reviews_list(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, name: &str, mine: bool) {
         let page = self.review_page.max(1);
-        if self.lists_requested.insert((id, Section::Reviews, page)) {
+        if !ctx.state.reviews.contains_key(&(id, page)) && self.lists_requested.insert((id, Section::Reviews, page)) {
             ctx.send(Command::LoadReviews { steam_id: id, page });
         }
         let title = if mine { t!("Your reviews").to_string() } else { t!("{name}'s reviews", name = name) };

@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 pub struct Web {
     pub http: reqwest::Client,
@@ -34,13 +35,14 @@ impl Web {
 pub struct Cache {
     web: tokio::sync::Mutex<Option<(Arc<Web>, Instant)>>,
     /// What the PIN of Family View has opened: the `sessionid` that Steam was
-    /// told, and its answer.
-    opened: Option<(String, model::Secret)>,
+    /// told, and its answer once it is there.
+    opened: Option<(String, watch::Receiver<Option<model::Secret>>)>,
 }
 
 impl Cache {
-    /// An empty one for a session that Family View doesn't limit any more.
-    pub(crate) fn opened(session_id: String, token: model::Secret) -> WebCache {
+    /// An empty one for a session that Family View doesn't limit any more. It waits
+    /// for `token`, unless the other end is dropped.
+    pub(crate) fn opened(session_id: String, token: watch::Receiver<Option<model::Secret>>) -> WebCache {
         Arc::new(Cache { opened: Some((session_id, token)), ..Default::default() })
     }
 
@@ -103,6 +105,10 @@ pub(crate) async fn query_action(http: &reqwest::Client, action: &str, args: &[V
 /// The signed-in web session, made on first use and renewed every 20 minutes.
 pub async fn web(conn: &Connection, me: SteamId, refresh: &str, cache: &WebCache) -> Result<Arc<Web>, String> {
     let mut slot = cache.web.lock().await;
+    let token = match &cache.opened {
+        Some((_, token)) => token.clone().wait_for(Option::is_some).await.ok().and_then(|token| token.clone()),
+        None => None,
+    };
     if let Some((w, at)) = slot.as_ref() {
         if at.elapsed() < Duration::from_secs(20 * 60) {
             return Ok(w.clone());
@@ -116,7 +122,7 @@ pub async fn web(conn: &Connection, me: SteamId, refresh: &str, cache: &WebCache
     }
     let session_id = cache.opened.as_ref().map_or_else(new_session_id, |(id, _)| id.clone());
     let login = format!("{me}%7C%7C{}", r.access_token());
-    let parental = cache.opened.as_ref().map(|(_, token)| format!("{}%7C%7C{}", unix_millis(), encode(&token.0))).unwrap_or_default();
+    let parental = token.map(|token| format!("{}%7C%7C{}", unix_millis(), encode(&token.0))).unwrap_or_default();
     let http = build_web_http(build_cookie_jar(&login, &session_id, &parental))?;
     let w = Arc::new(Web { http, me, session_id, login, parental });
     *slot = Some((w.clone(), Instant::now()));

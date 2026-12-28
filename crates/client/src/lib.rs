@@ -84,7 +84,7 @@ pub mod parental;
 
 pub use auth::Guard;
 pub use cloud_game::machine_name;
-pub use host_input::{controller_menus, set_front_probe};
+pub use host_input::{controller_menus, controller_screenshot, set_front_probe, set_game_covered};
 pub use input_config::{
     ActionSetSummary, BindingChoice, BindingOption, BindingOrigin, BuiltInTemplate, CommunityCursor, CommunityLayout,
     CommunityPage, Control, InputConfigReport, LayoutDocument, LayoutId, LayoutRequest, Output, TemplateChoice,
@@ -95,7 +95,7 @@ pub use input_config::{
 };
 pub use pads::{
     ConnectedPadSummary, ConnectionKind, ControllerFamily, ControllerSettings, DetectedController, DetectionSnapshot,
-    FamilyToggles, HapticSide, TouchpadHaptic, LauncherPadFrame, LauncherPadSample, LiveInput, PadCalibration, SteamInputDecision, TouchpadFinger,
+    FamilyToggles, HapticSide, TouchpadHaptic, LauncherPadFrame, LauncherPadSample, LiveInput, PadCalibration, PadParts, SteamInputDecision, TouchpadFinger,
     app_controller, connected_summary as connected_pad_summary, effective_controller_override, poll_ui as poll_controllers,
     refresh_ui as refresh_controllers, resolve_steam_input, set_app_controller, set_app_controllers,
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
@@ -579,8 +579,9 @@ pub enum Command {
     MaybePaid,
     /// Pages of Steam's website were left: ask again for what the account may have
     /// changed there and Altess shows as well. That is the cart, the wallet, the
-    /// wishlist, the followed games and `profile`. Steam tells about friends by itself.
-    WebPageLeft { profile: SteamId, language: String },
+    /// wishlist, the followed games and `profiles`. Steam tells about friends by itself.
+    /// [`Event::WebPageLeft`] follows for those who have asked for more.
+    WebPageLeft { profiles: Vec<SteamId>, language: String },
     LoadCart,
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
@@ -847,7 +848,7 @@ impl std::fmt::Debug for Command {
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
             Command::MaybePaid => f.write_str("MaybePaid"),
-            Command::WebPageLeft { profile, .. } => f.debug_struct("WebPageLeft").field("profile", profile).finish(),
+            Command::WebPageLeft { profiles, .. } => f.debug_struct("WebPageLeft").field("profiles", profiles).finish(),
             Command::LoadCart => f.write_str("LoadCart"),
             Command::CartAdd { article, gift, gift_to } => f.debug_struct("CartAdd").field("article", article).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
@@ -1023,7 +1024,8 @@ pub enum Event {
     ChatGroupUpdated(ChatGroup),
     GroupHeaderUpdated(ChatGroup),
     GroupMembersUpdated { group_id: GroupChatId, members: Vec<ChatGroupMember>, total: Option<u32>, virtualized: bool },
-    ChatGroupRemoved(GroupChatId),
+    /// I am no longer in it. `change`: 2 I left, 3 I was kicked, 10 I was banned.
+    ChatGroupRemoved { group_id: GroupChatId, change: i32 },
     GroupJoined(GroupChatId),
     GroupHistory { group_id: GroupChatId, chat_id: ChatRoomId, prepend: bool, more: bool, messages: Vec<GroupMessage> },
     GroupMessage(GroupMessage),
@@ -1035,6 +1037,8 @@ pub enum Event {
     GroupRoomsChanged { group_id: GroupChatId, default_chat_id: ChatRoomId, rooms: Vec<ChatRoomChannel> },
     GroupInviteResolved { key: String, result: Result<GroupInviteInfo, String> },
     GroupInviteLinks { group_id: GroupChatId, result: Result<Vec<GroupInviteLink>, String> },
+    /// The answer to [`Command::CreateGroupInviteLink`]: the code of the new link, or the whole sentence about what went wrong.
+    GroupLinkMade { group_id: GroupChatId, result: Result<String, String> },
     GroupBanList { group_id: GroupChatId, result: Result<Vec<GroupBanInfo>, String> },
     GroupInvited { group_id: GroupChatId, result: Result<Vec<GroupInvited>, String> },
     /// Steam has made the change, or why not.
@@ -1062,6 +1066,8 @@ pub enum Event {
     ItemListed { asset_id: u64, result: Result<bool, String> },
     MyListings(Result<model::MyListings, String>),
     ProfileEdit(Result<model::ProfileEdit, String>),
+    /// Pages of Steam's website were left, those of these profiles among them.
+    WebPageLeft { profiles: Vec<SteamId> },
     ProfileSaved { what: model::ProfileSave, result: Result<(), String> },
     /// (code, name) for [`Command::LoadLocations`].
     Locations { country: Option<String>, state: Option<String>, result: Result<Vec<(String, String)>, String> },

@@ -455,6 +455,10 @@ mod tests {
         let installed = ["Add desktop shortcut", "Browse local files", "Hide this game", "Back up game files…", "Launch route", "Uninstall"];
         assert_eq!(manage(&mut library, &[620], false), installed);
         assert_eq!(manage(&mut library, &[], true), ["Set custom artwork", "Hide this game"]);
+        let connected = |on: bool| super::super::controller_layout::CONNECTED.set(on.then_some(client::PadParts::ALL));
+        connected(true);
+        assert_eq!(manage(&mut library, &[], true), ["Controller layout", "Set custom artwork", "Hide this game"]);
+        connected(false);
         library.hidden.insert(620);
         assert_eq!(manage(&mut library, &[], false), ["Remove from Hidden"]);
     }

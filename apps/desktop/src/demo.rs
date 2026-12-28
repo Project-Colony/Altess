@@ -825,6 +825,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
     // Calls are acted out, so that none opens a browser.
     sink(Event::Voice(model::voice::VoiceEvent::Ready(true)));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let again = tx.downgrade();
     rt.spawn(async move {
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
@@ -832,7 +833,9 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let (group, rooms) = rooms.unwrap_or_default();
         let mut voice = voice::Voice::new(me, group, rooms);
         let start = tokio::time::Instant::now();
-        let (web_window, web_views) = (client::web_window::Window::default(), client::web_view::Views::default());
+        let (mut web_window, mut web_views) = (client::web_window::Window::default(), client::web_view::Views::default());
+        let mut web = client::market::Web::anonymous();
+        web.me = me;
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let mut pcs = remote::Pcs::new(now());
         let mut shots = screenshots::Screenshots::new(now());
@@ -849,6 +852,12 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
             };
             let Some(cmd) = cmd else { break };
             if let Some(answer) = limits.answer(&cmd) {
+                // As in the engine: the pages of the website and what was put off.
+                if answer.iter().any(|e| matches!(e, Event::Parental(_))) {
+                    web_window = Default::default();
+                    web_views.renew();
+                    limits.guard.again().into_iter().for_each(|cmd| _ = again.upgrade().map(|tx| tx.send(cmd)));
+                }
                 answer.into_iter().for_each(|e| sink(e));
                 continue;
             }
@@ -894,11 +903,11 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     });
                 }
                 Command::OpenWebPage(page) => {
-                    if web_window.open(&client::market::Web::anonymous(), &page, &sink).is_err() {
+                    if web_window.open(&web, limits.guard.closed(), &page, &sink).is_err() {
                         sink(Event::WebPageFailed(page.url));
                     }
                 }
-                Command::OpenWebView { door, page } => web_views.open(&client::market::Web::anonymous(), &door, &page, &sink),
+                Command::OpenWebView { door, page } => web_views.open(&web, limits.guard.closed(), &door, &page, &sink),
                 Command::Screenshots(request) => sink(shots.answer(request)),
                 Command::Recordings(request) => {
                     let sink = sink.clone();

@@ -106,7 +106,7 @@ impl Extension for Community {
                 self.selected = Some(ChatTarget::Group(*gid));
                 self.group_ui.chat_id = None;
             }
-            Event::ChatGroupRemoved(gid) if self.selected == Some(ChatTarget::Group(*gid)) => {
+            Event::ChatGroupRemoved { group_id: gid, .. } if self.selected == Some(ChatTarget::Group(*gid)) => {
                 self.selected = None;
             }
             _ => {}

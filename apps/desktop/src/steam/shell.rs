@@ -5,6 +5,8 @@ use super::{glyphs, menus, web_page, web_style};
 use crate::app::SteamApp;
 use crate::builtin::community_home;
 use crate::builtin::library::Library;
+use crate::builtin::profile::Profile;
+use crate::builtin::store::Store;
 use client::Link;
 use egui::{Align, Color32, CornerRadius, Id, Painter, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2};
 use extensions::{Action, Env, Placement};
@@ -47,8 +49,31 @@ pub struct State {
     rings: Option<f64>,
     /// The page of Steam's website that is shown.
     web: Option<web_page::Bar>,
+    /// The page on screen can be told to load again.
+    reloads: bool,
     /// The name in the address of a profile that Steam was last asked about.
     named: String,
+}
+
+impl State {
+    /// Another account signs in: the places under the tabs are not its own.
+    pub fn forget_account(&mut self) {
+        (self.tab, self.seen, self.told, self.web, self.named) = Default::default();
+    }
+
+    /// `place` is on screen and belongs to `tab`. `None`: the last tab stays lit,
+    /// and keeps the place that was seen under it.
+    fn light(&mut self, tab: Option<&str>, place: &(String, Option<String>)) {
+        self.own = tab.is_some();
+        if let Some(tab) = tab {
+            self.tab = tab.into();
+            // Not the arguments that do something, such as "install:620".
+            let arg = crate::links::retained_page_arg(&place.0, place.1.as_deref());
+            self.seen.insert(tab.into(), (place.0.clone(), arg.map(String::from)));
+        } else if self.tab.is_empty() {
+            self.tab = "library".into();
+        }
+    }
 }
 
 struct List {
@@ -90,19 +115,16 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
         _ => address(&place.0, place.1.as_deref(), me),
     };
     let web = web_page::with(app, |page| page.bar());
-    let mine = web.is_some() && address.as_deref().is_some_and(|url| is_mine(app, url));
-    let state = &mut app.steam.shell;
-    state.web = web;
-    let tab = if mine { Some("profile") } else { tab_of(&place.0, address.as_deref(), me) };
-    state.own = tab.is_some();
-    if let Some(tab) = tab {
-        state.tab = tab.into();
-        // Not the arguments that do something, such as "install:620".
-        let arg = crate::links::retained_page_arg(&place.0, place.1.as_deref());
-        state.seen.insert(tab.into(), (place.0.clone(), arg.map(String::from)));
-    } else if state.tab.is_empty() {
-        state.tab = "library".into();
+    let unknown = address.as_deref().and_then(|url| unknown_name(&app.state, url));
+    // Altess's own page asks by itself.
+    if let Some(name) = unknown.as_ref().filter(|name| web.is_some() && app.steam.shell.named != **name) {
+        app.client.send(client::Command::ResolveProfileUrl { vanity: name.clone() });
+        app.steam.shell.named = name.clone();
     }
+    let state = &mut app.steam.shell;
+    state.reloads = web.as_ref().map_or(RELOADS.contains(&&*place.0), |web| !web.loading);
+    state.web = web;
+    state.light(tab_of(&place.0, address.as_deref(), me).filter(|_| unknown.is_none()), &place);
 
     let maximized = crate::chrome::fills_screen(ui.ctx());
     let focused = ui.input(|i| i.viewport().focused != Some(false));
@@ -126,6 +148,7 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
                 Some((page, arg)) => app.open_page(page, arg),
                 None => _ = crate::links::open_http(url),
             },
+            Some(Bar::Reload) if app.steam.shell.web.is_none() => reload(app, &place.0, actions),
             Some(clicked) => _ = web_page::with(app, |page| page.bar_clicked(clicked == Bar::Reload)),
         }
     }
@@ -149,7 +172,9 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     crate::links::take_page_url(ui.ctx());
     let mut inner = ui.new_child(UiBuilder::new().id_salt("steam-page").max_rect(page));
     inner.set_clip_rect(page.intersect(ui.clip_rect()));
+    let before = actions.len();
     crate::shell::show_active_page(app, &mut inner, &t, actions);
+    let steps = within(actions, before, &place.0);
     if place.0 == "library" {
         follow_library(app, actions);
     } else if place.0 == community_home::PAGE {
@@ -160,7 +185,34 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
         ui.ctx().request_repaint();
     }
     app.steam.shell.told = told;
+    for (page, arg) in steps {
+        if crate::parental::may_go(app, &page, arg.as_deref()) {
+            app.open_page(page, arg);
+        }
+    }
     true
+}
+
+/// The steps that `page`, one of Altess's own, makes within itself, out of
+/// `actions` from `from` on. They stay with Altess's pages for people who have
+/// chosen Steam's too: they have come to this one for a while.
+fn within(actions: &mut Vec<Action>, from: usize, page: &str) -> Vec<(String, Option<String>)> {
+    let inside = |action: &mut Action| matches!(action, Action::Navigate { page: to, arg } if to == page && crate::links::instead(to, arg.as_deref()).is_some());
+    actions.extract_if(from.., inside).filter_map(|action| if let Action::Navigate { page, arg } = action { Some((page, arg)) } else { None }).collect()
+}
+
+/// The pages of Altess's own that [`reload`] knows. The others have no button: what
+/// they have asked for is kept in many places. Add one here when it is missed.
+const RELOADS: [&str; 2] = ["store", "profile"];
+
+/// Altess's own page asks again for what it shows.
+fn reload(app: &mut SteamApp, page: &str, actions: &mut Vec<Action>) {
+    let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions };
+    if page == "store" {
+        app.registry.with_ext::<Store, _>("store", env, |store, ctx| store.reload(ctx));
+    } else {
+        app.registry.with_ext::<Profile, _>("profile", env, |profile, ctx| profile.reload(ctx));
+    }
 }
 
 /// The library opens games and collections by itself, without a link. Each one
@@ -514,7 +566,8 @@ fn tab_of(page: &str, address: Option<&str>, me: SteamId) -> Option<&'static str
         return Some("library");
     }
     let mine = format!("https://steamcommunity.com/profiles/{me}/");
-    match address? {
+    let address = address?;
+    match crate::links::by_number(address).as_deref().unwrap_or(address) {
         url if url.starts_with("https://store.steampowered.com/") => Some("store"),
         url if url.starts_with(&mine) => Some("profile"),
         url if url.starts_with("https://steamcommunity.com/") => Some(crate::builtin::community_home::PAGE),
@@ -522,27 +575,15 @@ fn tab_of(page: &str, address: Option<&str>, me: SteamId) -> Option<&'static str
     }
 }
 
-/// The name that somebody has chosen for the address of their profile.
-fn chosen_name(url: &str) -> Option<String> {
-    let name = url.strip_prefix("https://steamcommunity.com/id/")?.split(['/', '?', '#']).next()?;
-    (!name.is_empty()).then(|| name.to_ascii_lowercase())
-}
-
-/// Whether `url` is the profile of the account under such a name: Steam's website
-/// leads there from the address with the number.
-fn is_mine(app: &mut SteamApp, url: &str) -> bool {
-    let Some(name) = chosen_name(url) else { return false };
-    let known = app.state.vanity_ids.get(&name).map(|id| *id == Ok(app.state.steam_id));
-    if known.is_none() && app.steam.shell.named != name {
-        app.client.send(client::Command::ResolveProfileUrl { vanity: name.clone() });
-        app.steam.shell.named = name;
-    }
-    known == Some(true)
+/// The chosen name in the address of a profile while nobody knows whose it is:
+/// it can be that of the account.
+fn unknown_name(state: &client::State, url: &str) -> Option<String> {
+    crate::links::chosen_name(url).filter(|name| crate::links::by_number(url).is_none() && !state.vanity_ids.contains_key(name))
 }
 
 fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) {
     let (left, top) = (at.header.left() + 11.0, at.header.top());
-    for (i, (name, glyph, open)) in [("Back", glyphs::BACK, !app.back.is_empty()), ("Forward", glyphs::FORWARD, !app.forward.is_empty())].into_iter().enumerate() {
+    for (i, (name, glyph, open)) in [("Back", glyphs::BACK, crate::parental::leads(&app.state, &app.back)), ("Forward", glyphs::FORWARD, crate::parental::leads(&app.state, &app.forward))].into_iter().enumerate() {
         let rect = Rect::from_min_size(pos2(left + 32.0 * i as f32, top + 35.0), Vec2::splat(24.0));
         let glyph_at = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
         if !open {
@@ -685,7 +726,7 @@ pub(crate) fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<Stri
     let path = match page {
         "store" => return Some(crate::builtin::store::address(Some(arg).filter(|arg| !arg.is_empty()), me)),
         "support" => {
-            let game = arg.strip_prefix("game:").map(|id| format!("en/wizard/HelpWithGame/?appid={id}"));
+            let game = arg.strip_prefix("game:").map(|id| format!("wizard/HelpWithGame/?appid={id}"));
             return Some(format!("https://help.steampowered.com/{}", game.unwrap_or_default()));
         }
         "thread" => return Some(arg.into()),
@@ -751,6 +792,7 @@ pub(crate) fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<Stri
             "news" => format!("app/{first}/allnews/"),
             tab => format!("app/{first}/{tab}/"),
         },
+        "achievements" if rest.is_empty() && me != 0 => format!("profiles/{me}/stats/{first}/achievements/"),
         "achievements" if rest.is_empty() => format!("stats/{first}/achievements/"),
         "achievements" => format!("profiles/{rest}/stats/{first}/"),
         "user_files" => {
@@ -779,13 +821,12 @@ enum Bar {
 }
 
 /// The address of the page. A click copies it. The button before it loads the
-/// page again, and goes while that lasts. Only a page of Steam's website has it:
-/// Altess's own keep what they have loaded and cannot be told to. At the right end
+/// page again, and goes while a page of Steam's website loads. At the right end
 /// a page leads to its other form: Altess's own to Steam's, and back if `own`.
 fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str, own: bool) -> Option<Bar> {
     let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
     let mut clicked = None;
-    if state.web.as_ref().is_some_and(|web| !web.loading) {
+    if state.reloads {
         let rect = Rect::from_min_size(row.min, vec2(24.0, 22.0));
         let resp = spot(ui, "reload", rect, t!("Reload|steam"));
         let k = over(ui, &resp, 0.15);
@@ -1133,7 +1174,7 @@ mod tests {
         let places = [
             ("hub", "620"), ("hub", "620/screenshots"), ("hub", "620/artwork"), ("hub", "620/news"), ("workshop", "620"), ("workshop_item", "1001"),
             ("guides", "620"), ("discussions", "620"), ("discussions", "620/tradingforum/"), ("discussions", "0/groups/nightowls/discussions/3/"),
-            ("group", "nightowls"), ("group", "nightowls/members"), ("group", "103582791429521412/comments"), ("achievements", "620"), ("achievements", "620/76561197960265828"),
+            ("group", "nightowls"), ("group", "nightowls/members"), ("group", "103582791429521412/comments"), ("achievements", "620/76561197960265828"),
             ("thread", "https://steamcommunity.com/app/620/discussions/0/3001/"), ("user_files", "76561197960265828/artwork"),
             ("user_files", "76561197960265828/guides"), ("user_files", "76561197960265828/workshop"), ("user_files", "76561197960265828/collections"),
             ("user_files", "76561197960265828/collections/620"), ("user_files", "76561197960265828/screenshots/620"), ("profile", "76561197960265828"),
@@ -1151,10 +1192,10 @@ mod tests {
         crate::links::use_web(crate::links::Web { me: ME, ..Default::default() });
         for (page, arg) in [
             ("store", ""), ("store", "app:620"), ("store", "section:specials"), ("store", "section:new_releases"), ("store", "section:coming_soon"), ("store", "search:two words"),
-            ("store", "publisher:Valve"), ("store", "tag:19"), ("store", "browse"), ("store", "discovery"), ("store", "wishlist"), ("store", "cart"), ("store", "points"), ("store", "points:620"),
+            ("store", "publisher:Valve"), ("store", "results:term=hades&supportedlang=french&category2=22"), ("store", "results:untags=21&vrsupport=401"), ("store", "results:category1=998&publisher=Valve"), ("store", "tag:19"), ("store", "browse"), ("store", "discovery"), ("store", "wishlist"), ("store", "cart"), ("store", "points"), ("store", "points:620"),
             ("store", "charts:"), ("store", "charts:topselling"), ("store", "charts:topsellers/FR/2026-12-15"), ("store", "charts:steamdecktopplayed/pastmonth"),
             ("community_home", ""), ("community_home", "discussions"), ("community_home", "broadcasts"), ("community_home", "friends"), ("community_home", "watch:76561197960265828"),
-            ("community", ""), ("community", "invites"), ("community", "players"), ("community", "add"), ("support", ""), ("profile", "id:gabe/games"), ("profile", "76561197960265828/groups"),
+            ("community", ""), ("community", "invites"), ("community", "players"), ("community", "add"), ("support", ""), ("support", "game:620"), ("achievements", "620"), ("profile", "id:gabe/games"), ("profile", "76561197960265828/groups"),
             ("profile", "76561197960265828/groupscommon"), ("profile", "76561197960265828/reviews"), ("profile", "76561197960265828/cards/570"), ("profile", "76561197960265828/cards/570/foil"), ("profile", "edit/avatar"),
         ] {
             let arg = Some(arg.to_owned()).filter(|arg| !arg.is_empty());
@@ -1186,8 +1227,9 @@ mod tests {
             assert_eq!(clicked, other);
         }
         // A page of the website has a button before it, but not while it loads.
-        for (loading, reload) in [(false, Some(Bar::Reload)), (true, None)] {
-            state.web = Some(web_page::Bar { url: url.into(), loading, secure: true });
+        for (reloads, reload) in [(true, Some(Bar::Reload)), (false, None)] {
+            state.web = Some(web_page::Bar { url: url.into(), loading: !reloads, secure: true });
+            state.reloads = reloads;
             let mut clicked = None;
             for events in click(pos2(22.0, 77.0)) {
                 frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url, false)));
@@ -1208,8 +1250,51 @@ mod tests {
         }
         assert_eq!(tab("profile", Some("76561197960265828")), Some("community_home"), "someone else");
         assert_eq!(tab("settings", None), None, "the last tab stays lit");
-        let name = |rest: &str| chosen_name(&format!("https://steamcommunity.com/{rest}"));
+        let name = |rest: &str| crate::links::chosen_name(&format!("https://steamcommunity.com/{rest}"));
         assert_eq!([name("id/MissColourz/"), name("id/ada?l=french"), name("id/"), name("profiles/5/")], [Some("misscolourz".into()), Some("ada".into()), None, None]);
+    }
+
+    #[test]
+    fn a_visit_to_ones_own_profile_leaves_the_community_where_it_was() {
+        let (mut state, mut known) = (State::default(), client::State::default());
+        let community = (web_page::PAGE.to_owned(), Some("https://steamcommunity.com/market/faq/".to_owned()));
+        state.light(Some("community_home"), &community);
+        let show = |state: &mut State, known: &client::State, url: &str| {
+            let place = (web_page::PAGE.to_owned(), Some(url.to_owned()));
+            state.light(tab_of(&place.0, Some(url), ME).filter(|_| unknown_name(known, url).is_none()), &place);
+            (state.tab.clone(), state.own)
+        };
+        let (number, name) = (format!("https://steamcommunity.com/profiles/{ME}/"), "https://steamcommunity.com/id/ShellMe/");
+        assert_eq!(show(&mut state, &known, name), ("community_home".into(), false), "nobody knows whose it is");
+        assert_eq!(show(&mut state, &known, &number), ("profile".into(), true));
+        assert_eq!(show(&mut state, &known, name), ("profile".into(), false));
+        crate::links::learn_name("shellme", ME);
+        assert_eq!(show(&mut state, &known, name), ("profile".into(), true));
+        assert_eq!(state.seen["community_home"], community);
+        assert_eq!(state.seen["profile"].1.as_deref(), Some(name));
+        // Steam does not know the name: a page of the community all the same.
+        known.vanity_ids.insert("shellnobody".into(), Err("no such profile".into()));
+        assert_eq!(show(&mut state, &known, "https://steamcommunity.com/id/shellnobody/"), ("community_home".into(), true));
+        state.forget_account();
+        assert!(state.seen.is_empty() && state.tab.is_empty());
+    }
+
+    #[test]
+    fn a_step_within_altess_page_stays_with_altess_pages() {
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, _asked) = tokio::sync::mpsc::unbounded_channel();
+        crate::links::use_web_window(Some(&client::Client::from_sender(tx)));
+        let go = |page: &str, arg: &str| Action::Navigate { page: page.into(), arg: Some(arg.into()) };
+        for (choice, kept) in [(crate::links::WebPages::Steam, vec!["app:620".to_owned()]), (crate::links::WebPages::Own, vec![])] {
+            crate::links::use_web(crate::links::Web { choice, main: true, me: ME });
+            // A tab, then what the store asks for: a game, its hub, and something else.
+            let mut actions = vec![go("store", "specials"), go("store", "app:620"), go("hub", "620"), Action::ReloadLocal];
+            let steps = within(&mut actions, 1, "store");
+            assert_eq!(steps.into_iter().filter_map(|step| step.1).collect::<Vec<_>>(), kept);
+            assert_eq!(actions.len(), 4 - kept.len());
+        }
+        crate::links::use_web(Default::default());
+        crate::links::use_web_window(None);
     }
 
     #[test]

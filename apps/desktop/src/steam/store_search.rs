@@ -146,7 +146,7 @@ fn from_filters(f: &Filters) -> Search {
 }
 
 /// The part of an address behind the question mark.
-fn query(search: &Search) -> String {
+pub(super) fn query(search: &Search) -> String {
     let params = search.params();
     let pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
     if pairs.is_empty() {
@@ -910,6 +910,20 @@ mod tests {
         // Another word begins without them.
         bench.store.start_search("portal".into());
         assert!(found(&bench).picks.is_empty() && bench.store.steam.search.fresh);
+    }
+
+    #[test]
+    fn the_page_asks_again_for_the_same_search() {
+        let mut bench = bench("hades");
+        bench.frame(draw);
+        bench.store.steam.search.find.on_sale = true;
+        bench.frame(draw);
+        bench.store.ask_front();
+        assert!(bench.store.front.is_some() && !bench.store.steam.search.found.unasked());
+        bench.frame(|store, _, _, ctx| store.reload(ctx));
+        assert!(bench.store.front.is_none() && bench.store.steam.search.found.unasked());
+        assert_eq!(bench.store.steam_results_url().as_deref(), Some("https://store.steampowered.com/search/?term=hades&specials=1"));
+        assert!(matches!(&bench.store.search, Some((words, None)) if words == "hades"));
     }
 
     #[test]

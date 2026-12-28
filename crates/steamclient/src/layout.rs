@@ -178,14 +178,21 @@ fn want(engine: &mut Engine, before: Option<&(String, Vec<String>)>, (set, layer
     }
 }
 
+/// The controllers and the layout of this process are for one test at a time.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use vdf::controller::LayoutDocument;
 
-    /// The one test that uses the controllers of this process.
     #[test]
     fn the_layout_waits_for_the_keyboard_and_goes_on_after_a_game_server() {
+        let _alone = alone();
         let doc = LayoutDocument::parse(r#""controller_mappings" { "action_layers" { "Aim" { } } "group" { "id" "0" "mode" "joystick_mouse" }
             "group" { "id" "1" "mode" "four_buttons" "inputs" { "button_a" { "activators" { "Full_Press" { "bindings" { "binding" "mouse_wheel SCROLL_UP" "binding" "controller_action SCREENSHOT" } } } } } }
             "preset" { "id" "0" "name" "Play" "group_source_bindings" { "0" "right_joystick active" "1" "button_diamond active" } } "preset" { "id" "1" "name" "Aim" } }"#);
@@ -219,6 +226,29 @@ mod tests {
         assert!(!runs());
         connect_player(new_pipe());
         assert!(runs());
+        set(None);
+    }
+
+    /// B is Escape. It also closes the overlay, and must not open the menu of the game with the same press.
+    #[test]
+    fn the_button_that_closes_the_overlay_is_none_of_the_game() {
+        use vdf::controller::engine::Key;
+        let _alone = alone();
+        let doc = LayoutDocument::parse(r#""controller_mappings" { "group" { "id" "1" "mode" "four_buttons" "inputs" { "button_b" { "activators" { "Full_Press" { "bindings" { "binding" "key_press ESCAPE" } } } } } }
+            "preset" { "id" "0" "name" "Play" "group_source_bindings" { "1" "button_diamond active" } } }"#);
+        set(Some(Arc::new(Layout::read(&doc.unwrap()))));
+        let mut was = false;
+        let mut take = |active, down: bool| {
+            std::thread::sleep(Duration::from_millis(2));
+            let entry = SteamInputPad::from(pads_shm::State { buttons: if down { 0x2000 } else { 0 }, device_id: 3, ..Default::default() });
+            outbox(active, &mut was, || [Some(entry), None, None, None]).held
+        };
+        let escape = std::collections::BTreeSet::from([Key::Key(0x1b)]);
+        assert!(take(true, false).is_empty());
+        // The overlay opens, B goes down in it, and it closes while B is still down.
+        assert!(take(false, false).is_empty() && take(false, true).is_empty());
+        assert!(take(true, true).is_empty() && take(true, true).is_empty() && take(true, false).is_empty());
+        assert_eq!(take(true, true), escape, "the next press is one for the game");
         set(None);
     }
 

@@ -207,9 +207,16 @@ pub struct Binding {
 
 impl Binding {
     pub fn new(output: Output, label: &str) -> Self {
+        Self { text: format!("{}, , , ", output.encode()), label: String::new(), output }.named(label)
+    }
+
+    /// The same command under another name. The command itself and its picture stay as they are written.
+    pub fn named(&self, label: &str) -> Self {
         // A comma ends a field of the file.
-        let label = label.replace(',', " ");
-        Self { text: format!("{}, {}, , ", output.encode(), label.trim()), label: label.trim().into(), output }
+        let label = super::plain_text(&label.replace(',', " ")).to_owned();
+        let mut fields = self.text.splitn(3, ',');
+        let (command, _, picture) = (fields.next().unwrap_or_default(), fields.next(), fields.next().unwrap_or(" , "));
+        Self { text: format!("{command}, {label},{picture}"), label, output: self.output.clone() }
     }
 }
 
@@ -299,6 +306,14 @@ impl Layout {
         let commands = || out.groups.iter().flat_map(|g| &g.inputs).flat_map(|i| &i.activators).flat_map(|a| &a.bindings);
         out.native = out.groups.iter().any(|g| !g.actions.is_empty()) || commands().any(|b| matches!(b.output, Output::Native(..)));
         out
+    }
+
+    /// The set that a layer lies on, or the set itself.
+    pub fn base_of(&self, set: usize) -> usize {
+        match self.sets.get(set).filter(|s| s.layer) {
+            Some(layer) => self.sets.iter().position(|s| !s.layer && Some(&s.name) == layer.parent.as_ref()).unwrap_or(0),
+            None => set,
+        }
     }
 
     fn group(&mut self, doc: &LayoutDocument, o: &Obj) -> Group {
@@ -510,6 +525,18 @@ mod tests {
     }
 
     #[test]
+    fn a_new_name_leaves_the_command_and_its_picture_as_they_are_written() {
+        let l = layout(r#""group" { "id" "0" "mode" "four_buttons" "inputs" { "button_a" { "activators" { "Full_Press" { "bindings" {
+            "binding" "key_press KEYPAD_ENTER, Go, ico.png #fff #000, " "binding" "controller_action CHANGE_PRESET 2 0 0" "binding" "controller_action hold_layer 2 1 0, , " } } } } } }"#);
+        let named = |n: usize, name: &str| l.groups[0].inputs[0].activators[0].bindings[n].named(name);
+        assert_eq!(named(0, "Stop, now").text, "key_press KEYPAD_ENTER, Stop  now, ico.png #fff #000, ");
+        assert_eq!(named(0, "").text, "key_press KEYPAD_ENTER, , ico.png #fff #000, ");
+        assert_eq!((named(1, "Drive").text.as_str(), named(2, "Aim").text.as_str()), ("controller_action CHANGE_PRESET 2 0 0, Drive, , ", "controller_action hold_layer 2 1 0, Aim, "));
+        let first = named(0, "#1 weapon");
+        assert_eq!((first.label.as_str(), &first.output), ("1 weapon", &Output::Key(0x0d)), "not a token of the texts of the file");
+    }
+
+    #[test]
     fn texts_come_in_the_language_of_the_player() {
         let mut doc = LayoutDocument::parse(r##""controller_mappings" { "title" "#Title" "actions" { "Default" { "title" "#Foot" } "Menu" { "title" "#Nowhere" } }
             "localization" { "french" { "title" "Manette" } "english" { "title" "Gamepad" "foot" "On foot" } }
@@ -543,7 +570,9 @@ mod tests {
 
     #[test]
     fn the_layouts_of_an_older_altess_still_bind_their_parts() {
-        let l = layout(r#""altess_bindings" { "A" "key_press VK_57" "Right stick" "mouse_move" "LS ↑" "key_press W" }"#);
+        let bound = r#"{ "A" "key_press VK_57" "Right stick" "mouse_move" "LS ↑" "key_press W" }"#;
+        let l = layout(&format!("\"altess_bindings\" {bound}"));
+        assert_eq!(l, layout(&format!("\"aurora_bindings\" {bound}")), "a copy from Aurora");
         assert_eq!(l.sets[0].active.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [Source::Diamond, Source::RightStick, Source::LeftStick]);
         assert_eq!(l.groups[1].mode, Mode::JoystickMouse);
         assert_eq!(l.groups[2].inputs[0].name, "dpad_north");

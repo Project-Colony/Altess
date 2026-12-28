@@ -128,8 +128,11 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
             })
         }
         GroupModal::ConfirmLeave { group_id, name } => {
-            let owner = state.chat_groups.get(group_id).is_some_and(|g| g.owner_id == state.steam_id);
-            let text = if owner {
+            let g = state.chat_groups.get(group_id);
+            // The chat of a community group lets its members in again.
+            let text = if g.is_some_and(|g| g.clan_id != 0) {
+                t!("Are you sure you want to leave the Group Chat: '{name}'?", name = name)
+            } else if g.is_some_and(|g| g.owner_id == state.steam_id) {
                 t!("Are you sure you want to leave the Group Chat: '{name}'? You will no longer be the owner and you will need to be invited back if you wish to chat again.", name = name)
             } else {
                 t!("Are you sure you want to leave the Group Chat: '{name}'? You will need to be invited back if you wish to chat again.", name = name)
@@ -155,7 +158,7 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
         }
         GroupModal::Notifications { group_id } => {
             let Some(g) = state.chat_groups.get(group_id) else { return true };
-            notifications(ui, state, client, g)
+            notifications(ui, state, client, g, me)
         }
         GroupModal::CreateRole { group_id, name } => {
             s::dialog_title(ui, t!("Add a new Role"), false);
@@ -176,9 +179,9 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
         GroupModal::ConfirmDeleteLink { group_id, code } => asks(ui, t!("Delete Invite"), t!("Are you sure you want to delete this Invite Link?"), t!("Delete|steam"), &GroupInviteRef::link_url(code), || {
             client.send(Command::DeleteGroupInviteLink { group_id: *group_id, code: code.clone() });
         }),
-        GroupModal::Refused { why } => {
-            s::dialog_title(ui, t!("Error|steam"), false);
-            s::dialog_text(ui, why);
+        GroupModal::Notice { title, text } => {
+            s::dialog_title(ui, title, false);
+            s::dialog_text(ui, text);
             s::dialog_buttons(ui, &[(t!("OK"), Look::Grey, true)]).is_some()
         }
         GroupModal::ConfirmDelete { group_id, chat_id, message, name } => {
@@ -275,7 +278,7 @@ pub fn to_settings(ctx: &egui::Context) -> bool {
 }
 
 /// Which messages a group and its channels tell of. Each choice counts at once.
-fn notifications(ui: &mut Ui, state: &Steam, client: &impl Sender, g: &ChatGroup) -> bool {
+fn notifications(ui: &mut Ui, state: &Steam, client: &impl Sender, g: &ChatGroup, me: u32) -> bool {
     let change = |change| client.send(Command::ChangeGroup { group_id: g.id, change });
     s::dialog_title(ui, t!("Notifications"), false);
     let name = state.group_display_name(g).to_uppercase();
@@ -307,12 +310,16 @@ fn notifications(ui: &mut Ui, state: &Steam, client: &impl Sender, g: &ChatGroup
     } else {
         s::gap(ui, 11.0);
         if tick_line(ui, t!("Display an indicator when there are any unread messages"), !g.unread_muted) {
+            // Of a group that was muted in another look only the mark says that it is quiet.
+            if level == 1 && g.desktop_notification_level != 1 {
+                change(GroupChange::Notify { chat_id: None, level });
+            }
             change(GroupChange::MarkUnread(g.unread_muted));
         }
         s::gap(ui, 14.0);
     }
-    // The home channel has messages, and a voice channel only while somebody is in it.
-    let mut rooms: Vec<_> = g.rooms.iter().filter(|r| r.id == g.default_chat_id || !r.voice_allowed || !r.members_in_voice.is_empty()).collect();
+    // The home channel has messages, and a voice channel only while I am in it.
+    let mut rooms: Vec<_> = g.rooms.iter().filter(|r| r.id == g.default_chat_id || !r.voice_allowed || r.members_in_voice.contains(&me)).collect();
     rooms.sort_by_key(|r| (r.voice_allowed, r.sort_order, r.id));
     if rooms.len() > 1 || rooms.iter().any(|r| r.desktop_notification_level != 0) {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -331,7 +338,8 @@ fn notifications(ui: &mut Ui, state: &Steam, client: &impl Sender, g: &ChatGroup
                 ui.horizontal(|ui| {
                     let (name, _) = ui.allocate_exact_size(vec2(name_wide, 42.0), Sense::hover());
                     ui.painter().rect_filled(name, 3, Color32::from_rgba_unmultiplied(0x55, 0x55, 0x55, 0x11));
-                    let words = s::cut(ui.painter(), &room.name, s::font_light(16.0), GREY, name.width() - 24.0);
+                    let title = if room.id == g.default_chat_id { t!("Home|channel") } else { &room.name };
+                    let words = s::cut(ui.painter(), title, s::font_light(16.0), GREY, name.width() - 24.0);
                     s::galley(ui.painter(), name.left_center() + vec2(12.0, 0.0), Align::Min, words, GREY);
                     let wide = ui.available_width();
                     if let Some(level) = wide_list(ui, room.id, wide, &own, room.desktop_notification_level) {
@@ -483,6 +491,12 @@ mod tests {
         let rooms = vec![room(4, "Home"), room(5, "raids")];
         state.chat_groups.insert(8, ChatGroup { id: 8, name: "Raiders".into(), rooms: rooms.clone(), default_chat_id: 4, ..Default::default() });
         state.chat_groups.insert(9, ChatGroup { id: 9, name: "Quiet".into(), rooms, desktop_notification_level: 1, ..Default::default() });
+        // Muted in another look than Steam's.
+        state.chat_groups.insert(6, ChatGroup { id: 6, name: "Hushed".into(), unread_muted: true, ..Default::default() });
+        // The chat of a community group, with a voice channel that only Wren is in and one that I am in too.
+        let voice = |id, name: &str, who: &[u32]| model::ChatRoomChannel { voice_allowed: true, members_in_voice: who.into(), ..room(id, name) };
+        let rooms = vec![room(4, "General"), room(5, "raids"), voice(6, "Lobby", &[2]), voice(7, "Den", &[1, 2])];
+        state.chat_groups.insert(5, ChatGroup { id: 5, name: "Fans".into(), clan_id: 3, rooms, default_chat_id: 4, ..Default::default() });
         state.chat_groups.insert(7, ChatGroup { id: 7, name: "Squad".into(), my_rank: 50, members: vec![model::ChatGroupMember { steam_id: 2, ..Default::default() }], ..Default::default() });
         state
     }
@@ -543,6 +557,9 @@ mod tests {
         let leave = GroupModal::ConfirmLeave { group_id: 7, name: "Squad".into() };
         assert_eq!(click(leave.clone(), 226.0, &["Cancel"]), (vec![], true));
         assert_eq!(click(leave, 226.0, &["Leave Group Chat"]), (vec!["LeaveChatGroup { group_id: 7 }".to_owned()], true));
+        // Who leaves the chat of a community group can come back without an invitation.
+        let short = "Are you sure you want to leave the Group Chat: 'Fans'?";
+        assert_eq!(click(GroupModal::ConfirmLeave { group_id: 5, name: "Fans".into() }, 700.0, &[short, "Leave Group Chat"]).0, ["LeaveChatGroup { group_id: 5 }"]);
         let ban = GroupModal::ConfirmBan { group_id: 7, steam_id: 2, name: "Wren".into() };
         assert_eq!(click(ban, 226.0, &["Ban"]).0, ["BanGroupMember { group_id: 7, steam_id: 2, ban: true }"]);
         let delete = GroupModal::ConfirmDelete { group_id: 7, chat_id: 4, message: (90, 1), name: "Wren".into() };
@@ -570,6 +587,21 @@ mod tests {
         assert_eq!(click(ask.clone(), 700.0, &["Close"]), (vec![], true));
         let quiet = GroupModal::Notifications { group_id: 9 };
         assert_eq!(click(quiet, 700.0, &["Display an indicator when there are any unread messages"]).0, ["ChangeGroup { group_id: 9, change: MarkUnread(false) }"]);
+        // The home channel has Steam's name, and a voice channel is there while I am in it.
+        click(GroupModal::Notifications { group_id: 5 }, 700.0, &["Home", "raids", "Den"]);
+        for hidden in ["General", "Lobby"] {
+            assert!(std::panic::catch_unwind(|| click(GroupModal::Notifications { group_id: 5 }, 700.0, &[hidden])).is_err(), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn a_group_that_was_muted_can_be_heard_again() {
+        let muted = GroupModal::Notifications { group_id: 6 };
+        let change = |c: &str| format!("ChangeGroup {{ group_id: 6, change: {c} }}");
+        assert_eq!(click(muted.clone(), 700.0, &["None", "Every message"]).0, [change("Notify { chat_id: None, level: 4 }")]);
+        // The mark for unread messages alone does not make it loud.
+        let mark = click(muted, 700.0, &["Display an indicator when there are any unread messages"]).0;
+        assert_eq!(mark, [change("Notify { chat_id: None, level: 1 }"), change("MarkUnread(true)")]);
     }
 
     #[test]
@@ -577,7 +609,7 @@ mod tests {
         let role = GroupModal::CreateRole { group_id: 7, name: " Cooks ".into() };
         assert_eq!(click(role, 460.0, &["OK"]).0, ["ChangeGroup { group_id: 7, change: CreateRole { name: \"Cooks\" } }"]);
         assert_eq!(click(GroupModal::CreateRole { group_id: 7, name: String::new() }, 460.0, &["OK"]), (vec![], false));
-        assert_eq!(click(GroupModal::Refused { why: "No.".into() }, 460.0, &["OK"]), (vec![], true));
+        assert_eq!(click(GroupModal::Notice { title: "Error".into(), text: "No.".into() }, 460.0, &["OK"]), (vec![], true));
     }
 
     #[test]

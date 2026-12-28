@@ -59,6 +59,11 @@ impl Count {
     }
 }
 
+/// A text as a file can hold it: one that starts like a `#token` would be looked up in the texts of the file.
+fn plain_text(text: &str) -> &str {
+    text.trim().trim_start_matches('#').trim_start()
+}
+
 /// Every command of an input, whatever makes it act.
 fn commands(input: &Obj) -> impl Iterator<Item = &str> {
     input.obj("activators").into_iter().flat_map(Obj::iter).filter_map(|(_, act)| {
@@ -75,7 +80,13 @@ impl LayoutDocument {
         }
         let root = crate::parse(text.strip_prefix('\u{feff}').unwrap_or(text))?;
         root.obj("controller_mappings").ok_or(LayoutError::MissingMappings)?;
-        let doc = Self::of(root);
+        let mut doc = Self::of(root);
+        // Altess starts with the layouts of Aurora, which had its own name on these bindings.
+        for (key, _) in &mut doc.mappings_mut().0 {
+            if key.eq_ignore_ascii_case("aurora_bindings") {
+                *key = "altess_bindings".into();
+            }
+        }
         doc.validate(doc.mappings())?;
         // The canonical encoding must fit the same on-disk limit.
         if doc.write().len() > MAX_BYTES {
@@ -138,9 +149,7 @@ impl LayoutDocument {
     /// Write a text of the mappings. An empty one goes.
     pub fn set_text(&mut self, key: &str, text: &str, most: usize) {
         let clean: String = text.chars().filter(|c| !c.is_control()).take(most).collect();
-        let clean = clean.trim();
-        // A text that starts like a token would be looked up in the file's texts.
-        let clean = clean.trim_start_matches('#').trim_start();
+        let clean = plain_text(&clean);
         self.mappings_mut().put(key, (!clean.is_empty()).then(|| Value::Str(clean.into())));
     }
 

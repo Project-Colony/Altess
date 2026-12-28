@@ -361,6 +361,40 @@ pub struct LauncherPadFrame {
     pub pads: Vec<LauncherPadSample>,
 }
 
+/// Parts that not every controller has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PadParts {
+    /// Left, right and the only trackpad, as a layout names them.
+    pub trackpads: [bool; 3],
+    pub gyro: bool,
+    /// Share, capture, mute: the extra button in the middle.
+    pub capture: bool,
+    /// The back buttons, one bit each: R4, L4, R5, L5.
+    pub grips: u8,
+}
+
+impl PadParts {
+    /// For a controller that nobody can ask.
+    pub const ALL: Self = Self { trackpads: [true; 3], gyro: true, capture: true, grips: 15 };
+
+    /// `paddles`: which of SDL's back buttons the controller has.
+    fn of(family: ControllerFamily, (vendor, product): (u16, u16), trackpads: i32, gyro: bool, capture: bool, paddles: [bool; 4]) -> Self {
+        // As in `layout_touch`: the one pad of a PlayStation controller is all three.
+        let one = family == ControllerFamily::PlayStation && trackpads > 0;
+        Self { trackpads: [trackpads > 0, one || trackpads > 1, one], gyro, capture, grips: back_buttons(paddles, vendor, product) }
+    }
+
+    /// What at least one of two controllers has.
+    fn or(self, other: Self) -> Self {
+        Self {
+            trackpads: std::array::from_fn(|i| self.trackpads[i] || other.trackpads[i]),
+            gyro: self.gyro || other.gyro,
+            capture: self.capture || other.capture,
+            grips: self.grips | other.grips,
+        }
+    }
+}
+
 /// Live inventory of connected controllers used by launch routing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConnectedPadSummary {
@@ -375,6 +409,8 @@ pub struct ConnectedPadSummary {
     /// SDL3 mapping strings for connected controllers (`SDL_GAMECONTROLLERCONFIG`).
     pub sdl_mappings: Vec<String>,
     pub sdl_active: bool,
+    /// What the connected controllers have, all together.
+    pub parts: PadParts,
 }
 
 impl ConnectedPadSummary {
@@ -491,6 +527,7 @@ mod sdl_dyn {
         pub connected: unsafe extern "C" fn(Gp) -> bool,
         pub update: unsafe extern "C" fn(),
         pub button: unsafe extern "C" fn(Gp, i32) -> bool,
+        pub has_button: Option<unsafe extern "C" fn(Gp, i32) -> bool>,
         pub axis: unsafe extern "C" fn(Gp, i32) -> i16,
         pub rumble: unsafe extern "C" fn(Gp, u16, u16, u32) -> bool,
         pub has_sensor: Option<unsafe extern "C" fn(Gp, i32) -> bool>,
@@ -625,6 +662,7 @@ mod sdl_dyn {
             connected: f!("SDL_GamepadConnected"),
             update: f!("SDL_UpdateGamepads"),
             button: f!("SDL_GetGamepadButton"),
+            has_button: opt!("SDL_GamepadHasButton"),
             axis: f!("SDL_GetGamepadAxis"),
             rumble: f!("SDL_RumbleGamepad"),
             has_sensor: opt!("SDL_GamepadHasSensor"),
@@ -806,6 +844,14 @@ mod sdl_dyn {
             out[1].click = right_btn || (touchpad_btn && out[1].down && !out[0].down);
         }
         out
+    }
+
+    pub fn parts(sdl: &Sdl, gp: Gp, family: super::ControllerFamily, ids: (u16, u16)) -> super::PadParts {
+        // An SDL that cannot tell leaves the buttons in.
+        let has = |i| sdl.has_button.is_none_or(|f| unsafe { f(gp, i) });
+        let trackpads = sdl.num_touchpads.map_or(0, |f| unsafe { f(gp) });
+        let gyro = sdl.has_sensor.is_some_and(|f| unsafe { f(gp, SENSOR_GYRO) });
+        super::PadParts::of(family, ids, trackpads, gyro, has(15), [has(16), has(17), has(18), has(19)])
     }
 
     pub fn enable_sensors(sdl: &Sdl, gp: Gp) -> bool {
@@ -1147,7 +1193,7 @@ mod platform {
     use super::{
         ConnectedPadSummary, ConnectionKind, ControllerFamily, DetectedController, DetectionSnapshot, FORCE_RESCAN,
         LauncherPadFrame, LauncherPadSample, build_live_input, emit_launcher_frame, has_launcher_subscriber,
-        publish_summary, rumble_lock, sdl_dyn::{self, Gp, Sdl}, settings, snapshot_lock, ui_active, vpad_active,
+        pad_state, publish_summary, rumble_lock, sdl_dyn::{self, Gp, Sdl}, settings, snapshot_lock, ui_active, vpad_active,
         vpad_include_xbox,
     };
     use std::collections::HashSet;
@@ -1221,6 +1267,7 @@ mod platform {
         product: u16,
         mapping: Option<String>,
         has_gyro: bool,
+        parts: super::PadParts,
         last_shm: State,
         rumble: (u16, u16),
         rumbled: Instant,
@@ -1387,6 +1434,7 @@ mod platform {
                         product,
                         mapping,
                         has_gyro,
+                        parts: sdl_dyn::parts(sdl, gp, family, (vendor, product)),
                         last_shm: State::default(),
                         rumble: (0, 0),
                         rumbled: Instant::now(),
@@ -1438,6 +1486,7 @@ mod platform {
                 });
 
                 summary.total += 1;
+                summary.parts = summary.parts.or(o.parts);
                 if let Some(m) = &o.mapping {
                     if !summary.sdl_mappings.contains(m) {
                         summary.sdl_mappings.push(m.clone());
@@ -1722,6 +1771,7 @@ mod platform {
                 xbox_vid_pids: Vec::new(),
                 sdl_mappings: Vec::new(),
                 sdl_active: false,
+                parts: super::PadParts::default(),
             });
             emit_launcher_frame(&mut last_launcher, LauncherPadFrame { connected: total, pads: launcher_pads });
             let interval = if total == 0 { 100 } else { 16 };
@@ -1779,6 +1829,7 @@ mod platform {
         product: u16,
         mapping: Option<String>,
         has_gyro: bool,
+        parts: super::PadParts,
         vpad: Option<crate::vpad::VirtualXboxPad>,
     }
 
@@ -1976,7 +2027,8 @@ mod platform {
                         vendor,
                         product
                     );
-                    pads.push(SdlPad { id, gp, name, family, vendor, product, mapping, has_gyro, vpad: None });
+                    let parts = sdl_dyn::parts(sdl, gp, family, (vendor, product));
+                    pads.push(SdlPad { id, gp, name, family, vendor, product, mapping, has_gyro, parts, vpad: None });
                 }
             }
             let cfg = settings();
@@ -2028,6 +2080,7 @@ mod platform {
                 });
 
                 summary.total += 1;
+                summary.parts = summary.parts.or(o.parts);
                 if let Some(m) = &o.mapping {
                     if !summary.sdl_mappings.contains(m) {
                         summary.sdl_mappings.push(m.clone());
@@ -2577,7 +2630,7 @@ mod platform {
             let cal = cfg.calibration;
             let mut list = Vec::with_capacity(nodes.len());
             let mut launcher_pads = Vec::with_capacity(nodes.len());
-            let mut summary = ConnectedPadSummary { sdl_active: false, ..Default::default() };
+            let mut summary = ConnectedPadSummary { sdl_active: false, parts: super::PadParts::ALL, ..Default::default() };
             let mut any_readonly = false;
             for (idx, (pad, node)) in nodes.iter_mut().enumerate() {
                 poll_open_node(node);
@@ -2699,6 +2752,19 @@ mod tests {
         assert!(left.is_none() && right.is_some_and(|v| (v[0] + 0.5).abs() < 0.001) && whole.is_some_and(|v| (v[0] - 0.25).abs() < 0.001));
         assert_eq!(ps.extra, 0b1101);
         assert_eq!(back_buttons([true, true, false, false], 0x28de, 0x1102), 0b1100, "the only grips are the lower ones");
+    }
+
+    #[test]
+    fn a_part_counts_when_one_of_the_controllers_has_it() {
+        use ControllerFamily::{Generic, PlayStation, Xbox};
+        let xbox = PadParts::of(Xbox, (0x045e, 0x02ea), 0, false, false, [false; 4]);
+        assert_eq!(xbox, PadParts::default());
+        let deck = PadParts::of(Generic, (0x28de, 0x1205), 2, true, true, [true; 4]);
+        assert_eq!((deck.trackpads, deck.grips), ([true, true, false], 15));
+        let sony = PadParts::of(PlayStation, (0x054c, 0x0ce6), 1, true, true, [false; 4]);
+        assert_eq!((sony.trackpads, sony.grips), ([true; 3], 0));
+        let both = xbox.or(PadParts::of(Generic, (0x28de, 0x1102), 2, true, false, [true, true, false, false]));
+        assert_eq!((both.trackpads, both.gyro, both.capture, both.grips), ([true, true, false], true, false, 0b1100));
     }
 
     #[test]

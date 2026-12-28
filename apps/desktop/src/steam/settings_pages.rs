@@ -405,14 +405,18 @@ fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Opti
                 (WebPages::Window, t!("In a second window")),
                 (WebPages::Browser, t!("In the browser")),
             ];
-            let rest = t!("You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out.");
+            // Two lines beside the list, as the longest texts of Steam's own settings.
             let help = match f.web_pages {
-                WebPages::Own => format!("{} {rest}", t!("Altess draws the store, the community and profiles itself. The rest of Steam's website opens in the main window.")),
-                WebPages::Steam => format!("{} {rest}", t!("The store, the community and profiles are the pages of Steam's website, as in Steam's client. While one is open Altess takes about 0.7 GB more memory.")),
-                WebPages::Window => format!("{} {rest}", t!("Altess draws the store, the community and profiles itself. The rest of Steam's website opens in a second window.")),
-                WebPages::Browser => t!("Altess draws the store, the community and profiles itself. The rest of Steam's website opens in your browser, which has a sign-in of its own.").into(),
+                WebPages::Own => t!("What Altess doesn't draw itself opens in the main window."),
+                WebPages::Steam => t!("Steam's store, community and profiles. An open page takes about 0.7 GB of memory."),
+                WebPages::Window => t!("What Altess doesn't draw itself opens in a second window."),
+                WebPages::Browser => t!("What Altess doesn't draw itself opens in your browser, with a sign-in of its own."),
             };
-            s::setting(ui, t!("Steam's web pages"), &help, |ui| s::choose(ui, &mut f.web_pages, &options));
+            let row = ui.scope(|ui| s::setting(ui, t!("Steam's web pages"), help, |ui| s::choose(ui, &mut f.web_pages, &options))).response.rect;
+            if f.web_pages != WebPages::Browser {
+                let row = ui.interact(row, ui.scope_id().with("web-pages"), egui::Sense::hover());
+                s::tip_under(row, t!("You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out."));
+            }
         }
     });
     #[cfg(target_os = "linux")]

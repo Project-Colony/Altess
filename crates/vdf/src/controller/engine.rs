@@ -152,6 +152,8 @@ pub struct Engine {
     machines: BTreeMap<(Source, InputId), Machine>,
     now: Option<Duration>,
     pad: Pad,
+    /// Everything was let go of, and no reading came since.
+    released: bool,
     /// Pointer motion of the game's own actions, until the game asks for it.
     moved: BTreeMap<String, [f32; 2]>,
     native: BTreeSet<String>,
@@ -173,6 +175,7 @@ impl Engine {
             machines: BTreeMap::new(),
             now: None,
             pad: Pad::default(),
+            released: false,
             moved: BTreeMap::new(),
             native: BTreeSet::new(),
             motions: BTreeMap::new(),
@@ -217,7 +220,8 @@ impl Engine {
         }
     }
 
-    /// Let go of everything: the game ended, lost its window or its controller.
+    /// Let go of everything: the game ended, lost its window or its controller. A button that is down at the
+    /// next reading does nothing until it comes up: the press was for something else, such as the overlay.
     pub fn release(&mut self) -> Frame {
         self.machines.clear();
         self.lingering.clear();
@@ -230,6 +234,7 @@ impl Engine {
         self.cursor_back.clear();
         self.now = None;
         self.pad = Pad::default();
+        self.released = true;
         self.live.clear();
         self.rebuild();
         Frame::default()
@@ -241,6 +246,11 @@ impl Engine {
         let now = now.max(last);
         self.now = Some(now);
         self.pad = *pad;
+        if std::mem::take(&mut self.released) {
+            self.machines.clear();
+            self.live.clear();
+            self.rebuild();
+        }
         let dt = (now - last).min(LONGEST_STEP).as_secs_f32();
 
         self.press(now, dt, pad);
@@ -281,6 +291,10 @@ impl Engine {
         let before = (self.set, self.layers.clone(), self.shifts.clone());
         let layout = self.layout.clone();
         let mut switched = false;
+        // Another button can hold the same layer or mode shift: it lasts until the last one comes up.
+        let ids = self.live.iter().chain(&self.lingering).flat_map(|live| live.inputs.iter().map(|id| (live.source, *id)));
+        let on = ids.filter_map(|key| Some(self.machines.get(&key)?.on(&layout.groups[key.1.0].inputs[key.1.1])));
+        let held: Vec<&Output> = on.flatten().filter(|o| matches!(o, Output::HoldLayer(_) | Output::Shift(..))).collect();
         for (n, live) in self.live.iter().chain(&self.lingering).enumerate() {
             let lingers = n >= self.live.len();
             for id in &live.inputs {
@@ -296,6 +310,7 @@ impl Engine {
                         }
                         Output::AddLayer(n) | Output::HoldLayer(n) if began && !switched && !self.layers.contains(&(n - 1)) && *n <= layout.sets.len() => self.layers.push(n - 1),
                         Output::RemoveLayer(n) if began => self.layers.retain(|l| *l != n - 1),
+                        Output::HoldLayer(_) | Output::Shift(..) if !began && held.contains(&output) => {}
                         Output::HoldLayer(n) if !began => self.layers.retain(|l| *l != n - 1),
                         Output::Shift(source, group) => {
                             if let Some(group) = layout.group_id(group).and_then(|g| layout.group_at(g)) {

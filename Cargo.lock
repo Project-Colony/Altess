@@ -2638,6 +2638,7 @@ dependencies = [
 name = "html_helper"
 version = "1.0.0-rc8"
 dependencies = [
+ "model",
  "tao",
  "wry",
 ]

@@ -154,17 +154,13 @@ pub fn show(ctx: &Context, t: &Theme, state: &Steam, client: &impl Sender, to: O
         client.send(Command::ReportMessage { id, to: report.to, from: report.from, timestamp: report.message.0, ordinal: report.message.1, reason: *code, text, language: i18n::language().steam_name().into() });
     }
     if closed {
-        if answer == Some(Ok(())) && report.block && !blocked(state, report.from) {
+        if answer == Some(Ok(())) && report.block && !state.is_blocked(report.from) {
             client.send(Command::BlockFriend { steam_id: report.from, block: true });
         }
         ctx.data_mut(|d| d.remove::<Report>(key));
     } else {
         ctx.data_mut(|d| d.insert_temp(key, report));
     }
-}
-
-fn blocked(state: &Steam, id: SteamId) -> bool {
-    matches!(state.friends.get(&id), Some(Relationship::Blocked | Relationship::Ignored))
 }
 
 /// The choices, and at their end the words that go with the report.
@@ -229,7 +225,7 @@ fn step(ui: &mut Ui, t: &Theme, report: &mut Report) -> End {
 fn thanks(ui: &mut Ui, t: &Theme, state: &Steam, client: &impl Sender, report: &mut Report) -> End {
     title(ui, t, t!("Report submitted"));
     paragraph(ui, t, t!("Thank you for submitting your report. We have collected a small portion of the chat log and sent it for moderation. You do not need to take any additional actions."));
-    if report.block && !blocked(state, report.from) {
+    if report.block && !state.is_blocked(report.from) {
         paragraph(ui, t, t!("This user has been automatically blocked - you'll no longer receive messages from them."));
         if link(ui, t, t!("Undo the block"), 14.0).clicked() {
             report.block = false;

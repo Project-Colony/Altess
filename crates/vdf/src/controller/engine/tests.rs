@@ -278,6 +278,53 @@ fn a_hold_works_again_after_it_took_its_own_button_away() {
     assert_eq!(pulled.collect::<Vec<_>>(), [1, 0, 0, 1, 0]);
 }
 
+/// A swipe has no button that comes up, so its machine never saw a new press.
+#[test]
+fn a_swipe_that_holds_a_layer_or_shifts_its_stick_works_each_time() {
+    for command in ["controller_action hold_layer 2 0 0", "mode_shift right_joystick 1"] {
+        let mut e = engine(&format!(r#""actions" {{ "Default" {{ }} }} "action_layers" {{ "Aim" {{ }} }}
+            "group" {{ "id" "0" "mode" "2dscroll" "inputs" {{ {} }} }} "group" {{ "id" "1" "mode" "joystick_mouse" }}
+            "preset" {{ "id" "0" "name" "Default" "group_source_bindings" {{ "0" "right_joystick active" "1" "right_joystick active modeshift" }} }}
+            "preset" {{ "id" "1" "name" "Aim" "group_source_bindings" {{ "1" "right_joystick active" }} }}"#, input("dpad_north", command)));
+        let mut swipe = |from: u64| {
+            let steps = [(4, 0.0), (8, 0.4), (12, 0.8), (22, 0.8), (222, 0.0), (422, 0.0)];
+            steps.map(|(at, y)| e.step(ms(from + at), &Pad { right: [0.0, y], ..Pad::default() }).mouse[1] != 0.0)
+        };
+        let first = swipe(0);
+        assert!(first.contains(&true) && !first[5], "{command}: {first:?}");
+        assert_eq!([swipe(500), swipe(1000)], [first; 2], "{command}");
+    }
+}
+
+#[test]
+fn a_layer_or_mode_shift_of_two_buttons_lasts_until_both_are_up() {
+    for command in ["controller_action hold_layer 2 0 0", "mode_shift right_joystick 1"] {
+        let mut e = engine(&format!(r#""actions" {{ "Default" {{ }} }} "action_layers" {{ "Aim" {{ }} }}
+            "group" {{ "id" "0" "mode" "switches" "inputs" {{ {} {} }} }} "group" {{ "id" "1" "mode" "joystick_mouse" }} "group" {{ "id" "2" "mode" "joystick_move" }}
+            "preset" {{ "id" "0" "name" "Default" "group_source_bindings" {{ "0" "switch active" "2" "right_joystick active" "1" "right_joystick active modeshift" }} }}
+            "preset" {{ "id" "1" "name" "Aim" "group_source_bindings" {{ "1" "right_joystick active" }} }}"#, input("left_bumper", command), input("right_bumper", command)));
+        let steps = [0, LB, LB | RB, RB, RB, 0, 0, RB, LB | RB, RB, LB, 0];
+        let mouse = steps.iter().enumerate().map(|(n, b)| e.step(ms(n as u64 * 10), &Pad { buttons: *b, right: [1.0, 0.0], ..Pad::default() }).mouse[0] > 0.0);
+        assert_eq!(mouse.collect::<Vec<_>>(), steps.map(|b| b != 0), "{command}");
+    }
+}
+
+#[test]
+fn a_button_that_is_down_after_a_break_waits_for_its_next_press() {
+    let mut e = with_a(&act("Full_Press", "E", ""));
+    // It went down before the break, or during it when nobody read the controller.
+    for before in [A, 0] {
+        assert_eq!(keys(&mut e, &[(0, before)]), [if before == A { "E" } else { "" }]);
+        assert_eq!(e.release(), Frame::default());
+        e.release();
+        assert_eq!(keys(&mut e, &[(10, A), (20, A), (30, 0), (40, A), (50, 0)]), ["", "", "", "E", ""]);
+    }
+    // A stick that is pushed over goes on.
+    let mut e = single("joystick", "dpad", &wasd(), "");
+    e.release();
+    assert_eq!(held(&e.step(ms(0), &left(0.0, 1.0))), "W");
+}
+
 #[test]
 fn a_command_that_is_always_on_waits_for_no_button() {
     let mut e = engine(&format!(r#""actions" {{ "Play" {{ }} "Menu" {{ }} }} "group" {{ "id" "0" "mode" "switches" "inputs" {{ {} {} }} }} "group" {{ "id" "1" "mode" "switches" "inputs" {{ {} }} }}
@@ -433,6 +480,9 @@ fn a_soft_press_has_a_threshold_and_an_analog_one_a_range() {
     let mut e = single("joystick", "dpad", analog, "");
     let frame = e.step(ms(0), &left(0.0, 0.25));
     assert!((frame.pad.right[1] - 0.5).abs() < 0.01 && frame.pad.left == [0.0; 2], "{:?}", frame.pad);
+    let unnamed = r#""edge" { "activators" { "analog" { "bindings" { "binding" "xinput_button A" } } } }"#;
+    let frame = single("right_trigger", "trigger", unnamed, "").step(ms(0), &pull(0.6)).pad;
+    assert_eq!((frame.buttons, frame.triggers), (0, [0.6, 0.0]), "without an axis it is the left trigger, not the command from before");
 }
 
 fn finger(x: f32, y: f32) -> Pad {

@@ -15,6 +15,8 @@
 //! One line each, UTF-8:
 //!   stdin  <- `HOST <host>`: its https pages are shown here
 //!             `PAYING <host/path>`: a payment begins on this page and those below it
+//!             `LIMITS <parts> <account>`: Family View closes these parts of Steam,
+//!             one bit each, for this account. Their pages go back with `LINK`
 //!             `COOKIE <host> <name> <value>`: only for a host named before
 //!             `LANGUAGES <fr en ...>`, `WORDS <tab between them, see Word>`
 //!             `LOAD <url>` | `CLOSE`, which the end of stdin stands for as well
@@ -200,10 +202,10 @@ pub(super) fn api() -> &'static Api {
 #[repr(C)]
 #[derive(Default)]
 pub(super) struct Rgba {
-    red: f64,
-    green: f64,
-    blue: f64,
-    alpha: f64,
+    pub(super) red: f64,
+    pub(super) green: f64,
+    pub(super) blue: f64,
+    pub(super) alpha: f64,
 }
 
 /// What the app says in the language of its interface, in this order.
@@ -227,6 +229,7 @@ enum Word {
 enum Line {
     Host(String),
     Paying(String),
+    Limits(Limits),
     Cookie { host: String, name: CString, value: CString },
     Languages(Vec<CString>),
     Words(Vec<CString>),
@@ -241,6 +244,10 @@ fn parse(line: &str) -> Option<Line> {
     Some(match verb {
         "HOST" if !rest.is_empty() => Line::Host(rest.into()),
         "PAYING" if !rest.is_empty() => Line::Paying(rest.into()),
+        "LIMITS" => {
+            let (closed, me) = rest.split_once(' ')?;
+            Line::Limits(Limits { closed: closed.parse().ok()?, me: me.parse().ok()? })
+        }
         "COOKIE" => {
             let mut parts = rest.splitn(3, ' ');
             let (host, name, value) = (parts.next()?, parts.next()?, parts.next()?);
@@ -284,10 +291,26 @@ impl Payment {
     }
 }
 
+/// What Family View closes for the account: parts of Steam, one bit each. They stay
+/// for as long as this process: when they change, the app starts another one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Limits {
+    closed: u32,
+    me: model::SteamId,
+}
+
+impl Limits {
+    fn close(self, url: &str) -> bool {
+        self.closed != 0 && model::parental::feature_of_url(url, self.me).is_some_and(|part| self.closed & part.bit() != 0)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Place {
     /// An https page of a named host, or something inside such a page.
     Here,
+    /// A page of a named host that Family View closes. The app asks for the PIN.
+    Closed,
     /// An https page of another site that a payment leads to.
     ForPayment,
     /// A page of a named host by plain http: this is its https address.
@@ -312,10 +335,12 @@ fn takes_payments(host: &str, paying: &[String]) -> bool {
 
 /// WebKit has already written `url` in its normal form, so the host is exact:
 /// a port, a user name or a host that only looks alike is another site.
-fn place(url: &str, hosts: &[String], payment: Payment) -> Place {
+fn place(url: &str, hosts: &[String], payment: Payment, limits: Limits) -> Place {
     let named = |rest: &str| hosts.iter().any(|h| below(rest, h));
     let paying = payment == Payment::On;
-    if let Some(rest) = url.strip_prefix("https://") {
+    if url.split_once("://").is_some_and(|(scheme, rest)| matches!(scheme, "http" | "https") && named(rest)) && limits.close(url) {
+        Place::Closed
+    } else if let Some(rest) = url.strip_prefix("https://") {
         if named(rest) { Place::Here } else if paying { Place::ForPayment } else { Place::Elsewhere }
     } else if let Some(rest) = url.strip_prefix("http://") {
         if named(rest) { Place::Secure(format!("https://{rest}")) } else if paying { Place::Unprotected } else { Place::Elsewhere }
@@ -350,6 +375,9 @@ struct App {
     context: Cell<Ptr>,
     hosts: RefCell<Vec<String>>,
     paying: RefCell<Vec<String>>,
+    limits: Cell<Limits>,
+    /// The name that the account has chosen for the address of its profile, once Steam has led there.
+    name: RefCell<String>,
     words: RefCell<Vec<CString>>,
     /// The window that `LOAD` uses, as Steam has one. The others were opened by pages.
     main: Cell<Option<&'static Page>>,
@@ -377,13 +405,39 @@ pub(super) fn hosts_and_cookies() -> (Vec<String>, Ptr) {
 
 /// The place of an address that WebKit gave.
 fn place_of(page: &Page, url: &str) -> Place {
-    APP.with(|app| place(url, &app.hosts.borrow(), page.payment.get()))
+    APP.with(|app| {
+        let numbered = by_number(url, &app.name.borrow(), app.limits.get().me);
+        place(numbered.as_deref().unwrap_or(url), &app.hosts.borrow(), page.payment.get(), app.limits.get())
+    })
+}
+
+/// The chosen name in `url`, when a server leads there from `began`, the profile of `me`.
+fn name_of(began: &str, url: &str, me: model::SteamId) -> Option<String> {
+    let mine = format!("steamcommunity.com/profiles/{me}");
+    let name = url.strip_prefix("https://steamcommunity.com/id/")?.split(['/', '?', '#']).next()?;
+    (below(began.strip_prefix("https://")?, &mine) && !name.is_empty()).then(|| name.to_owned())
+}
+
+/// One's own profile with its number, by which the limits know it.
+fn by_number(url: &str, name: &str, me: model::SteamId) -> Option<String> {
+    let (host, rest) = url.split_once("/id/").filter(|(host, _)| *host == "https://steamcommunity.com")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    (!name.is_empty() && rest[..end].eq_ignore_ascii_case(name)).then(|| format!("{host}/profiles/{me}{}", &rest[end..]))
+}
+
+/// The load of `page` is led to `url`: from one's own profile that is its chosen name.
+fn led(page: &Page, url: &str) {
+    APP.with(|app| {
+        if let Some(name) = name_of(&page.began.borrow(), url, app.limits.get().me) {
+            app.name.replace(name);
+        }
+    });
 }
 
 /// Whether a payment has led this window to a page that isn't Steam's, or to
 /// none yet. Nothing that such a page asks for leaves the window.
 fn abroad(page: &Page) -> bool {
-    let steams = |url: &str| url.starts_with("https://") && place_of(page, url) == Place::Here;
+    let steams = |url: &str| url.starts_with("https://") && matches!(place_of(page, url), Place::Here | Place::Closed);
     page.payment.get() == Payment::On && !steams(&page.at.borrow())
 }
 
@@ -417,6 +471,8 @@ pub(super) struct Page {
     pub(super) acted: Cell<bool>,
     /// The address that loads was given away already.
     left: Cell<bool>,
+    /// The address that loads, until its page is there.
+    pub(super) began: RefCell<String>,
     /// What loads next is a [`notice`] of ours, and what is shown now is one.
     next_notice: Cell<Option<Notice>>,
     notice: Cell<Option<Notice>>,
@@ -688,11 +744,11 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
         (api.gtk_container_add)(window, all);
 
         let [locked, acted, left, closed] = [const { Cell::new(false) }; 4];
-        let (says, at, payment) = (Cell::new(None), RefCell::default(), Cell::new(opener.map_or(Payment::None, |opener| opener.payment.get())));
+        let (says, at, began, payment) = (Cell::new(None), RefCell::default(), RefCell::default(), Cell::new(opener.map_or(Payment::None, |opener| opener.payment.get())));
         let (asked, [next_notice, notice]) = (RefCell::new(None), [const { Cell::new(None) }; 2]);
         let buttons = [minimize, maximize, close, back, forward, reload];
         let page: &'static Page =
-            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, refusal, buttons, says, at, locked, payment, opener, asked, acted, left, next_notice, notice, closed }));
+            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, refusal, buttons, says, at, locked, payment, opener, asked, acted, left, began, next_notice, notice, closed }));
         let data = std::ptr::from_ref(page) as Ptr;
         for (object, signal, handler) in [
             (minimize, c"clicked", on_minimize as *const c_void),
@@ -921,8 +977,27 @@ unsafe extern "C" fn on_notify(_: Ptr, _: Ptr, page: &Page) {
 /// A page may change its address without a load, but only within its site.
 /// Any other new address is one that still loads, see [`Page::at`].
 unsafe extern "C" fn on_address(view: Ptr, _: Ptr, page: &Page) {
+    /// A script has gone to a closed address without a load: back to the page before it.
+    /// Only after a click or a key. A page that does so by itself would load for ever.
+    unsafe extern "C" fn closed(page: Ptr) -> c_int {
+        let (api, page) = (api(), unsafe { &*page.cast::<Page>() });
+        if !page.closed.get() && page.acted.get() && unsafe { (api.webkit_web_view_is_loading)(page.view) } == 0 {
+            let there = uri_to_string(unsafe { (api.webkit_web_view_get_uri)(page.view) }).filter(|url| place_of(page, url) == Place::Closed);
+            let at = CString::new(page.at.borrow().as_str());
+            if let (Some(url), Ok(at)) = (there, at) {
+                give(page, &url);
+                unsafe { (api.webkit_web_view_load_uri)(page.view, at.as_ptr()) };
+            }
+        }
+        0
+    }
     if let Some(url) = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) }).filter(|url| site(url) == site(&page.at.borrow())) {
-        page.at.replace(url);
+        if place_of(page, &url) == Place::Closed {
+            // Most of the time it is one that loads, which `on_load` stops in a moment.
+            unsafe { (api().g_idle_add)(closed, std::ptr::from_ref(page) as Ptr) };
+        } else {
+            page.at.replace(url);
+        }
     }
     refresh(page);
 }
@@ -1056,8 +1131,12 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
     let Some(url) = (unsafe { request_url((api.webkit_navigation_action_get_request)(action)) }) else { return 0 };
     let clicked = unsafe { (api.webkit_navigation_action_is_user_gesture)(action) } != 0;
     let way = unsafe { (api.webkit_navigation_action_get_navigation_type)(action) };
-    let (link, history, form_again) = (0, 2, 4);
+    let (link, form, history, form_again) = (0, 1, 2, 4);
     let in_payment = page.payment.get() == Payment::On;
+    let redirect = unsafe { (api.webkit_navigation_action_is_redirect)(action) } != 0;
+    if redirect {
+        led(page, &url);
+    }
     // Steam opens the ways to pay by script or with a form, so this link is none of them.
     // shortcut: a link in a frame of PayPal goes the same way. WebKit does not say where a click was.
     if in_payment && !abroad(page) && of_payment(page, &url) && clicked && way == link && kind == new_window {
@@ -1084,9 +1163,12 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
         }
         // No way back to the bank: the browser would open its page a second time.
         Place::Elsewhere if [history, form_again].contains(&way) && page.payment.get() == Payment::Over => ignore(),
-        Place::Secure(_) | Place::Elsewhere => {
+        place @ (Place::Secure(_) | Place::Elsewhere | Place::Closed) => {
             // Without a click a script has followed the link, maybe only in its own frame.
-            if clicked && (way == link || kind == new_window) {
+            // A closed page must not even get a form, nor a request from a window that is
+            // still empty.
+            let closed = place == Place::Closed && (clicked && way == form || shown(page).is_null());
+            if clicked && (way == link || kind == new_window) || closed {
                 leave(page, &url);
                 return ignore();
             }
@@ -1096,7 +1178,6 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
             // A page cannot start a game by itself. But a click may have opened
             // the window or asked for the page, and Steam then sent it on.
             let nothing_yet = page.asked.borrow().is_some() || shown(page).is_null();
-            let redirect = unsafe { (api.webkit_navigation_action_is_redirect)(action) } != 0;
             // In a payment it may be another site that sends it on.
             if in_payment && (redirect || abroad(page)) {
                 refuse(page, &url);
@@ -1116,13 +1197,22 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
     let (started, redirected, committed) = (0, 1, 2);
     if event == started || event == redirected {
         page.notice.set(page.next_notice.take());
-        let url = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) }).filter(|url| !matches!(place_of(page, url), Place::Here | Place::ForPayment));
+        let url = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) });
+        if event == redirected {
+            led(page, url.as_deref().unwrap_or_default());
+        }
+        let from = page.began.replace(url.clone().unwrap_or_default());
+        if event == redirected {
+            hidden::led(page, &from);
+        }
+        let url = url.filter(|url| !matches!(place_of(page, url), Place::Here | Place::ForPayment));
         page.left.set(url.is_some());
         if let Some(url) = url {
             unsafe { (api().webkit_web_view_stop_loading)(view) };
             leave(page, &url);
         }
     } else if event == committed {
+        page.began.take();
         settle(page, "SHOWN");
         unsafe { (api().gtk_widget_set_visible)(page.refusal, 0) };
         arrive(page);
@@ -1266,6 +1356,7 @@ unsafe extern "C" fn on_line(line: Ptr) -> c_int {
     APP.with(|app| match *line {
         Line::Host(host) => app.hosts.borrow_mut().push(host),
         Line::Paying(page) => app.paying.borrow_mut().push(page),
+        Line::Limits(limits) => app.limits.set(limits),
         Line::Cookie { host, name, value } if app.hosts.borrow().contains(&host) => {
             // A bank can send the player back with a form. A cookie that is `Lax` does not
             // come along then, so the hosts with a payment have their cookies as Steam sets them.
@@ -1406,7 +1497,7 @@ mod tests {
     #[test]
     fn only_https_pages_of_named_hosts_stay_here() {
         for payment in [Payment::None, Payment::Over] {
-            let at = |url: &str| place(url, &hosts(), payment);
+            let at = |url: &str| place(url, &hosts(), payment, Limits::default());
             for here in ["https://steamcommunity.com", "https://steamcommunity.com/market/", "https://store.steampowered.com?x=1", "https://store.steampowered.com/cart/", "https://checkout.steampowered.com/checkout/", "about:blank", "blob:https://steamcommunity.com/1"] {
                 assert_eq!(at(here), Place::Here, "{here}");
             }
@@ -1418,6 +1509,39 @@ mod tests {
                 assert_eq!(at(other), Place::OtherProtocol, "{other}");
             }
         }
+    }
+
+    /// Links, redirects, new windows and steps of the history all ask for the place of
+    /// their address.
+    #[test]
+    fn a_closed_part_of_steam_goes_back_to_the_app() {
+        use model::parental::{Feature, Parental, Settings};
+        // As a child has it: the profile and the news are open.
+        let settings = Settings { features: Feature::Profile.bit() | Feature::News.bit(), ..Default::default() };
+        let limits = Limits { closed: Parental { settings: Some(settings.into()), ..Default::default() }.closed(0), me: 5 };
+        let hosts: Vec<String> = hosts().into_iter().chain(["login.steampowered.com".into()]).collect();
+        for payment in [Payment::None, Payment::On, Payment::Over] {
+            let at = |url: &str| place(url, &hosts, payment, limits);
+            for closed in [
+                "https://store.steampowered.com/", "http://store.steampowered.com/app/620/", "https://store.steampowered.com/search/?term=x", "https://store.steampowered.com/cart/",
+                "https://checkout.steampowered.com/checkout/", "https://steamcommunity.com/market/", "https://steamcommunity.com/profiles/6/", "https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fexample.com",
+            ] {
+                assert_eq!(at(closed), Place::Closed, "{closed}");
+            }
+            for open in ["https://store.steampowered.com/news/app/620", "https://steamcommunity.com/profiles/5/", "https://steamcommunity.com/linkfilter/?url=https://store.steampowered.com/", "https://login.steampowered.com/jwt/refresh?redir=x", "about:blank"] {
+                assert_eq!(at(open), Place::Here, "{open}");
+            }
+        }
+        // One's own profile has a second address, which the server tells.
+        let name = |began: &str, url: &str| name_of(&format!("https://steamcommunity.com/{began}"), &format!("https://steamcommunity.com/{url}"), 5);
+        assert_eq!([name("profiles/5/", "id/Ada/"), name("profiles/5", "id/Ada?l=french")], [Some("Ada".to_owned()), Some("Ada".to_owned())]);
+        assert_eq!([name("profiles/55/", "id/Bo/"), name("id/Bo/", "id/Ada/"), name("profiles/5/", "profiles/5/home/"), name("profiles/5/", "id/")], [None, None, None, None]);
+        assert_eq!(by_number("https://steamcommunity.com/id/ada/edit/info", "Ada", 5).as_deref(), Some("https://steamcommunity.com/profiles/5/edit/info"));
+        for (url, name) in [("https://steamcommunity.com/id/ada2/", "Ada"), ("https://steamcommunity.com/id/ada/", ""), ("https://example.com/id/ada/", "Ada"), ("https://steamcommunity.com/groups/x/id/ada/", "Ada")] {
+            assert_eq!(by_number(url, name, 5), None, "{url}");
+        }
+        // Another site stays what it is, here and in a payment.
+        assert_eq!((place("https://example.com/", &hosts, Payment::None, limits), place("https://bank.example/", &hosts, Payment::On, limits)), (Place::Elsewhere, Place::ForPayment));
     }
 
     const OTHER_SITES: [&str; 7] = [
@@ -1432,7 +1556,7 @@ mod tests {
 
     #[test]
     fn a_payment_may_lead_to_any_other_site_but_only_over_https() {
-        let at = |url: &str| place(url, &hosts(), Payment::On);
+        let at = |url: &str| place(url, &hosts(), Payment::On, Limits::default());
         for other in OTHER_SITES {
             assert_eq!(at(other), Place::ForPayment, "{other}");
         }
@@ -1500,10 +1624,11 @@ mod tests {
         assert!(matches!(parse("PAYING store.steampowered.com/cart"), Some(Line::Paying(p)) if p == "store.steampowered.com/cart"));
         assert!(matches!(parse("COOKIE steamcommunity.com sessionid ab cd"), Some(Line::Cookie { host, name, value })
             if host == "steamcommunity.com" && name.as_c_str() == c"sessionid" && value.as_c_str() == c"ab cd"));
+        assert!(matches!(parse("LIMITS 34814 76561198000000001"), Some(Line::Limits(Limits { closed: 34814, me: 76561198000000001 }))));
         assert!(matches!(parse("WORDS Back\tGo on"), Some(Line::Words(w)) if w.len() == 2 && w[1].as_c_str() == c"Go on"));
         assert!(matches!(parse("LOAD https://steamcommunity.com/"), Some(Line::Load(_))));
         assert!(matches!(parse("CLOSE"), Some(Line::Close)));
-        for bad in ["", "LOAD ", "LOAD", "HOST ", "PAYING ", "COOKIE steamcommunity.com sessionid", "SIZE 1 2", "LOAD a\0b"] {
+        for bad in ["", "LOAD ", "LOAD", "HOST ", "PAYING ", "LIMITS 5", "LIMITS x 5", "COOKIE steamcommunity.com sessionid", "SIZE 1 2", "LOAD a\0b"] {
             assert!(parse(bad).is_none(), "{bad}");
         }
     }
