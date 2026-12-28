@@ -1539,7 +1539,7 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
     }
     started();
     if ours {
-        close_steam_when_idle(exe);
+        close_steam_when_idle(exe, || true);
     }
     while app_running(app_id) {
         std::thread::sleep(Duration::from_millis(250));
@@ -1619,19 +1619,26 @@ impl Idle {
 
 /// In the background: close the Steam running now once no game has run for a
 /// while. `-shutdown` lets it finish its cloud sync first, like its own Exit.
-///
-/// shortcut: ends with Altess. A Steam whose game closed less than
-/// [`STEAM_IDLE`] before that stays open; close it on exit if that is a bother.
-fn close_steam_when_idle(exe: PathBuf) {
+/// When Altess closes before that, [`leave_steam_to_close`] goes on with it.
+/// It ends early when `mine` says that somebody else does it now.
+fn close_steam_when_idle(exe: PathBuf, mine: impl Fn() -> bool + Send + 'static) {
     let Some(pid) = steam_pid() else { return };
     if std::mem::replace(&mut OUR_STEAM.lock().unwrap().watched, true) {
         return;
     }
     std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        crate::background_steam::step_back();
+        #[cfg(target_os = "linux")]
+        let mut rounds = crate::background_steam::Rounds::default();
         let mut idle = Idle::default();
         // Closed or restarted by the player: it's theirs now.
-        while steam_pid() == Some(pid) {
+        while steam_pid() == Some(pid) && mine() {
             let playing = steam_plays();
+            #[cfg(target_os = "linux")]
+            if rounds.due(playing, Instant::now()) {
+                crate::background_steam::put_away(pid);
+            }
             let mut s = OUR_STEAM.lock().unwrap();
             if s.kept == Some(pid) {
                 break;
@@ -1653,8 +1660,55 @@ fn close_steam_when_idle(exe: PathBuf) {
     });
 }
 
-/// Only there for a game (anti-cheat, Steam DRM): no windows, and its web
-/// layer kept small (about 500 MB in all with Teardown running).
+/// The argument, followed by the process of Steam, with which another Altess
+/// does nothing but close that Steam after its game.
+pub const AFTER_GAME: &str = "--after-game";
+
+/// Where Altess writes which Steam it left to another process. Whoever finds
+/// the file gone has nothing to do any more.
+fn left_steam() -> PathBuf {
+    crate::store::config_dir().join("steam-after-game")
+}
+
+fn left_to_close(file: &Path) -> Option<u32> {
+    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
+/// Altess is open again: it closes the Steam that an earlier one left behind,
+/// because only it knows about the next game. The other process ends.
+pub fn take_steam_back() {
+    let left = left_to_close(&left_steam());
+    let _ = std::fs::remove_file(left_steam());
+    if let Some(exe) = steam_exe().filter(|_| left.is_some() && left == steam_pid()) {
+        close_steam_when_idle(exe, || true);
+    }
+}
+
+/// Altess closes. If the Steam that it started for a game is still open, another
+/// process of Altess, without a window, stays until the game is over.
+pub fn leave_steam_to_close() {
+    let waits = OUR_STEAM.lock().unwrap().watched;
+    let (true, Some(pid), Ok(altess)) = (waits, steam_pid(), std::env::current_exe()) else { return };
+    let written = crate::store::write_private(&left_steam(), pid.to_string().as_bytes());
+    if let Err(e) = written.and_then(|()| quiet(Command::new(altess).arg(AFTER_GAME).arg(pid.to_string())).spawn()) {
+        tracing::warn!("the official Steam client stays open: {e}");
+    }
+}
+
+/// What the process of [`leave_steam_to_close`] does.
+pub fn close_steam_after_game(pid: u32) {
+    // Another Steam than the one that was meant is left alone.
+    if let Some(exe) = steam_exe().filter(|_| steam_pid() == Some(pid)) {
+        close_steam_when_idle(exe, move || left_to_close(&left_steam()) == Some(pid));
+        while OUR_STEAM.lock().unwrap().watched {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// Only there for a game (anti-cheat, Steam DRM): no windows, and less for its
+/// web pages to do. Steam no longer passes `-cef-single-process` on to them on
+/// Linux, see `background_steam`.
 const LEAN: [&str; 6] = ["-silent", "-nofriendsui", "-nochatui", "-cef-single-process", "-cef-disable-gpu", "-cef-disable-gpu-compositing"];
 
 fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str]) -> Result<(), String> {
@@ -1662,7 +1716,11 @@ fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str]) -> Re
         Some(account) => tracing::info!("starting the official Steam client in the background, signed in as {account}"),
         None => tracing::info!("starting the official Steam client in the background (it doesn't remember this account)"),
     }
-    quiet(Command::new(exe).args(options)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
+    #[cfg(target_os = "linux")]
+    let mut cmd = if options == LEAN { crate::background_steam::command(exe) } else { Command::new(exe) };
+    #[cfg(not(target_os = "linux"))]
+    let mut cmd = Command::new(exe);
+    quiet(cmd.args(options)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
     if !wait_until(Duration::from_secs(90), steam_running) {
         return Err("Steam didn't start. Open Steam yourself, then press Play again.".into());
     }
@@ -2684,7 +2742,7 @@ impl Drop for HostRegistry {
 }
 
 /// Steam's output isn't ours to show.
-fn quiet(cmd: &mut Command) -> &mut Command {
+pub(crate) fn quiet(cmd: &mut Command) -> &mut Command {
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
 }
 
@@ -5255,11 +5313,23 @@ mod tests {
         assert_eq!(said(1), ["<steam://install/620>"]);
         // It is not closed after a game any more.
         assert!(steam_pid().is_some() && OUR_STEAM.lock().unwrap().kept == steam_pid());
-        close_steam_when_idle(home.join("bin/steam"));
+        close_steam_when_idle(home.join("bin/steam"), || true);
         assert!(wait_until(Duration::from_secs(5), || !OUR_STEAM.lock().unwrap().watched));
         assert!(steam_running() && said(0).is_empty());
         // SAFETY: it is the script from above.
         unsafe { libc::kill(steam_pid().unwrap() as i32, libc::SIGKILL) };
+    }
+
+    #[test]
+    fn the_next_altess_takes_steam_back() {
+        let file = left_steam();
+        assert_eq!(left_to_close(&file), None);
+        crate::store::write_private(&file, b"4100000").unwrap();
+        assert_eq!(left_to_close(&file), Some(4_100_000));
+        // Not the Steam that runs now, if one does: it is left alone.
+        take_steam_back();
+        assert_eq!(left_to_close(&file), None);
+        assert!(!OUR_STEAM.lock().unwrap().watched);
     }
 
     #[test]

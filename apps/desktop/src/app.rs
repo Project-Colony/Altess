@@ -3122,6 +3122,7 @@ impl eframe::App for SteamApp {
         if let Some(mut watcher) = self.native_appearance.take() {
             watcher.shutdown();
         }
+        client::leave_steam_to_close();
         let idle = tokio::runtime::Builder::new_current_thread().build().expect("tokio runtime");
         std::mem::replace(&mut self._rt, idle).shutdown_timeout(std::time::Duration::from_secs(2));
     }

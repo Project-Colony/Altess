@@ -16,7 +16,10 @@ pub mod hub;
 pub mod read_cache;
 pub mod ingame;
 pub mod ipc;
+#[cfg(target_os = "linux")]
+mod background_steam;
 mod launch;
+pub use launch::{AFTER_GAME, close_steam_after_game, leave_steam_to_close, take_steam_back};
 #[cfg(not(windows))]
 pub mod shaders;
 mod installscript;
