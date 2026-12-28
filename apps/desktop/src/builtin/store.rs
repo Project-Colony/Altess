@@ -582,6 +582,9 @@ impl Store {
             View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()),
             _ => None,
         };
+        if let (View::Points, points::Shelf::Game(id)) = (&self.view, self.points.shelf) {
+            return address(Some(&format!("points:{id}")), me);
+        }
         address(view_arg(&shown.map_or_else(|| self.view.clone(), View::App)).as_deref(), me)
     }
 

@@ -96,12 +96,19 @@ impl Store {
     pub(super) fn points_opened(&mut self) {
         self.points.balance_asked = false;
         self.points.front.opened();
+        // The items of a game have a place of their own.
+        if let Shelf::Game(_) = self.points.shelf {
+            self.points.shelf = Shelf::default();
+        }
     }
 
     pub(super) fn open_points_game(&mut self, id: AppId) {
-        self.points.shelf = Shelf::Game(id);
-        self.points.key = None;
         self.open(View::Points);
+        self.points.shelf = Shelf::Game(id);
+        if !self.in_nav {
+            self.points.key = None;
+            self.nav_out = Some(Some(format!("points:{id}")));
+        }
     }
 
     fn points_more(&mut self, cursor: Option<String>) {
