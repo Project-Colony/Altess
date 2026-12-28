@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Altess: an A of two blades with a gem between them. White on transparent;
-       the app tints it with the theme's text color (and draws it on a dark tile
-       for the window icon). -->
-  <path d="M32 3 L10 61 H20.5 L32 29.5 Z" fill="#fff"/>
-  <path d="M32 3 L54 61 H43.5 L32 29.5 Z" fill="#fff" fill-opacity="0.62"/>
-  <path d="M32 41 L38 50 L32 59 L26 50 Z" fill="#fff"/>
-</svg>

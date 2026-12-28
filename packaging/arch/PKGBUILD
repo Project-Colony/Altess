@@ -53,6 +53,9 @@ package() {
   if [ -f icon-256.png ]; then
     install -Dm644 icon-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/altess.png"
   fi
+  if [ -f altess-icon.svg ]; then
+    install -Dm644 altess-icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/altess.svg"
+  fi
   # StartupWMClass is the window's app id, which still names the settings
   # folder (Altess) so settings carry over.
   install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/altess.desktop" <<'DESKTOP'

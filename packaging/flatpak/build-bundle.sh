@@ -34,6 +34,8 @@ if [[ -f "$src/SDL3-LICENSE.txt" ]]; then
 fi
 install -Dm644 "$src/LICENSE" "$build/files/share/licenses/$id/LICENSE"
 install -Dm644 "$src/LICENSE-MIT" "$build/files/share/licenses/$id/LICENSE-MIT"
+install -Dm644 "$src/altess-icon.svg" \
+    "$build/files/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 "$src/icon-256.png" \
     "$build/files/share/icons/hicolor/256x256/apps/$id.png"
 install -Dm644 "$root/packaging/flatpak/$id.desktop" \

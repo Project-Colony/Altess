@@ -37,6 +37,7 @@ for dll in steamclient64.dll steamclient32.dll; do
 done
 ln -s ../../opt/altess/altess "%{buildroot}%{_bindir}/altess"
 install -Dm644 icon-256.png "%{buildroot}%{_datadir}/icons/hicolor/256x256/apps/altess.png"
+install -Dm644 altess-icon.svg "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/altess.svg"
 install -Dm644 /dev/stdin "%{buildroot}%{_datadir}/applications/altess.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
@@ -59,3 +60,4 @@ DESKTOP
 %{_bindir}/altess
 %{_datadir}/applications/altess.desktop
 %{_datadir}/icons/hicolor/256x256/apps/altess.png
+%{_datadir}/icons/hicolor/scalable/apps/altess.svg

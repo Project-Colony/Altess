@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs><filter id="glow" x="-300%" y="-60%" width="700%" height="220%"><feGaussianBlur stdDeviation="2.2"/></filter>
+    <linearGradient id="stone" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d7e0ea"/></linearGradient></defs>
+  <rect x="10.24" y="10.24" width="235.52" height="235.52" rx="56" fill="#151b22"/>
+  <g transform="translate(36.147 36.147) scale(2.8704)">
+    <path fill="url(#stone)" fill-rule="evenodd" d="M32 3 C45 3 51 22 51 38 C51 50 47 57 43 61 H21 C17 57 13 50 13 38 C13 22 19 3 32 3 Z M22.8 61 L26.0 22 C26.0 17.6 38.0 17.6 38.0 22 L41.2 61 Z"/>
+    
+    <path d="M32 26 V41.3" fill="none" stroke="#8fc4ff" stroke-width="3.6" stroke-linecap="round"/><circle cx="32" cy="46" r="4.7" fill="none" stroke="#8fc4ff" stroke-width="3.6"/>
+  </g>
+</svg>

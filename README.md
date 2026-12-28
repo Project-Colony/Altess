@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/brand/png/altess-banner.png">
-  <img src="assets/brand/png/altess-banner-light.png" alt="Altess: an A of two blades with a gem between them" width="100%">
+  <img src="assets/brand/png/altess-banner-light.png" alt="Altess: a stone tower whose door is lit by a line of light that ends in a ring" width="100%">
 </picture>
 
 **A native Steam client for Linux and Windows, for people who want their library without a browser around it.**

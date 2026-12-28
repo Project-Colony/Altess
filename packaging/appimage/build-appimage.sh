@@ -63,6 +63,7 @@ ln -s ../../opt/altess/altess "$appdir/usr/bin/altess"
 install -m644 "$src/LICENSE" "$src/LICENSE-MIT" "$appdir/usr/share/licenses/altess/"
 install -m644 "$src/README.md" "$appdir/usr/share/doc/altess/README.md"
 install -m644 "$src/icon-256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/$id.png"
+install -Dm644 "$src/altess-icon.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/$id.svg"
 cp "$src/icon-256.png" "$appdir/$id.png"
 ln -s "$id.png" "$appdir/.DirIcon"
 

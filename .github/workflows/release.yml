@@ -137,7 +137,7 @@ jobs:
           cp target/release/altess target/release/steamhost target/release/libVkLayer_altess_overlay.so \
              target/release/libaltess_htmlsurface.so target/release/altess-html-helper \
              "$RUNNER_TEMP/libSDL3.so.0" "$RUNNER_TEMP/SDL3-LICENSE.txt" \
-             README.md LICENSE LICENSE-MIT assets/icon-256.png dist/$name/
+             README.md LICENSE LICENSE-MIT assets/icon-256.png assets/brand/altess-icon.svg dist/$name/
           tar -C dist -czf dist/$name.tar.gz $name
           (cd dist && sha256sum $name.tar.gz > $name.tar.gz.sha256)
 
@@ -290,6 +290,7 @@ jobs:
           done
           ln -s /opt/altess/altess $root/usr/bin/altess
           if [ -f $src/icon-256.png ]; then install -m644 $src/icon-256.png $root/usr/share/icons/hicolor/256x256/apps/altess.png; fi
+          if [ -f $src/altess-icon.svg ]; then install -Dm644 $src/altess-icon.svg $root/usr/share/icons/hicolor/scalable/apps/altess.svg; fi
           cat $src/LICENSE-MIT $src/LICENSE > $root/usr/share/doc/$package/copyright
           # StartupWMClass: the window's app id, which still names the settings folder.
           printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Altess' 'GenericName=Steam client' \
