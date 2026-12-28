@@ -394,7 +394,7 @@ mod session {
     use crate::{Sink, store};
     use model::{LaunchOption, OwnedApp};
     use net::{Packet, emsg};
-    use proto::{CMsgClientLicenseList, CMsgProtoBufHeader, c_msg_client_license_list};
+    use proto::{CAuthenticationAccessTokenGenerateForAppResponse, CMsgClientLicenseList, CMsgProtoBufHeader, c_msg_client_license_list};
     use std::path::PathBuf;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -410,6 +410,8 @@ mod session {
         minutes: u32,
         /// It answers nothing.
         silent: bool,
+        /// The `sessionid` that the PIN was given for.
+        session: String,
     }
 
     impl Steam {
@@ -422,9 +424,11 @@ mod session {
                 "Parental.GetSignedParentalSettings" => (1, String::new(), CParentalGetSignedParentalSettingsResponse { serialized_settings: Some(self.settings.clone()), ..Default::default() }.encode_to_vec()),
                 "Parental.ValidatePassword" => {
                     let ask = CParentalValidatePasswordRequest::decode(body).unwrap();
+                    self.session = ask.session().into();
                     let right = ask.password() == self.pin && !ask.session().is_empty();
                     (if right { 1 } else { 5 }, String::new(), CParentalValidatePasswordResponse { token: Some("opened".into()) }.encode_to_vec())
                 }
+                "Authentication.GenerateAccessTokenForApp" => (1, String::new(), CAuthenticationAccessTokenGenerateForAppResponse { access_token: Some("access".into()), ..Default::default() }.encode_to_vec()),
                 "Parental.RequestFeatureAccess" => (1, CParentalRequestFeatureAccessRequest::decode(body).unwrap().features().to_string(), Vec::new()),
                 "Parental.RequestPlaytime" => {
                     let ask = CParentalRequestPlaytimeRequest::decode(body).unwrap();
@@ -640,6 +644,62 @@ mod session {
         assert!(matches!(pc.blocked().await, Blocked::Time(0, OutOfTime::Minutes)));
         let ended = tokio::task::spawn_blocking(move || other.wait());
         tokio::time::timeout(Duration::from_secs(10), ended).await.expect("it was closed").unwrap().unwrap();
+    }
+
+    /// What a helper has heard since its last start, and how many have ended.
+    fn heard(dir: &std::path::Path, args: u32) -> (String, usize) {
+        let log = std::fs::read_to_string(dir.join(args.to_string())).unwrap_or_default();
+        (log.rsplit("start\n").next().unwrap_or_default().into(), log.matches("ended\n").count())
+    }
+
+    #[tokio::test]
+    async fn pages_of_the_website_follow_the_limits() {
+        use crate::web_view::{End, View};
+        use crate::web_window::{STAND_IN, WebPage, tests::stand_in};
+        async fn wait(what: &str, done: impl Fn() -> bool) {
+            let wait = async { while !done() { tokio::time::sleep(Duration::from_millis(10)).await } };
+            tokio::time::timeout(Duration::from_secs(20), wait).await.unwrap_or_else(|_| panic!("no {what}"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        // One file for the window, which has one argument, and one for the page in the main window with three.
+        let says = "echo start >> $#\nwhile read -r line; do echo \"$line\" >> $#; done\necho ended >> $#";
+        STAND_IN.set(Some(stand_in(dir, says)));
+        let mut pc = pc(13, |apps| with_pin(child(apps), "1234"), true, true).await;
+        pc.library().await;
+        let page = |url: &str| WebPage { url: url.into(), language: "english", code: "en", words: String::new() };
+        let open = |pc: &Pc, url: &str| {
+            let view = View::new(|| ()).unwrap();
+            pc.send(Command::OpenWebView { door: view.door(), page: page(url) });
+            view
+        };
+        // What is always open. The helper knows the rest.
+        let help = open(&pc, "https://help.steampowered.com/");
+        wait("help page", || heard(dir, 3).0.contains("LOAD https://help")).await;
+        let lines = heard(dir, 3).0;
+        assert!(lines.contains(&format!("LIMITS {} {}\n", 0b1000_0111_1111_1110, pc.me)) && !lines.contains("steamparental"), "{lines}");
+
+        pc.send(Command::UnlockParental(pin("1234")));
+        pc.until("answer", |e| if let Event::ParentalUnlocked(result) = e { Some(result) } else { None }).await.unwrap();
+        // The click goes on at once. The page waits for Steam's answer to the PIN.
+        pc.send(Command::OpenWebPage(page("https://store.steampowered.com/")));
+        let _store = open(&pc, "https://store.steampowered.com/");
+        assert_eq!(help.seen().end, Some(End::Again));
+        for args in [1, 3] {
+            wait("store", || heard(dir, args).0.contains("LOAD https://store")).await;
+            let lines = heard(dir, args).0;
+            let session = pc.steam.lock().unwrap().session.clone();
+            assert!(lines.contains(&format!("LIMITS 0 {}\n", pc.me)), "{lines}");
+            assert!(lines.contains(&format!("COOKIE store.steampowered.com sessionid {session}\n")) && lines.contains("%7C%7Copened\n"), "the cookies belong together: {lines}");
+        }
+        assert_eq!((heard(dir, 1).1, heard(dir, 3).1), (0, 1), "the window that has just opened stays");
+
+        pc.send(Command::LockParental);
+        wait("end of both", || (heard(dir, 1).1, heard(dir, 3).1) == (1, 2)).await;
+        let _help = open(&pc, "https://help.steampowered.com/");
+        wait("help page", || heard(dir, 3).0.contains("LOAD https://help")).await;
+        assert!(!heard(dir, 3).0.contains("steamparental"));
+        STAND_IN.set(None);
     }
 
     #[tokio::test]

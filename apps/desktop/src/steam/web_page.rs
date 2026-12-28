@@ -230,11 +230,14 @@ pub fn follow(app: &mut SteamApp) {
     visit(&mut app.back, &mut app.forward, &mut app.current_arg, steps, place);
     // Before the sign-in is over nobody knows yet whether the website can be shown.
     if over && app.state.phase == client::state::Phase::LoggedIn {
-        // What was visited before it would only open in the window as well.
-        while app.back.last().is_some_and(|(page, _)| page == PAGE) {
+        // What was visited before it would only open in the window as well. A closed page
+        // is no place to go back to either.
+        while app.back.last().is_some_and(|(page, _)| page == PAGE) || !app.back.is_empty() && !crate::parental::leads(&app.state, &app.back) {
             app.back.pop();
         }
-        if app.back.is_empty() {
+        if app.back.is_empty() && !crate::parental::leads(&app.state, &[("store".into(), None)]) {
+            app.leave_page();
+        } else if app.back.is_empty() {
             // Altess was closed on this page: the store that was chosen. After a
             // page that could not be shown, its own.
             if fresh { app.navigate("store".into(), None) } else { app.open_page("store".into(), None) }
@@ -311,7 +314,8 @@ impl WebPage {
 
     /// Without the program that draws the page. Its address stays, for the next one.
     fn start_again(&mut self) {
-        let url = self.wanted.take().or(Some(self.bar().url)).filter(|url| !url.is_empty());
+        // Before anything of the page has come, only the session was asked for it.
+        let url = self.wanted.take().into_iter().chain([self.bar().url, self.asked.clone()]).find(|url| !url.is_empty());
         *self = Self { wanted: url, unfit: self.unfit, visited: self.visited, ..Self::default() };
     }
 

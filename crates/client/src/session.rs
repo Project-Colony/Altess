@@ -945,8 +945,8 @@ fn quiet_events() -> (mpsc::UnboundedSender<Packet>, net::connection::Events) {
 /// What Steam has answered about the limits of the account.
 enum Limits {
     Settings(Result<Vec<u8>, String>),
-    /// The PIN was looked at. `opens`: it was not known here whether it is right.
-    Pin { opens: bool, session_id: String, token: Result<model::Secret, i32> },
+    /// Steam has looked at a PIN that nothing here can tell is right.
+    Pin { session_id: String, token: Result<model::Secret, i32> },
     /// These minutes of this day didn't get to Steam.
     NotSent((u32, u32)),
 }
@@ -2093,7 +2093,7 @@ async fn online(
                 }
                 Some(Command::Voice(op)) => st.voice.op(op),
                 Some(Command::OpenWebPage(page)) => {
-                    let (window, waits) = (st.web_window.clone(), sink.clone());
+                    let (window, waits, closed) = (st.web_window.clone(), sink.clone(), st.limits.closed());
                     // A new sign-in can take a while, and nothing shows it until then.
                     let waits = tokio::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -2101,17 +2101,17 @@ async fn online(
                     });
                     st.with_web(sink, move |web, sink| async move {
                         waits.abort();
-                        if let Err(e) = web.and_then(|web| window.open(&web, &page, &sink)) {
+                        if let Err(e) = web.and_then(|web| window.open(&web, closed, &page, &sink)) {
                             tracing::info!("web window: {e}");
                             sink(Event::WebPageFailed(page.url));
                         }
                     });
                 }
                 Some(Command::OpenWebView { door, page }) => {
-                    let views = st.web_views.clone();
+                    let (views, closed) = (st.web_views.clone(), st.limits.closed());
                     st.with_web(sink, move |web, sink| async move {
                         match web {
-                            Ok(web) => views.open(&web, &door, &page, &sink),
+                            Ok(web) => views.open(&web, closed, &door, &page, &sink),
                             Err(e) => door.fail(e),
                         }
                     });
@@ -3299,8 +3299,7 @@ impl Online {
                     sink(Event::FamilyRunning(self.family_running.clone()));
                 } else if name.starts_with("ParentalClient.NotifySettingsChange") {
                     let n: proto::webui::CParentalParentalSettingsChangeNotification = p.body()?;
-                    self.limits.set(n.serialized_settings());
-                    self.limits_changed(sink);
+                    self.limits_sent(n.serialized_settings(), sink);
                 } else if name.starts_with("ParentalClient.NotifyPlaytimeUsed") {
                     let n: proto::webui::CParentalPlaytimeUsedNotification = p.body()?;
                     self.limits.told_minutes(n.day_of_week(), n.minutes_used());
@@ -4944,6 +4943,15 @@ impl Online {
         sink(Event::Apps(self.apps.values().filter(|a| !crate::parental::hides(self.limits.now(), a)).cloned().collect()));
     }
 
+    /// Steam has told the settings, maybe the same ones again.
+    fn limits_sent(&mut self, settings: &[u8], sink: &Sink) {
+        let before = self.limits.now().clone();
+        self.limits.set(settings);
+        if *self.limits.now() != before {
+            self.limits_changed(sink);
+        }
+    }
+
     /// Other limits apply now.
     fn limits_changed(&mut self, sink: &Sink) {
         self.limits.tell_others(self.limits.clock());
@@ -4953,8 +4961,10 @@ impl Online {
         if self.limits.now().locked() {
             // What the PIN has opened on Steam's website closes.
             self.web = Default::default();
-            self.web_window = Default::default();
         }
+        // The helpers have the cookies and the limits from before.
+        self.web_window = Default::default();
+        self.web_views.renew();
     }
 
     fn read_limits(&self) {
@@ -4968,51 +4978,51 @@ impl Online {
             Ok(known) => known,
             Err(why) => return sink(Event::ParentalUnlocked(Err(why))),
         };
+        let online = self.link == Link::Online;
+        let session_id = crate::market::new_session_id();
+        let (told, token) = tokio::sync::watch::channel(None);
         if known {
+            if online {
+                // The website waits for Steam's answer: a page that opens before it would
+                // still be in Family View.
+                self.web = crate::market::Cache::opened(session_id.clone(), token);
+            }
             self.limits_changed(sink);
             sink(Event::ParentalUnlocked(Ok(())));
+        } else if !online {
+            sink(Event::ParentalUnlocked(Err(BadPin::Offline)));
         }
-        if self.link != Link::Online {
-            if !known {
-                sink(Event::ParentalUnlocked(Err(BadPin::Offline)));
-            }
+        if !online {
             return;
         }
-        let (conn, tx, session_id) = (self.conn.clone(), self.limits_tx.clone(), crate::market::new_session_id());
+        let (conn, tx) = (self.conn.clone(), self.limits_tx.clone());
         tokio::spawn(async move {
-            let token = crate::parental::token(&conn, &pin, &session_id).await;
-            tx.send(Limits::Pin { opens: !known, session_id, token })
+            match crate::parental::token(&conn, &pin, &session_id).await {
+                Ok(token) if known => _ = told.send(Some(token)),
+                Err(code) if known => tracing::warn!("Steam's website stays in Family View ({code})"),
+                token => _ = tx.send(Limits::Pin { session_id, token }),
+            }
         });
     }
 
     fn limits_told(&mut self, limits: Limits, sink: &Sink) {
         match limits {
-            Limits::Settings(Ok(settings)) => {
-                self.limits.set(&settings);
-                self.limits_changed(sink);
-            }
+            Limits::Settings(Ok(settings)) => self.limits_sent(&settings, sink),
             Limits::Settings(Err(e)) => {
                 tracing::warn!("the limits of the account: {e}");
                 sink(Event::Parental(self.limits.now().clone()));
             }
-            Limits::Pin { opens, session_id, token: Ok(token) } => {
-                if opens {
-                    self.limits.opened();
-                    self.limits_changed(sink);
-                    sink(Event::ParentalUnlocked(Ok(())));
-                }
-                // Family View may have come back while Steam was asked.
-                if !self.limits.now().locked() {
-                    self.web = crate::market::Cache::opened(session_id, token);
-                    self.web_window = Default::default();
-                }
+            Limits::Pin { session_id, token: Ok(token) } => {
+                self.limits.opened();
+                self.web = crate::market::Cache::opened(session_id, tokio::sync::watch::channel(Some(token)).1);
+                self.limits_changed(sink);
+                sink(Event::ParentalUnlocked(Ok(())));
             }
-            Limits::Pin { opens: true, token: Err(code), .. } => {
+            Limits::Pin { token: Err(code), .. } => {
                 // 0 is no answer at all, which says nothing about the PIN.
                 let why = if code == 0 { model::parental::BadPin::Offline } else { self.limits.wrong() };
                 sink(Event::ParentalUnlocked(Err(why)));
             }
-            Limits::Pin { token: Err(code), .. } => tracing::warn!("Steam's website stays in Family View ({code})"),
             Limits::NotSent(minutes) => self.limits.not_sent(minutes),
         }
     }

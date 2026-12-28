@@ -189,6 +189,11 @@ impl Guard {
         if missing == 0 { now } else { clock(self.behind + missing as i64) }
     }
 
+    /// The parts that are closed now, one bit each.
+    pub fn closed(&self) -> u32 {
+        self.now.closed(self.clock().now)
+    }
+
     /// The minutes of today.
     fn used(&self, clock: Clock) -> u32 {
         if self.used.day == Some(clock.day) && clock.now.saturating_sub(self.used.at) <= TWO_DAYS { self.used.minutes + self.used.unsent } else { 0 }

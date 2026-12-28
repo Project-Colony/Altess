@@ -11,7 +11,7 @@ use model::{AppId, OwnedApp};
 use std::collections::HashMap;
 
 pub struct Limits {
-    guard: Guard,
+    pub guard: Guard,
     apps: Vec<OwnedApp>,
 }
 

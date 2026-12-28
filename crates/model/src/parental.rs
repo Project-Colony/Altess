@@ -184,6 +184,11 @@ impl Parental {
         self.reason().filter(|_| !open)
     }
 
+    /// The parts that are closed now, one bit each.
+    pub fn closed(&self, now: u64) -> u32 {
+        Feature::ALL.iter().chain([&Feature::Always]).filter(|f| self.blocks(**f, now).is_some()).fold(0, |bits, f| bits | f.bit())
+    }
+
     /// The kinds of content that the store leaves out now.
     pub fn no_store(&self) -> &[u32] {
         self.settings.as_ref().filter(|_| self.locked()).map_or(&[], |s| &s.no_store)
@@ -318,6 +323,8 @@ const ADDRESSES: &[(&str, Option<Feature>)] = &{
         ("controller.steampowered.com", None),
         ("steamvr.steampowered.com", None),
         ("link.steampowered.com", None),
+        // It only passes sign-ins on. Not in Steam's list.
+        ("login.steampowered.com", None),
     ]
 };
 
@@ -482,6 +489,9 @@ mod tests {
     fn unreadable_limits_close_everything() {
         let p = Parental { unreadable: true, ..Default::default() };
         assert!(Feature::ALL.iter().all(|f| p.blocks(*f, 0) == Some(Reason::Unreadable)));
+        assert_eq!(p.closed(0), 0b1000_0111_1111_1110);
+        assert_eq!(limits(Settings { features: Feature::Store.bit(), ..Default::default() }).closed(0), 0b1000_0111_1111_1100);
+        assert_eq!(Parental { unlocked: true, ..p.clone() }.closed(0), 0);
         assert!(p.blocks_app(620));
     }
 

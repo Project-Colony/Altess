@@ -248,8 +248,13 @@ pub fn begin(app: &mut SteamApp, ctx: &Context) {
         return;
     }
     // Something that was open for a time can close without a new message.
-    if place(&app.state, &app.prefs.page, app.current_arg.as_deref()).is_some_and(|part| app.state.closed(part)) {
+    if let Some(part) = shut(&app.state, &app.prefs.page, app.current_arg.as_deref()) {
+        // A page of Steam's website may have gone there by itself: as after a click.
+        let url = app.current_arg.clone().filter(|_| !fresh && app.prefs.page == crate::steam::web_page::PAGE);
         app.leave_page();
+        if let Some(url) = url {
+            app.parental.dialog = Some(closed_dialog(part, Some(Then::Url(url))));
+        }
     }
     // Big Picture and the overlay open their pages by themselves. What was open
     // when the limits came closes without a question.
@@ -281,6 +286,17 @@ fn place(state: &client::State, page: &str, arg: Option<&str>) -> Option<Feature
         Some(("col" | "col-name", _)) => None,
         action => action.map_or(arg, |(_, id)| id).parse().ok().filter(|id| state.hides(*id)).map(|_| Feature::Always),
     }
+}
+
+/// The closed part that keeps a page closed now.
+fn shut(state: &client::State, page: &str, arg: Option<&str>) -> Option<Feature> {
+    place(state, page, arg).filter(|part| state.closed(*part))
+}
+
+/// Whether an arrow leads to a page, the last of `steps`. As in Steam it is dark in front
+/// of a closed one.
+pub fn leads(state: &client::State, steps: &[(String, Option<String>)]) -> bool {
+    steps.last().is_some_and(|(page, arg)| shut(state, page, arg.as_deref()).is_none())
 }
 
 /// Whether a page may be shown. If not, the question comes up.

@@ -11,6 +11,8 @@ name = "altess-html-helper"
 path = "src/main.rs"
 
 [dependencies]
+# Which part of Steam an address belongs to, for the limits of Family View.
+model.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tao = "0.33"
