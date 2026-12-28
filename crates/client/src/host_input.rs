@@ -34,13 +34,15 @@ static GAME: Mutex<Option<Game>> = Mutex::new(None);
 static FRONT: OnceLock<fn(&Path) -> bool> = OnceLock::new();
 static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static MENUS: Mutex<Vec<Menu>> = Mutex::new(Vec::new());
+static COVERED: AtomicBool = AtomicBool::new(false);
+static SHOT: AtomicBool = AtomicBool::new(false);
 
 fn game() -> std::sync::MutexGuard<'static, Option<Game>> {
     GAME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Tell this crate how to find out whether a program from a folder has the window in front, and whom to
-/// call when a menu of the layout opens, moves or closes.
+/// call when a menu of the layout opens, moves or closes, or when the layout takes a screenshot.
 pub fn set_front_probe(probe: fn(&Path) -> bool, wake: impl Fn() + Send + Sync + 'static) {
     let _ = FRONT.set(probe);
     let _ = WAKE.set(Box::new(wake));
@@ -49,6 +51,16 @@ pub fn set_front_probe(probe: fn(&Path) -> bool, wake: impl Fn() + Send + Sync +
 /// Radial and touch menus that are open right now, for the overlay.
 pub fn controller_menus() -> Vec<Menu> {
     MENUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The overlay lies over the game and has the keyboard, although the window in front is still that of the game.
+pub fn set_game_covered(covered: bool) {
+    COVERED.store(covered, Ordering::Relaxed);
+}
+
+/// Did the layout ask for a screenshot since the last call?
+pub fn controller_screenshot() -> bool {
+    SHOT.swap(false, Ordering::Relaxed)
 }
 
 pub(crate) fn begin(app: AppId, dir: &Path) {
@@ -179,18 +191,20 @@ impl<H: Hands> Host<H> {
         self.seats.leave(slot);
     }
 
-    /// After all controllers: type and point, while the game has the window in front.
+    /// After all controllers: type and point, while the game has the window in front and no overlay over it.
     /// `feels`: the seats whose controller has actuators under the fingers. On any other one a pulse for every
     /// press would only shake the hands.
     pub fn finish(&mut self, feels: [bool; 4]) {
         if self.seats.layout().is_none() {
             return;
         }
-        let front = self.front.load(Ordering::Relaxed);
+        let front = self.front.load(Ordering::Relaxed) && !COVERED.load(Ordering::Relaxed);
         let mut out = self.seats.take();
         let menus = if front { std::mem::take(&mut out.menus) } else { Vec::new() };
         let old = std::mem::replace(&mut *MENUS.lock().unwrap_or_else(|e| e.into_inner()), menus.clone());
-        if old != menus && let Some(wake) = WAKE.get() {
+        let shot = front && out.screenshot;
+        SHOT.fetch_or(shot, Ordering::Relaxed);
+        if (shot || old != menus) && let Some(wake) = WAKE.get() {
             wake();
         }
         for (_, pulse) in out.haptics.iter().filter(|(slot, _)| feels[*slot]) {
@@ -245,7 +259,8 @@ mod tests {
         }
     }
 
-    const KEYS: &str = r#""controller_mappings" { "group" { "id" "0" "mode" "four_buttons" "inputs" { "button_a" { "activators" { "Full_Press" { "bindings" { "binding" "key_press W" } "settings" { "toggle" "1" } } } } } }
+    const KEYS: &str = r#""controller_mappings" { "group" { "id" "0" "mode" "four_buttons" "inputs" { "button_a" { "activators" { "Full_Press" { "bindings" { "binding" "key_press W" } "settings" { "toggle" "1" } } } }
+            "button_x" { "activators" { "Full_Press" { "bindings" { "binding" "controller_action SCREENSHOT" } } } } } }
         "group" { "id" "1" "mode" "joystick_move" "settings" { "output_joystick" "1" } }
         "preset" { "id" "0" "name" "Default" "group_source_bindings" { "0" "button_diamond active" "1" "joystick active" } } }"#;
 
@@ -272,6 +287,7 @@ mod tests {
         let ms = Duration::from_millis;
         let mut host: Host<Paper> = Host::with(|| Some(Paper::default()));
         let press = Pad { buttons: 0x1000, left: [0.0, 1.0], ..Pad::default() };
+        let shoot = Pad { buttons: 0x4000, ..Pad::default() };
         host.sync();
         assert_eq!(host.drive(0, 1, &press, &cal, ms(0)), None, "no game: the pad stays what it is");
 
@@ -285,6 +301,21 @@ mod tests {
         host.drive(0, 1, &Pad::default(), &cal, ms(8));
         host.finish([false; 4]);
         assert_eq!(host.hands.as_ref().unwrap().0, ["Key(87) down"], "a toggle stays");
+
+        // The overlay opens: it gets the keyboard, and the window in front stays the one of the game.
+        set_game_covered(true);
+        host.finish([false; 4]);
+        host.drive(0, 1, &shoot, &cal, ms(12));
+        host.finish([false; 4]);
+        assert!(!controller_screenshot());
+        assert_eq!(host.hands.as_mut().unwrap().0.split_off(1), ["Key(87) up"], "nothing is typed into a field of the overlay");
+        set_game_covered(false);
+        for (at, pad) in [(16, Pad::default()), (20, shoot)] {
+            host.drive(0, 1, &pad, &cal, ms(at));
+            host.finish([false; 4]);
+        }
+        assert_eq!(host.hands.as_mut().unwrap().0.split_off(1), ["Key(87) down"]);
+        assert!(controller_screenshot() && !controller_screenshot(), "once for a press");
 
         // A desktop that does not answer holds nobody up: the last answer counts.
         let mut slow = DESKTOP.lock().unwrap();

@@ -84,7 +84,7 @@ pub mod parental;
 
 pub use auth::Guard;
 pub use cloud_game::machine_name;
-pub use host_input::{controller_menus, set_front_probe};
+pub use host_input::{controller_menus, controller_screenshot, set_front_probe, set_game_covered};
 pub use input_config::{
     ActionSetSummary, BindingChoice, BindingOption, BindingOrigin, BuiltInTemplate, CommunityCursor, CommunityLayout,
     CommunityPage, Control, InputConfigReport, LayoutDocument, LayoutId, LayoutRequest, Output, TemplateChoice,
