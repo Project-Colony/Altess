@@ -133,7 +133,8 @@ Altess has no telemetry and sends no crash reports.
 | What you do on Steam | To Steam's servers, as with Valve's client |
 
 Outside Steam, Altess asks GitHub for new versions, `open.er-api.com` for exchange rates when you compare the prices of
-gifts, YouTube for the preview picture of a video, and IsThereAnyDeal for prices if you give it your own key.
+gifts, YouTube for the preview picture of a video, and IsThereAnyDeal for prices if you give it your own key. On a
+computer without a color font for emoji, it loads their pictures from `cdn.jsdelivr.net`.
 
 ## Credits
 

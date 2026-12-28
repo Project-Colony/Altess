@@ -2,48 +2,652 @@
 
 ## [1.0.0-rc9](https://github.com/Project-Colony/Altess/compare/v1.0.0-rc8...v1.0.0-rc9) (2026-12-28)
 
-This is the first release of Altess, a Steam client written in Rust for Linux and Windows. It starts from Aurora 1.0.0-rc8 by mollie2999, which is why the numbers go on from there.
+This is the first release of Altess, a Steam client written in Rust for Linux and Windows. It starts from Aurora 1.0.0-rc8 by mollie2999, which is why the numbers go on from there. Since then 905 changes went in, and the tests went from 851 to 2,627.
 
-### Coming from Aurora 1.0.0-rc8
+![Steam and Altess starting side by side. The page of the store is complete after 19.8 seconds in Steam and after 3.8 seconds in Altess.](https://raw.githubusercontent.com/Project-Colony/Altess/v1.0.0-rc9/docs/media/compared-with-steam.webp)
 
-The first start copies your settings and sign-ins, and Aurora stays as it was. Games and Proton prefixes in Aurora's own folder are used where they are, so keep `~/.local/share/steaminrust`. New in Altess:
+| | Steam | Altess |
+|---|---:|---:|
+| Page of the store complete, in the film | 19.8 s | 3.8 s |
+| Window ready | 17.2 s | 1.4 s |
+| Memory | 1,636 MB | 235 MB |
+| Processes | 28 | 1 |
+| Processor, when nobody touches the computer | 29.6 % of a core | 1.3 % of a core |
 
-- A theme laid out like Valve's client, with its library, store, community, profiles, chats, downloads, settings and game properties. It is the default. Aurora's themes are still there.
-- Altess installs and updates Proton, the Steam Linux Runtimes and the redistributables that a game needs.
-- Family View, and the playtime limits of a child, also without a connection.
-- An editor for controller layouts, with layers, mode shifts and menus in the overlay.
-- Workshop items can be turned off and put in order. Group chats have their roles and settings.
-- On Linux, Steam's own pages open in Altess, the cart and the payment included. This needs WebKitGTK 4.1.
-- Games with anti-cheat start through Valve's client. On Linux, Altess starts it without its interface, puts its unused memory away during the game and closes it afterwards.
+Measured on 28 December 2026 on Arch Linux with a Ryzen 7 5800X3D and an RTX 5080. The [README](https://github.com/Project-Colony/Altess/blob/v1.0.0-rc9/README.md#next-to-valves-client) says how.
 
-Repaired since rc8:
+### The Steam Desktop theme
 
-- An update deleted a file that had moved to another depot of the same game.
-- An update took a game from its beta to the public version.
-- Saves went to Steam Cloud under a wrong name as well, and used up the number of files a game may have there.
-- Games with symbolic links, or with file names that Windows does not allow, could not be installed or moved on Linux.
+New installs start with a theme that is laid out like Valve's client. It has Steam's menus and tabs, the address bar and the bottom bar, and its own pages for the library, the store, the community, profiles, friends, downloads, storage and settings. If you come from Aurora, you keep your theme and find this one under Settings › Appearance. Aurora's themes are still there. In the lists below, ◆ needs the Steam Desktop theme.
+
+### Library and games
+
+- The library home has shelves that you add, drag, fold and sort. The game list filters by tag, language, accessibility feature or the games of a friend. ◆
+- Steam's dynamic collections show in the library.
+- A game's page shows its news, achievements, notes, DLC, Workshop items and trading cards, your screenshots, and the friends who play it. ◆
+- On Linux, Altess installs and updates Proton, the Steam Linux Runtimes and the redistributables that games need.
+- Games with anti-cheat start through Valve's client. Altess starts it without a window and closes it afterwards. On Linux with systemd and swap, it also puts the client's unused memory away during the game.
+- On Linux, soundtracks play in Altess. Steam's game recordings play too, and you can cut clips from them and export them to MP4. This needs FFmpeg. ◆
+- Workshop items can be turned off and put in order. ◆
+- The library shows what another signed-in computer of your account has installed, and you can install, update or remove games there. ◆
+
+### Downloads and saves
+
+- An interrupted download goes on in the middle of a file.
+- Downloads go through a LanCache server when there is one on your network.
+- The Storage page shows what fills each drive, moves games, restores backups and repairs library folders. Backups are made from the menu of a game. ◆
+- Before a game starts, Altess asks what to do if the newest save is still on another computer or Steam Cloud can't be reached. When you exit, it waits up to 60 seconds for saves that are still on their way.
+
+### Store and community
+
+- Store search filters by price, language, tag, type, players, features, accessibility, Steam Deck, VR and system, and lists every match. ◆
+- Steam's charts have a page, and the page of a game sells its bundles, add-ons and other editions. ◆
+- The Points Shop, wishlists of friends, Steam groups and discussions open in Altess.
+- The Community Market has a page with search, filters, price charts and your listings. ◆
+- On Linux, the cart is paid in a window of Altess, and pages that only Steam's website has open signed in. This needs WebKitGTK 4.1.
+
+### Friends and chat
+
+- Chats have emoticons, animated stickers, reactions, pictures, spoilers, code, room effects and Steam's slash commands. Links to games show a card.
+- Friends stand in groups by game and in your own categories. Chats share one window with tabs. ◆
+- Group chats have settings for roles, channels, notifications and invitations. ◆
+- Altess signs in with the status you used last. Aurora showed you as Online at every start, even if you had chosen Invisible.
+
+### Families, controllers and Big Picture
+
+- Family View applies everywhere in Altess, also without a connection. While Altess is open, the playtime limits of a child count the minutes from other computers too, and close the game when the time is over.
+- An editor changes controller layouts, with long and double presses, chords, turbo, mode shifts, action sets, layers, and menus over the game. ◆
+- Big Picture can suspend, turn off or restart the computer on Linux.
+
+### On the Linux desktop
+
+- `steam://` links can open in Altess, and it can start with your session. The Flatpak can't do either.
+- Messages and downloads are announced through the notifications of your desktop while the window is hidden.
+- The tray menu starts the five games you played last.
+
+### Repaired since Aurora rc8
+
+- An update could delete a file that had moved to another part of the game, or take a game from its beta to the public version.
+- Saves of games with Steam DRM on the windowless Steam host, and of some native Linux games, never went to Steam Cloud. Some games had each save there twice, which used up their places.
+- A game that moved to another library on Linux left its Proton prefix behind, with the saves in it.
+- Exiting did not wait for saves that were still on their way.
+- Automatic updates ignored the hours you had chosen, and could replace the files of a running game.
+- Games with symbolic links were installed without them on Linux.
+- "Mark as private" did nothing.
+- The library could stay empty when one answer from Steam got lost.
+- After a lost connection, friends kept their old status.
+- Removing a soundtrack could delete the game with the same folder name.
+- "Show prices" took more than ten minutes for an inventory of 200 items. Now it takes seconds, or minutes for trading cards of many games.
+- The libraries for archives, cookies and keys had known security faults, two of them critical.
 - On Hyprland, the window switched between maximized and tiled for two seconds at each start.
+
+### Every change, by area
+
+◆ needs the Steam Desktop theme. ○ has only been tried with made-up data, not with a real account, game or device.
+
+<details>
+<summary>Library (50)</summary>
+
+- A game's page has news by day, achievements, notes, DLC, Workshop items and your review, with a Play bar that stays while you scroll. ◆
+- Altess lists games, soundtracks, software, videos and tools in one column, grouped into favorites, collections and the rest, with a width you can change. ◆
+- The library home has shelves you can add, drag, fold and sort in ten orders, for collections, favorites, recent games or family games. ◆
+- Steam's dynamic collections appear in the library of every theme, filled by their filters.
+- A game's page shows friends who played it and their hours, and its DLC with prices in your currency. The last answers stay visible without a connection.
+- Ctrl and Shift pick several games at once to install, uninstall, hide, mark as private or drag into a collection together. ◆
+- A game's page shows which friends play, played or want it, what they did there, your trading cards and your screenshots. ◆
+- A soundtrack has a page with its cover and tracks, and Altess plays it on Linux with FFmpeg installed. ◆
+- You can also filter the library by tag, language, accessibility feature, or the games that a friend owns. ◆
+- Altess can make a dynamic collection from filters, change its filters later, and turn it into a normal collection. ◆
+- Altess opens a game's properties in their own window, and choosing another version, DLC or language of an installed game starts the download at once. ◆
+- Altess shows the license agreement of a game before its first install, and again when it has changed; agreements accepted in the official client count.
+- If a crash or a power cut stops the move of a game, the next start of Altess finishes or undoes it and tells you.
+- A game's page shows your newest recordings and screenshots, also for non-Steam games that you added in Steam. ◆
+- A right click on the picture of a game's page changes its background or logo, and lets you move or resize the logo. ◆
+- An arrow beside a game's main button installs, updates, pauses or uninstalls it on another signed-in computer. ◆○
+- Collections, hidden games and soundtracks have pages of their own that group games by playtime, size, release date, review score and more. ◆
+- Pointing at a cover shows your playtime of the last two weeks and in total, and the last played game has a Play button. ◆
+- You can remove a post from What's New, ask for more or less news of its game, and undo both in the shelf's settings. ◆
+- On Linux, Altess lists the programs of your desktop's menu when you add a non-Steam game, with a search and a tick for each. ◆
+- The Play Next shelf shows games you own that Steam suggests and you haven't played for two weeks, and you can dismiss suggestions. ◆
+- The game list shows which games are running, queued, downloading (percentage and speed), waiting for an update or failing to sync with Steam Cloud. ◆
+- Games that came for free or with a subscription can be removed from your account, after a question. Bought games can't. ◆
+- The dialogs to move, back up or restore a game stay open while they work and show the progress and the result. ◆
+- Soundtracks are installed in steamapps/music, where Steam keeps them, so Altess and the official client find each other's albums.
+- The install dialog lists your library folders with their free space and leads to the Storage page when none has room. ◆
+- A game can be sorted under another name, set in its Properties under Customization. It goes on showing its own name.
+- On Linux, a button in the title bar controls the soundtrack that plays, and a setting pauses the music when a game starts. ◆
+- "Find Games to Play Together" in a friend's menu opens the library with the games you both have. ◆
+- Manage › CD keys shows a game's product keys, and a game that asks for one shows it before it starts. ◆○
+- A picture from a recording can be kept as a screenshot of its game. ◆
+- The arrow keys and typed letters move through the game list, Enter starts a game, and Alt with an arrow moves a shelf. ◆
+- The library list shows which games are installed, downloading or running on another computer of your account. ◆
+- On Linux, Proton and the Steam Linux Runtimes can be moved to another library folder, under Settings > Storage. ◆
+- A non-Steam game can have its own start folder and icon. ◆
+- Each DLC of a game can be marked as private on its own in the game's properties. ◆
+- A game's page lists the soundtracks you own for it. ◆
+- Altess remembers the width and filters of the game list, your shelves and the news settings of the library's home page. ◆
+
+Repaired:
+
+- If an answer from Steam gets lost while the library loads, Altess asks again. Before, the library stayed empty until the next sign-in.
+- The library no longer lists the demos and free programs that every Steam account has, such as Spacewar, until you install them.
+- Achievements no longer all look locked when Steam is busy or the connection drops. The list from before stays and is asked for again.
+- Games with symbolic links, as many native Linux games have, can be moved, backed up and restored. One link used to stop the whole job.
+- Icons and achievement pictures of new games such as Path of Exile 2 appear; the old address had none for them.
+- Removing a soundtrack no longer deletes the game that has the same folder name.
+- The newest games show their covers, which Steam now stores under another name.
+- "Play" on an installed soundtrack no longer tries to start it as a game: the Steam Desktop theme plays it, the other themes open its folder.
+- A game whose automatic update waits for its hours can be moved, backed up or restored, and the update goes on where the game is.
+- Names with accents sort beside their plain letter: "Épopée" stands under E and no longer after Z.
+- Picking the steamapps folder as a library now adds the library around it. rc8 created a second steamapps folder inside.
+- In the themes from Aurora, news without a picture uses the full width of its card, and a long preview ends after a whole word.
+
+</details>
+
+<details>
+<summary>Starting games (21)</summary>
+
+- On Linux, Altess installs, updates and removes Proton, the Steam Linux Runtimes and the common redistributables, and asks before a game's first start when one is missing.
+- Games with anti-cheat start through the official Steam client by default. You can choose the windowless host for a single game, after a warning.
+- Each game has its own launch route in the Manage menu: automatic, the windowless Steam host or the official Steam client.
+- Stopping a running game asks first, because unsaved progress may be lost. ◆
+- If a game has several ways to start, you choose one in its properties. The Steam Desktop theme also asks at each start until you tick "Always use this option".
+- "Record with Steam" in a game's properties starts the game through Valve's client, because only that client can record it. ◆
+- On Linux, Altess checks that its windowless host fits the installed version of Steam. If it doesn't, games start without the host and their page says so.
+- The small window of a starting game shows its cover and the current step, such as Steam Cloud sync or shader compilation, with its progress. ◆
+- "Join game" now reaches a game that already runs, if it uses Altess's own Steamworks implementation. ○
+- If you close Altess during a game that needs the official Steam client, that client is still closed once the game has ended.
+- Games on Altess's own Steam support can see which lobby or server a friend is in. ○
+- With SteamVR installed, the View menu and the title bar start and close it. ◆○
+
+Repaired:
+
+- Older native Linux games start with the libraries of Steam's scout runtime, as in Steam, when that runtime is installed.
+- The official Steam client that Altess opened for a game stays until 15 seconds after the last game ends, so a game that restarts itself keeps it.
+- A game that needs the official client no longer opens it beside a running windowless host. Altess asks you to close the other game first.
+- Cancel in the launch window now also stops a start while Steam Cloud is being checked. Before, the game started all the same.
+- Games on Altess's own Steam support get an answer when they check their files. Source games could wait for it forever. ○
+- If a game started from the friends window has a question about its saves, Altess opens its window. In the tray, that question waited where nobody saw it.
+- With Altess's own Steam support, a launcher that stays open beside its game no longer takes multiplayer connections meant for the game.
+- Cancelling the Steam DRM notice of a game started from the tray or a link also closes the small "Starting game" window, which stayed up to 45 seconds.
+- The server browser inside a game applies all the filters the game sends, for games that use Altess's own Steam support.
+
+</details>
+
+<details>
+<summary>Downloads and storage (33)</summary>
+
+- An interrupted download goes on inside half-finished files and fetches only the missing pieces. Before, every unfinished file started again from zero.
+- Altess finds a LanCache server on the home network, downloads games and Workshop items through it and says so on the Downloads page. ○
+- The Downloads page has Steam's layout, with the picture of the game behind the speed graph and the peak speed beside it. ◆
+- The Storage page shows what fills a drive, from games to shaders, and can repair, rename or remove library folders. ◆
+- Any queued download can be started at once. The one that was running goes back into the queue and keeps its files.
+- Automatic updates wait for the day that Steam has planned for them. The Steam Desktop theme shows that day and the size.
+- A download's menu can start the game when it is done, suspend the speed limit, or open the patch notes of the update. ◆
+- The downloads page can manage the downloads of another computer signed in to your account. ◆○
+- The Downloads page separates queued, scheduled, unscheduled and finished downloads, and an update can be dragged between the queue and the unscheduled ones. ◆
+- You choose the library folder for new games on the Storage page. The choice counts in every theme. ◆
+- The install window finds the library that still has files of the game and picks it, so files that are still right are not downloaded again.
+- The lossless files of a soundtrack are no longer downloaded unless you turn them on in Settings > Music. ◆
+- An install can be handed to the official Steam client, which can copy the game from another PC on your network. ◆
+- The downloads page can pause everything at once and clear finished downloads from the list. ◆
+- On Linux, Proton and the runtimes update by themselves like games. The Steam Desktop theme lists these updates with their size and day.
+- The file lists that Altess leaves in Steam's folder for each installed game now hold everything Steam's own lists have, such as checksums and file flags.
+
+Repaired:
+
+- On Linux, games whose files include symbolic links are installed whole. These links used to be left out.
+- A download waits up to three minutes for a lost connection and keeps what has arrived. Before, it could fail after about four seconds.
+- A game that Steam put on a beta stays on it when it updates or gets a DLC. Before, it went back to the public version.
+- An automatic update no longer replaces the files of a game that is running, and it waits while a game runs that allows no downloads beside it.
+- An update no longer deletes a file that has moved to another depot of the same game.
+- The hours chosen for automatic updates now count: updates start in them, stop when they end and go on the next time. Before, the setting did nothing.
+- A game's own choice about downloads while it runs now counts, and high priority games update even with automatic updates off.
+- Altess asks before the public version replaces a private one that was unlocked with a code in Steam, and never updates such a game by itself.
+- Choosing another language for an installed game replaces the old language files, in its DLC too. Before, both languages stayed on the disk.
+- Choosing another version or a second DLC while a game waits or downloads now takes effect, and what is already fetched and still needed stays. Before, a queued game kept its first choice.
+- Downloads use the server you pick under Download region. If it fails, others take over and it is tried again every 30 seconds.
+- Giving up a download deletes only the files it brought. Your own files and other games in the same folder stay.
+- On Linux, games with names that Windows forbids, such as aux.lua or a folder ending in a dot, can be installed and appear in the library.
+- A new install that is given up after a restart, or taken out of the queue, no longer leaves its files on the disk.
+- An update by Altess keeps what Steam noted about the game: when it was last played, its automatic update choice, and whether downloads may run while you play.
+- Cancelling a download stops it within 200 ms, also without a network, and it no longer ends as a failed one with its files left behind.
+- If Steam has no files of a version for your account, the install ends with an explanation. Before, an empty game showed as installed and didn't start.
+
+</details>
+
+<details>
+<summary>Saves (16)</summary>
+
+- Before a game starts, Altess asks what to do if the newest save is still on another computer or Steam Cloud can't be reached.
+- Before it exits, Altess names every running game whose saves would not be sent when it closes, and offers to go on in the tray.
+- On Linux, if an earlier move or uninstall left a game's Proton saves in another library, Play asks whether to bring them over first.
+- When Steam Cloud is full for a game, Altess names saves that are only on this PC, and sends them once you have deleted others.
+- On Linux, the dialog that moves a game says whether its Proton saves and settings move too, and which ones count if the new library already has some.
+
+Repaired:
+
+- When you exit, Altess waits up to 60 seconds until the saves of closed games are in Steam Cloud. Before, it closed at once and they could stay behind.
+- After a save conflict nothing moves until you answer, and the answer covers all saves of the game. The cloud save you give up is backed up first.
+- Games with Steam DRM that start through the windowless Steam host now sync their saves with Steam Cloud. Before, nothing fetched or sent them.
+- On Linux, a game that moves to another library takes its Proton prefix along. Before, saves outside Steam Cloud stayed behind and looked lost.
+- Some games had every save in Steam Cloud twice, once under a wrong name, which filled their places. The extra copies are now removed, with a local backup.
+- Steam Cloud now syncs native Linux games whose save folders are described the Windows way. Their saves were neither sent nor fetched before.
+- If Altess is closed while a game runs, the game's saves go to Steam Cloud at the next sign-in, once the game has closed.
+- "Restart and update" on Windows waits up to 60 seconds for saves on their way to Steam Cloud. Before, the program closed at once.
+- Moving, backing up and restoring a game keeps the dates of its files, so Steam Cloud no longer takes an old save for the newest one.
+- Steam Cloud and a move of the same game no longer run at once, which could put the newer save into the old library.
+- Steam Cloud saves and Workshop files that Steam names with a plain HTTP address are now fetched over HTTPS. rc8 refused them.
+
+</details>
+
+<details>
+<summary>Store and cart (37)</summary>
+
+- The store has Steam's bar with five menus and search suggestions, and Steam's layout for the front page, game pages and cart. ◆
+- A game's store page shows subtitles by language, accessibility features, Valve's Steam Deck test results, age rating and awards. ◆
+- On Linux with WebKitGTK 4.1, the cart is paid and funds are added in a window of Altess, PayPal and banks included. ○
+- Steam's charts are pages of Altess: top sellers now or by week and country, and the games played most, also on Steam Deck. ◆
+- Store search lists every match, 50 at a time as you scroll; rc8 stopped at ten games. ◆
+- A game's page sells its other editions and bundles, and estimates the price of a bundle when you own part of it. ◆
+- You can buy Points Shop items and bundles with your points, take the free daily sticker of a sale, and use an item at once. ◆
+- Store search has Steam's filters: price, languages, tags with counts, type, players, features, controllers, accessibility, Steam Deck, VR and system. ◆
+- The front page has tabs for new releases, top sellers, upcoming and free games, with a preview of the game you point at. ◆
+- A store page says when a game is not sold in your region. ◆
+- A friend's wishlist opens in Altess, and its games can go into your cart as gifts; rc8 opened the browser.
+- A game with a demo has a button on its store page that adds the demo to your library and opens the install window. ◆
+- A game's page shows the reviews of the last 30 days and which friends recommend the game. ◆
+- A game's store page has the early access answers, press quotes, similar games, other games by the same makers and curator reviews. ◆
+- A game's store page lists its add-ons with their prices, and one button puts all that you lack in the cart. ◆
+- A game's store page warns about third-party DRM, required accounts, license agreements and kernel-level anti-cheat. ◆
+- The Points Shop follows Steam's layout, with a row for each kind of item, such as backgrounds, avatar frames, stickers and startup movies. ◆
+- On Linux, the cart has a link to pay in your browser, with your saved passwords, beside the payment window of Altess.
+- System requirements have tabs for Windows, macOS and Linux, and start with the system you are on; rc8 only showed Windows. ◆
+- The review window also shows what your friends wrote, and you can vote Yes, No or Funny on other people's reviews.
+- The wishlist has filters for price, special offers and system beside the list, and marks games that have a demo. ◆
+- Short films in game descriptions play inside the text, without sound. On Linux this needs FFmpeg. ◆
+- A game's page shows its first four Points Shop items and leads to the rest. ◆
+- During a Steam sale, the front page shows the artwork of the sale. ◆
+- In countries where Steam hides the sale percentage, such as France, the store shows the earlier price and the lowest price of 30 days. ◆
+- A game's store page names the friends who own it or want it, and puts the languages of your Steam account first. ◆
+- Store search can leave out a tag, and it remembers whether to hide ignored, owned and wishlisted games. ◆
+- The store page of an unreleased game says when it unlocks, and editions on sale already are marked as pre-purchases. ◆
+
+Repaired:
+
+- On Linux with FFmpeg, pictures that Steam only has as AVIF now show, for example in game descriptions and the Points Shop. They were missing before.
+- The store follows the country of your wallet, also behind a VPN; rc8 gave every euro wallet the German store. ○
+- An edition or upgrade of a game you own can be bought for yourself; rc8 counted it as owned and only let you give it away.
+- Bundles in the cart have their name and picture; rc8 showed them without either.
+- On Linux, a trailer in full screen fills the whole screen. On Hyprland it opened in a window of 800 x 600, and clicks missed it until the mouse moved.
+- Games rated "Mostly Positive" count as positive; rc8 marked them like mixed ones and left them out of the filter "Mostly positive and up".
+- Release dates in lists and on the wishlist follow Steam's store day; in rc8, 21 of 110 games checked were a day off.
+- Games in early access have the Early Access tag, also when players did not give it.
+- Search results show the same discount as Steam; rc8 could be one percent too high.
+
+</details>
+
+<details>
+<summary>Community and Market (20)</summary>
+
+- A game's hub has Steam's layout and two more tabs, for broadcasts and for reviews. ◆
+- Screenshots can be uploaded to your Steam profile with a caption and a visibility. The Steam Desktop theme can also delete them there. ○
+- Steam groups open in Altess, also from Big Picture, with their announcements, discussions, events by month, members and comments.
+- The community home has Steam's layout, with a wall of cards, your recent games and a search for a game's hub. ◆
+- Altess has a Community Market page with search, filters, best sellers and your own listings and buy orders; buying happens on Steam's page. ◆
+- You can answer discussions, quote a post and start new discussions; rc8 sent you to the website. ○
+- A Market item shows its price chart, buy orders and offers, and weapon skins have a tab for each state. ◆
+- A game's community hub shows who plays now, the game's price, guides by category, and the awards on posts. ◆
+- Guides, collections, Workshop items and shared pictures have pages laid out like Steam's, with their ratings, awards and comments. ◆
+- Links to groups, wishlists, store lists, the Points Shop and parts of your profile open Altess's page; rc8 sent them to the browser.
+- Altess has a front page for the discussions with Steam's own forums, those of games and those for tools; searching topics opens Steam's website. ◆
+- Altess has a window for screenshots: by game or by day, with several at once to share, copy, save or send to a chat. ◆
+- You can join or leave a Steam group, answer an invitation to one, comment on it and enter its chat. ○
+- Emoticons show as pictures in guides, discussions, comments and Workshop texts; rc8 wrote their names.
+- Links to the Market, Workshop lists, discussions, reviews and broadcasts open Altess's own pages. ◆
+- Screenshots taken in Altess are entered in Steam's own list, as soon as Steam's client is closed.
+
+Repaired:
+
+- In guides, discussions and announcements, two links side by side each open their own address.
+- The Screenshots page of the themes from Aurora puts name, date and buttons under each picture instead of beside it, and loads only the pictures in sight.
+- Forum names with accents are shown correctly, and the counts of helpful votes on a review no longer appear only when Steam answers in English.
+- In some announcements, guides and news, the dot of a list entry no longer stands alone on the line above its text.
+
+</details>
+
+<details>
+<summary>Profile and inventory (11)</summary>
+
+- A badge's page leads to each missing trading card in the Market and crafts a complete set; rc8 sent you to Steam's website. ◆
+- Profiles and inventories follow Steam's layout, with comments in numbered pages. ◆
+- Profile backgrounds that are videos now move, without sound, and stop when out of sight; on Linux this needs ffmpeg.
+- Profiles with an item showcase ask Steam for the inventory once; rc8 asked every five seconds, and Steam soon refuses that.
+- Changes made on Steam's own profile page inside Altess (Linux) are taken over by Altess's profile editor, so saving there no longer brings back old values.
+
+Repaired:
+
+- In the classic profile layout, badges and friends keep their place when a line is too long; rc8 pushed them out of the window.
+- After you write on a friends-only profile, its comments stay readable; rc8 then said they were private. ○
+- The field for a comment appears only on profiles where Steam lets you write, also in Big Picture; rc8 refused the comment after you had written it.
+- The profile editor shows the pictures of newer backgrounds, avatars and frames. The old address of these pictures lacks most of the recent ones.
+- A full screen profile background keeps its size in windows narrower than 1920 points, without black below it.
+- On profiles with few recent games, the links to wishlist and reviews stand right under them and no longer push the comments out of sight.
+
+</details>
+
+<details>
+<summary>Friends and chat (50)</summary>
+
+- Chats in every theme draw emoticons, animated stickers, spoilers, quotes and code. A picker beside the field has the ones your account owns, with a search.
+- The friends window groups friends by the game they play and shows unread messages, favorites, your own categories, requests and group chats. ◆
+- The settings of a group chat have a window that adds its picture, roles and rights, channel order and invited people. ◆○
+- Voice chat buttons, for group channels in every theme and for friends in the Steam Desktop theme, open Steam's web chat in Chrome, Chromium or Edge. Altess has no voice connection yet.
+- You can also add a friend by name or Quick Invite link now, and you see who it is before you invite. ○
+- A link in a chat opens in Altess where Altess has that page. Links to games show a card with picture, maker, date, price and screenshots.
+- Altess signs in with the status you used last, or with one you fix in the settings. Before, every start showed you as Online, even if you had chosen Invisible.
+- Chats share one window with a tab for each friend or group, and Ctrl+Tab and Ctrl+W switch and close tabs. ◆
+- Private chats have reactions now, and groups take any emoticon or sticker you own instead of six fixed characters. In a group, pointing at a reaction names who gave it.
+- You can paste a picture with Ctrl+V or drop a file on a chat, look at it, tag it as a spoiler if you want, and then send it.
+- On Linux, "Watch Game" on a friend opens a player in Altess, which waits for their permission if needed; before, it opened the broadcast page on Steam's website.
+- The friends list has your categories from Steam. You can add, rename and delete them, and drag friends into them or a group chat. ◆
+- You can make a Quick Invite link that one person can use within 30 days to become your friend. ○
+- A game invitation in a chat is a card with the game's picture, which ends after six hours or when your friend stops playing. ◆
+- Each group chat and each of its channels can notify you of every message, of mentions only, or of nothing. ◆
+- Invitations to Steam groups show beside your friend requests, and you can accept or decline them there. Until now they did not show at all.
+- Room effects such as snow, confetti, fireworks and balloons fly over a chat and can be played again. A setting turns them off.
+- Altess can turn a chat with a friend into a group chat and invite several friends to a group in one step. ◆
+- Typing / in a chat lists Steam's nine commands, such as /me, /giphy, /random and /flip. With /store and a name you pick a game and send its link.
+- You can report a chat message to Steam's moderators from its menu, with a reason and your own words. Nothing is sent before the last step.
+- Altess asks before it deletes a message or a channel of a group chat. ◆
+- Notifications, the tray and steam:// links open the friends and chat windows. ◆
+- On Linux, the settings choose a microphone and speakers and have a microphone test. Steam's web chat, where voice chats open for now, doesn't use them. ◆
+- Resting the pointer on a friend's picture shows a card with their profile background, game, featured badge and Steam level. ◆
+- The status Offline signs you out of Friends & Chat while Altess stays connected; rc8 had no such status. ◆
+- A member's menu gives or takes roles, and a kick can last an hour, a day or a week. ◆○
+- A message from somebody who isn't your friend shows Steam's warning, with buttons to block or allow the person. ◆
+- The friends list shows which friends are in the voice channels of your group chats. ◆
+- Altess has a Do Not Disturb choice in the friends window that holds back notices about messages and friends. ◆
+- "Share your trade offer URL" writes the address into the message field, and you send it yourself.
+- The notification for a game invitation names the game.
+
+Repaired:
+
+- After a lost connection, the friends list shows the present status and game of everybody again. Friends kept what they had before the break.
+- Friends see what you do in a game, such as "In a match". rc8 left out what Steam needs to pass it on. Two games running at once are both reported.
+- Pop-ups for group chats follow the level you set in Steam, for the group and for each channel. Before, most named groups only announced mentions.
+- "Join game" now also works for Arma and DayZ, with the port and password of the server.
+- "Join game" now appears for a friend whose game only gives Steam a lobby, for example Satisfactory.
+- An invitation to Remote Play Together connects to your friend through Steam or the Steam Link app. Before, its button started your own copy of the game.
+- Emoji in chats are drawn in color. Before, an emoji left an empty place in the message.
+- What people you blocked write in a group chat no longer brings a pop-up or counts as unread.
+- When the same words are sent twice within five seconds in a private chat, both messages show. The second one was dropped.
+- Words that you type in square brackets, such as [test], stay in the message. They vanished before, in group chats for the other people too.
+- A chat with somebody who isn't on your friends list shows their name. Before, it had none.
+- Altess tells you when you are kicked or banned from a group chat; before, the chat closed without a word.
+- An open message menu stays with its message while older ones load. It could move to another message, so a reaction or a deletion hit the wrong one.
+- Kicking somebody from a group chat now lasts: Steam gets a real end date. Before, it got one in 1970, so the kick was over at once.
+- Notifications about gifts, family invitations and purchase requests name the person. Before, they said "Someone".
+- Text you typed in one channel of a group chat now stays in that channel, in every theme; it used to follow you into the next one.
+- The notification of a game invitation in a group chat says what it is, and Big Picture's chats show invitations as text instead of an empty bubble.
+- When Steam refuses a friend invitation, Altess says so and you can try again. Before, the button stayed grey without a word.
+- Writing @ and then characters of some scripts, such as @a日, in a group chat no longer crashes the program.
+
+</details>
+
+<details>
+<summary>Workshop (9)</summary>
+
+- A game's properties can turn Workshop items off and set their load order, also for offline starts. ◆○
+- A game's Workshop can leave out tags and lists the items you subscribed to and your favorites. ◆
+- A whole collection can join or replace your Workshop subscriptions in one step, which asks first. ◆○
+- The Workshop opens on the Workshops of all games, which you can search and sort, beside Steam's Workshop news. ◆
+- "Find Best Load Order" puts each Workshop item after those it needs, and the list can show items with missing dependencies. ◆
+- What someone shared now has a tab for their Workshop collections. In the Steam Desktop theme, the properties of a game open your collections for it.
+
+Repaired:
+
+- Old Workshop items, such as mods of Oxygen Not Included or Left 4 Dead 2, can be downloaded, also when they are large or arrive slowly. Before, they failed.
+- Games that start without a connection through Altess's own Steamworks support now find their installed Workshop items, in your load order. Before, they were told there were none.
+- Unsubscribing from several Workshop items goes through one after the other, and their files are deleted only once Steam has agreed.
+
+</details>
+
+<details>
+<summary>Controllers (7)</summary>
+
+- Controller layouts now run long and double presses, turbo, chords, mode shifts, action sets, layers, and most trackpad and gyro modes. ○
+- A game's controller layout is chosen in a window of its own, which also has templates beside the developer's, your own and community layouts. ◆
+- A layout editor sets button presses, mode shifts, action sets and layers, in a copy of its own. ◆○
+- On Linux, layouts now also run for games on the windowless Steam host. Their keys and mouse need X11, XWayland or Hyprland.
+- The radial and touch menus of a controller layout show over the game, where Altess's overlay runs inside it.
+- Titles, descriptions and command names of controller layouts show in your language when the file has them. They were always in English.
+
+Repaired:
+
+- With a layout chosen, an Xbox controller no longer counts twice in games that use SDL. A wired Xbox 360 controller still can.
+
+</details>
+
+<details>
+<summary>Overlay (5)</summary>
+
+- You can choose the keys that open the overlay and take a screenshot; the choice counts at once in a running game, and unusable keys are refused with the reason.
+- A game's page and the overlay show the same note now. If you had written two different ones, Altess keeps both texts in it.
+- When you delete a screenshot in the overlay, Altess tells you that its copy on your Steam profile is still there.
+
+Repaired:
+
+- On Linux, the Vulkan layer that counts frames for the overlay loads now, so the frame rate can show. ○
+- "View Steam profile" inside a game opens the player's page in your browser when the overlay is turned off; it did nothing before.
+
+</details>
+
+<details>
+<summary>Big Picture (4)</summary>
+
+- On Linux, Big Picture's power menu can suspend, turn off or restart the computer. Before turning off, it closes a running game and sends its saves.
+- A game's page in Big Picture shows the friends who play it now, played it, own it or have it on their wishlist, with their hours.
+
+Repaired:
+
+- In Big Picture, up and down stop at the next row instead of passing over short ones, and the selected row stays in view.
+- Holding Enter or Space in Big Picture selects once. A key held too long could also answer the question that it had just opened.
+
+</details>
+
+<details>
+<summary>Steam's own pages (8)</summary>
+
+- On Linux with WebKitGTK 4.1, pages that only Steam's website has, such as trade offers, open signed in: in the main window with the Steam Desktop theme, in a second one with the others.
+- The address row leads from Altess's page to the same page on Steam's website and, on Linux, back again. ◆
+- On Linux, Altess lets you choose Altess's pages first, Steam's store, community and profiles instead, a second window, or your browser. ◆
+- On Linux, Steam's web pages play trailers, go full screen, have a Ctrl+F search, and stay as you left them for up to ten minutes. ◆
+- On Linux, after you leave Steam's web pages or close the payment window, Altess reads your cart, wallet, wishlist, followed games and profile again.
+- The menus lead to Steam's pages for your personal calendar, store news, Steam Replay, wallet codes and pending gifts. ◆
+- An open page of Steam's website slows down while nothing on it changes: the store's front page then takes about 5 % of a processor core (Linux).
+- The button before the address reloads Altess's store and profile pages. ◆
+
+</details>
+
+<details>
+<summary>Steam Families and Family View (11)</summary>
+
+- A child's playtime limits count minutes with those of other computers, warn in the last five minutes and close running games when time is over, non-Steam games included.
+- Family View is respected: closed games leave the library, closed parts of Steam don't open, and the PIN ends it until Altess closes. ○
+- Altess asks before you join a Steam Family, which rules out others for a year, and takes the emailed code. ○
+- The family page lists your family's requests of the last 30 days and each member's playtime; answers are given on Steam's website. ◆
+- When family members already play all copies of a shared game, Altess says who and asks before starting it. ○
+- Family View and playtime limits also apply without a connection, because the last known rules are kept on the computer.
+- A game's page leaves out friends, achievements, screenshots, the Workshop and other boxes that Family View has closed. ◆
+- Kinds of content that a Steam Family closes for a child stay out of the store, with no button to open them. ○
+- When a part of Steam is closed or the time is over, a child can ask an adult of the family for access or more playtime from Altess.
+- The page of a shared game names the family member who is playing it. ◆
+- The Family page shows which game each member is playing, next to their role. ◆
+
+</details>
+
+<details>
+<summary>Signing in (5)</summary>
+
+- The sign-in window has Steam's layout, and asks only for the password when a saved sign-in has expired. ◆
+- Sign Out asks first and forgets the account on this computer unless you clear a box, and Change Account shows your other saved accounts. ◆
+
+Repaired:
+
+- After a wrong password, you can type the next one at once. Before, the field had lost the keyboard.
+- After another account signs in, Back and Forward no longer lead to pages of the account before it.
+- An open product key dialog now closes when you are signed out, where it used to stay for the next account.
+
+</details>
+
+<details>
+<summary>Privacy and security (10)</summary>
+
+- Settings › Security lists the devices signed in to your account and can sign one out. Steam may refuse. ◆○
+- Emoji come from a color font on your computer. rc8 loaded those in profiles and comments from a web server; Altess still does that when there is no such font.
+- A chat link whose text names another site shows the real site beside it. Addresses that Steam's filter removed stand in red and can't be clicked.
+- Steam's pages in Altess run in WebKit's sandbox, keep the session in memory only, and are refused when the certificate is not valid (Linux).
+- During a payment the window names the site of PayPal or the bank in another color, says which address it refused, and stays open when Altess closes (Linux).
+- A chat link to any other site first opens Steam's own page that says you are leaving Steam. ◆
+- When a page of Steam's website wants to start an installed game, Altess names the game and asks first (Linux).
+
+Repaired:
+
+- "Mark as private" now asks Steam to hide the game and its DLC from others. Before, the switch did nothing. ○
+- Ctrl+Z in the sign-in window no longer brings back a password that was already sent, for example after somebody signed out.
+- The libraries zip, cookie, rsa, glib and rand are updated for known security and memory faults; the one for archives had two critical advisories.
+
+</details>
+
+<details>
+<summary>Linux desktop (9)</summary>
+
+- On Linux, chat messages and Steam notifications reach you through the desktop's own notifications while Altess is in the tray. A click opens the chat.
+- On Linux, steam:// links can open in Altess, with a switch in the settings that also gives them back. The Flatpak does not have it.
+- A switch in Settings > Interface starts Altess with your desktop session, and a second one keeps it in the tray; the Flatpak does not have them.
+- On Linux, the menu of the tray icon lists up to five installed games you played last and starts them. Hidden and private games stay out.
+- On Linux, with the window hidden, Altess can also tell you that a friend starts a game or comes online, or that a download has finished.
+- On Linux, Altess draws text in plain grey like Valve's client, without the color fringes of the other themes. ◆
+
+Repaired:
+
+- On Hyprland, the window no longer switches between maximized and tiled for two seconds at each start.
+- Starting Altess while it already runs brings its window to the front, also on Wayland and right after an earlier copy was closed.
+- On Linux, times from the other half of the year are no longer an hour off because of summer time.
+
+</details>
+
+<details>
+<summary>Windows (1)</summary>
+
+Repaired:
+
+- On Windows, Altess sets the volume of trailers itself. On some sound outputs they played at full volume, even when muted.
+
+</details>
+
+<details>
+<summary>Speed and memory (4)</summary>
+
+- A window that shows a missing picture no longer redraws itself about 30 times a second for as long as it is open.
+- On Linux with systemd and swap, Altess puts the unused memory of Valve's client away while a game needs that client.
+- The list of licenses in the settings lays out only the lines in sight; with 2,000 licenses it used to take 14 ms per frame.
+- With more than 24 animated avatars or pictures on screen, they are no longer thrown away and decoded again in every frame.
+
+</details>
+
+<details>
+<summary>Languages (6)</summary>
+
+- 3,880 more texts are translated into French, Spanish, Russian and Simplified Chinese. No native speaker has checked the last three languages.
+- Links to Steam's help pages no longer force English; Steam shows them in the language of your session.
+
+Repaired:
+
+- Errors of downloads, library folders, moves and game starts now appear in your language, also when they contain a number or a path.
+- Sizes, speeds and playtimes use a decimal comma in French, Spanish and Russian.
+- "To be announced" in the store is translated, and a review that one person liked no longer says "1 people".
+- In Spanish and Russian, games grouped by month now stand under the full name of May.
+
+</details>
+
+<details>
+<summary>Settings (12)</summary>
+
+- The first start copies the settings and sign-ins of Aurora, which stays as it was. Its games and Proton prefixes are used where they are.
+- The settings open in a window of their own with Steam's list of pages, and the main window keeps its page. ◆
+- If you come from Aurora, you keep your theme; Steam Desktop can be chosen under Settings › Appearance.
+- Settings › Notifications chooses email, pop-up, mobile app or feed for each kind of Steam notification. ◆○
+- After a crash Altess tells you at the next sign-in, and can show a report to copy with names, tokens and addresses removed; nothing is sent.
+- The Help menu opens system information, a system report, Steam's legal pages and the log folder. ◆
+- A Remote Play page in the settings starts Valve's Steam Link app, or opens its download page when it is not installed. ◆
+- On Linux, the Compatibility page lists the Proton versions and Steam runtimes to install or remove, with older ones behind a switch. ◆
+- The bell and the pop-ups follow the choices that your Steam account has for each kind of notification.
+- Environment variables that began with STEAMINRUST_ begin with ALTESS_ now, for example ALTESS_NO_INGAME_OVERLAY.
+
+Repaired:
+
+- Settings survive when the program is killed while it saves them, for example when the computer turns off.
+- Long help texts in Settings > Interface wrap beside their switch instead of running under it, as they did in French.
+
+</details>
+
+<details>
+<summary>Interface and the rest (28)</summary>
+
+- A new theme, Steam Desktop, follows the layout of Valve's client with its menus, tabs, address bar and bottom bar, and new installations start with it.
+- "Show prices" in an inventory reads the Market a hundred items at a time, usually within seconds; rc8 needed over ten minutes for 200 items.
+- You can cut clips from recordings and export them to MP4, with a size limit or your own settings; exporting needs FFmpeg. ◆
+- Altess lists and plays what Steam recorded of your games, with the game's marks on the time line. ◆○
+- Pop-ups slide in at the lower right of the window with a picture of the friend or game, and a click opens the subject. ◆
+- The back and forward arrows also go through the games and collections you opened, and each tab returns to its last page. ◆
+- Altess installs beside Aurora under its own name, altess, and still opens themes and game backups made with Aurora.
+- Altess is published under GPL-3.0-or-later. The parts that come from Aurora and SteamInRust keep their MIT notice.
+- Altess has its own icon, a tower with a lit door, with a simpler drawing for the tray and taskbars.
+- Altess looks for new versions in its own repository, Project-Colony/Altess, and no longer in Aurora's.
+- Steam Support shows your requests and the games you played last, with a search; writing to Support still opens Steam's website. ◆
+- Small Mode keeps the menus, the search and the groups of the library, in a window as small as 230 x 100. ◆
+- A banner at the bottom of the window announces a new version of Altess, with a link to its patch notes. ◆
+- The bell shows the kind, picture and age of each notification, and swings for a minute after a new one. ◆
+- The demo (altess --demo) shows far more without an account: a full profile, chats, recordings, two other computers, and Family View limits with --family-view=pin.
+- Store, community and profile pages show their address on Steam's website, and a click copies it. ◆
+- Authors of themes can ask for the Steam controls with widget_style = "steam" and can add light and medium fonts.
+- If Altess already runs but does not answer for 20 seconds, a second start opens a small window that says so.
+
+Repaired:
+
+- The first click after moving or resizing the window is no longer lost.
+- A steam:// link that Altess cannot follow says so; in rc8 some started a second copy of the program on the same settings.
+- An inventory that fails or breaks off keeps the items it has, says how many are missing, and has a Retry button; so do your Market listings.
+- Other people's public inventories are read from Steam's website; rc8 could show them as private. ○
+- Pictures and trailers load through a proxy on your own computer, given as an address or as localhost in HTTPS_PROXY.
+- Two starts close together no longer leave two copies of the program with two tray icons, and a start during an exit waits and takes over.
+- Your Market listings and buy orders load from the address Steam uses now; rc8 showed an error. ○
+- A steam://validate link asks before it checks a game; rc8 started at once, which could undo your mods.
+- The first press of the Tab key goes to something you can see, no longer to the invisible drag area of the window.
+- Two people signed in to one computer can each use steam:// links in their own copy; in rc8 the second one's links were lost.
+
+</details>
+
+### Coming from Aurora
+
+The first start copies your settings and sign-ins, and Aurora stays as it was. Games and Proton prefixes in Aurora's own folder are used where they are, so keep that folder (`~/.local/share/steaminrust` on Linux). The Flatpak can't read Aurora's settings and starts fresh.
 
 ### Before you install
 
-- The payment, trades, invitations, Family View, group roles and controller layouts have only been tried with made-up data.
-- Starting Valve's client for an anti-cheat game and closing it afterwards works with a made-up game. Its new form, without the interface, has not run with a real one yet.
-- Voice chat is not connected. Its buttons open Steam's web chat.
+- These have only been tried with made-up data: the payment, trades, invitations, Family View, the settings of group chats, joining Steam groups and posting in them, controller layouts, the order of Workshop items, Steam's recordings, LanCache, a second computer and "Mark as private".
+- Putting the memory of Valve's client away, and closing that client when Altess was closed first, have only been tried with a made-up game.
+- Voice chat is not connected. Its buttons open Steam's web chat in Chrome, Chromium or Edge.
 - The Windows version is built and tested in CI, and nobody has used it on a PC yet. Its files are not signed, so Windows warns about an unknown publisher.
-- Nobody whose first language is Russian, Spanish or Chinese has read those translations.
+- Nobody whose first language is Russian, Spanish or Chinese has read the new translations.
 - On Linux, keep Steam installed: Altess uses its files for Proton, for Steam's DRM and for games with anti-cheat.
 
 Altess is licensed under GPL-3.0-or-later. The parts from Aurora and SteamInRust keep their MIT notice.
 
-### New
+### Credits
 
-* Family View, controller layouts, group chat settings and the Workshop ([#6](https://github.com/Project-Colony/Altess/issues/6)) ([fbd3c1a](https://github.com/Project-Colony/Altess/commit/fbd3c1a470fa3b59381604887afefddda79567a6))
-
-
-### Fixes
-
-* **window:** stay still at the start on Hyprland ([#9](https://github.com/Project-Colony/Altess/pull/9))
-* **deps:** update wry, tao and tray-icon ([#4](https://github.com/Project-Colony/Altess/issues/4)) ([160a7c2](https://github.com/Project-Colony/Altess/commit/160a7c2fba3cbf224232017ea61466312ebd67d5))
+Altess builds on the work of mollie2999 and everybody who wrote Aurora, and of madonchik123, who wrote SteamInRust. Parts of this release come from open pull requests of Aurora and from SteamInRust while it was under MIT. They were written by Alexandr-Sol, Chaitany Saini, Cieran Holmes, EpicSkydex, g, Johan Snitt, lucas francisco, madonchik123, matthew, molxruu and zswxp59.
 
 ## [1.0.0-rc8](https://github.com/mollie2999/Aurora/compare/v1.0.0-rc7...v1.0.0-rc8) (2026-12-24)
 
