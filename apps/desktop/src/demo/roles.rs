@@ -66,13 +66,13 @@ impl Groups {
             Command::CreateGroupInviteLink { group_id, chat_id, seconds_valid } => {
                 let expires = if *seconds_valid == 0 { 0 } else { now as u32 + seconds_valid };
                 let code = format!("DEMO{}", self.next());
-                self.links.push(GroupInviteLink { code, creator: self.me, expires, chat_id: chat_id.unwrap_or(0) });
-                return vec![Event::GroupInviteLinks { group_id: *group_id, result: Ok(self.links.clone()) }];
+                self.links.push(GroupInviteLink { code: code.clone(), creator: self.me, expires, chat_id: chat_id.unwrap_or(0) });
+                return vec![Event::GroupInviteLinks { group_id: *group_id, result: Ok(self.links.clone()) }, Event::GroupLinkMade { group_id: *group_id, result: Ok(code) }];
             }
             Command::SetGroupPicture { group_id, .. } => return vec![Event::GroupPictureSet { group_id: *group_id, result: Err("Attachments require a Steam connection.".into()) }],
             Command::LeaveChatGroup { group_id } => {
                 self.groups.remove(group_id);
-                return vec![Event::ChatGroupRemoved(*group_id)];
+                return vec![Event::ChatGroupRemoved { group_id: *group_id, change: 2 }];
             }
             Command::KickGroupMember { group_id, .. }
             | Command::BanGroupMember { group_id, .. }

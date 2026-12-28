@@ -123,7 +123,7 @@ pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action
             actions.push(Action::Navigate { page: "settings".into(), arg: Some("notifications".into()) });
         }
         settings_window::show(app, ctx, actions);
-        group_settings::show(app, ctx);
+        group_settings::show(app, ctx, actions);
         crate::builtin::screenshots::steam::show(app, ctx, actions);
         system_info::show(app, ctx);
         menus::leaving(app, ctx);

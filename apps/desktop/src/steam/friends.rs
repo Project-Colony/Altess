@@ -572,11 +572,6 @@ pub(super) fn away(p: &Persona) -> bool {
     matches!(p.state, PersonaState::Away | PersonaState::Snooze)
 }
 
-/// Whether the player wants to hear nothing of somebody.
-fn blocked(state: &Steam, id: SteamId) -> bool {
-    matches!(state.friends.get(&id), Some(Relationship::Blocked | Relationship::Ignored))
-}
-
 /// The friends that a search for `text` finds, in one list.
 fn found<'a>(state: &'a Steam, text: &str) -> Vec<&'a Persona> {
     let has = |name: &str| model::contains_ignore_case(name, text);
@@ -625,7 +620,7 @@ fn sort_groups<'a>(state: &'a Steam, saved: &Saved) -> Vec<Group<'a>> {
     }
     // Everybody who wrote, friend or not, and the one who waits longest first.
     let calls = state.voice.incoming.iter().filter(|id| !state.unread.contains_key(id));
-    let mut unread: Vec<SteamId> = state.unread.keys().chain(calls).copied().filter(|id| waiting(state, *id) > 0 && !blocked(state, *id)).collect();
+    let mut unread: Vec<SteamId> = state.unread.keys().chain(calls).copied().filter(|id| waiting(state, *id) > 0 && !state.is_blocked(*id)).collect();
     unread.sort_by_key(|id| (state.chats.get(id).and_then(|c| c.last()).map_or(0, |m| m.time), *id));
     let unread = unread.into_iter().map(|id| state.personas.get(&id).map_or_else(|| Cow::Owned(state.persona(id)), Cow::Borrowed)).collect();
     out.insert(0, Group { key: "unread".into(), title: t!("Unread Messages").into(), kind: Kind::Unread, people: unread });
