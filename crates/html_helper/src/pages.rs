@@ -200,10 +200,10 @@ pub(super) fn api() -> &'static Api {
 #[repr(C)]
 #[derive(Default)]
 pub(super) struct Rgba {
-    red: f64,
-    green: f64,
-    blue: f64,
-    alpha: f64,
+    pub(super) red: f64,
+    pub(super) green: f64,
+    pub(super) blue: f64,
+    pub(super) alpha: f64,
 }
 
 /// What the app says in the language of its interface, in this order.
