@@ -210,6 +210,7 @@ impl Extension for Settings {
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
             Some("about") => self.section = Section::About,
+            Some("store") => self.section = Section::Store,
             Some("voice") => self.section = Section::Voice,
             Some("remoteplay") => self.section = Section::RemotePlay,
             Some("music") => self.section = Section::Music,

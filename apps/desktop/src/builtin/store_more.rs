@@ -54,6 +54,8 @@ impl WishSort {
 
 #[derive(Default)]
 pub struct WishView {
+    /// Whose list the filters are for, unless it is the account's own.
+    of: Option<SteamId>,
     pub sort: WishSort,
     pub grid: bool,
     pub query: String,
@@ -75,6 +77,13 @@ pub struct WishView {
 }
 
 impl WishView {
+    fn clear_filters(&mut self) {
+        self.query.clear();
+        self.platform = 0;
+        self.max_price = None;
+        self.on_sale = false;
+    }
+
     /// Whether the filters let `item` through.
     pub(super) fn keeps(&self, item: &QueryItem) -> bool {
         let (windows, mac, linux) = item.platforms;
@@ -203,11 +212,11 @@ impl Store {
         let page = self.section_page.get(id).copied().unwrap_or(0);
         if self.query.as_ref().is_none_or(|(key, p, _)| *key != f || *p != page) {
             let (api, ff) = (self.api.clone(), f.clone());
-            let new = new.then(|| Search { popular_new: true, order: Order::Released, adult: self.adult(), ..Default::default() });
+            let new = new.then(|| Search { list: "popularnew", order: Order::Released, adult: self.adult(), ..Default::default() });
             let slot = self.fetch(async move {
                 let (items, total) = match new {
                     Some(search) => {
-                        let (mut items, total) = api.results(&search, page * 48).await?;
+                        let (mut items, total, _) = api.results(&search, page * 48).await?;
                         items.truncate(48);
                         (items, total)
                     }
@@ -265,9 +274,6 @@ impl Store {
                 Ok(std::sync::Arc::new((items, rest)))
             });
             self.query = Some((f.clone(), self.browse_page, slot));
-        }
-        if ui::steam(t) {
-            return self.steam_browse(ui);
         }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 24.0;
@@ -470,6 +476,8 @@ impl Store {
         let img = Rect::from_min_size(pos2(x_left, rect.top() + 8.0), vec2((116.0_f32 * 460.0 / 215.0).round(), 116.0));
         w::image_or_skeleton(ui, t, img, &it.header, t.corner_small());
         let owned = self.owned.contains(&it.app_id);
+        // What stands on the list of somebody else is bought for them.
+        let gift = matches!(self.view, View::WishlistOf(_));
         let wished = self.is_wishlisted(ctx, it.app_id);
         let right_w = (rect.width() * 0.28).clamp(170.0, 290.0);
         let mid = Rect::from_min_max(pos2(img.right() + 14.0, rect.top() + 8.0), pos2((rect.right() - right_w - 8.0).max(img.right() + 120.0), rect.bottom() - 4.0));
@@ -541,15 +549,18 @@ impl Store {
         }
         let mut b = ui.new_child(egui::UiBuilder::new().max_rect(side).layout(Layout::right_to_left(Align::Max)));
         b.set_clip_rect(side.intersect(ui.clip_rect()));
-        if !owned && !it.coming_soon {
+        if (if gift { it.giftable } else { !owned }) && !it.coming_soon {
             if let Some(pkg) = it.package_id {
-                let clicked = if side.width() < 215.0 {
+                // The words for a gift would not fit beside a price with a discount.
+                let clicked = if gift {
+                    w::icon_button(&mut b, t, icons::GIFT, t!("Purchase as a gift|store"), false, 0).clicked()
+                } else if side.width() < 215.0 {
                     w::icon_button(&mut b, t, icons::CART, t!("Add to cart"), false, 0).clicked()
                 } else {
                     w::button(&mut b, t, Some(icons::CART), t!("Add to cart"), w::Kind::Primary, w::Size::Sm).clicked()
                 };
                 if clicked {
-                    self.add_to_cart(ctx, CartPopup::of(it, pkg, owned));
+                    self.add_to_cart(ctx, CartPopup::of(it, pkg, gift || owned));
                 }
             }
         }
@@ -629,14 +640,48 @@ impl Store {
 
     // ---------- wishlist ----------
 
+    /// The name of an order. The rank is somebody else's on their list.
+    pub(super) fn wish_order(&self, order: WishSort) -> String {
+        if order == WishSort::Rank && self.view != View::Wishlist { t!("Ranked Order|store").to_owned() } else { i18n::tr_dyn(order.label()).to_string() }
+    }
+
     pub(super) fn wishlist_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
-        if !ui::steam(t) {
-            w::page_title(ui, t, t!("Your wishlist"), None);
+        let of = if let View::WishlistOf(id) = self.view { Some(id) } else { None };
+        if std::mem::replace(&mut self.wish.of, of) != of {
+            self.wish.clear_filters();
         }
-        let Some(list) = self.wishlist_entries(ctx) else {
+        if !ui::steam(t) {
+            let title = of.map_or_else(|| t!("Your wishlist").to_owned(), |id| t!("{name}'s wishlist", name = ctx.state.persona(id).name));
+            w::page_title(ui, t, &title, None);
+        }
+        let list = match of {
+            None => self.wishlist_entries(ctx),
+            Some(id) => {
+                if !ctx.state.user_wishlists.contains_key(&id) && self.wishes_asked.insert(id) {
+                    ctx.send(Command::LoadUserWishlist { steam_id: id });
+                }
+                match ctx.state.user_wishlists.get(&id) {
+                    Some(Err(e)) => {
+                        w::empty(ui, t, icons::WARNING, t!("Couldn't load this wishlist"), &i18n::tr_dyn(e));
+                        ui.vertical_centered(|ui| {
+                            if w::button(ui, t, Some(icons::REFRESH), t!("Retry"), w::Kind::Secondary, w::Size::Sm).clicked() && self.wishes_asked.insert(id) {
+                                ctx.send(Command::LoadUserWishlist { steam_id: id });
+                            }
+                        });
+                        return;
+                    }
+                    found => found.and_then(|l| l.as_ref().ok()).cloned(),
+                }
+            }
+        };
+        let Some(list) = list else {
             w::loading(ui, t, t!("Loading…"));
             return;
         };
+        if list.is_empty() && of.is_some() {
+            w::empty(ui, t, icons::HEART, t!("This wishlist is empty or not public"), "");
+            return;
+        }
         if list.is_empty() {
             w::empty(ui, t, icons::HEART, t!("Your wishlist is empty"), t!("Add games from their store pages and you'll be told when they go on sale."));
             return;
@@ -654,7 +699,7 @@ impl Store {
         };
 
         // Order by pending drag result, else Steam's wishlist rank order.
-        let mut order: Vec<AppId> = if let Some(pending) = &self.wish.pending {
+        let mut order: Vec<AppId> = if let Some(pending) = self.wish.pending.as_ref().filter(|_| of.is_none()) {
             let mut v = pending.clone();
             for &(id, _) in &list {
                 if !v.contains(&id) {
@@ -683,10 +728,11 @@ impl Store {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 egui::ComboBox::from_id_salt("wish-sort")
-                    .selected_text(i18n::tr_dyn(self.wish.sort.label()))
+                    .selected_text(self.wish_order(self.wish.sort))
                     .show_ui(ui, |ui| {
                         for s in WishSort::ALL {
-                            ui.selectable_value(&mut self.wish.sort, s, i18n::tr_dyn(s.label()));
+                            let label = self.wish_order(s);
+                            ui.selectable_value(&mut self.wish.sort, s, label);
                         }
                     });
                 ui.label(w::text(t!("Sort by"), 12.5, t.text_dim));
@@ -742,10 +788,7 @@ impl Store {
                     }
                 });
                 if reset {
-                    v.query.clear();
-                    v.platform = 0;
-                    v.max_price = None;
-                    v.on_sale = false;
+                    v.clear_filters();
                 }
             });
             ui.vertical(|ui| {
@@ -754,7 +797,7 @@ impl Store {
                     return;
                 }
                 self.wish.rows.clear();
-                self.wish.reorderable = self.wish.sort == WishSort::Rank && !self.wish.grid;
+                self.wish.reorderable = self.wish.sort == WishSort::Rank && !self.wish.grid && of.is_none();
                 if self.wish.grid {
                     let gap = 16.0;
                     let per = (((ui.available_width() + gap) / (250.0 + gap)).floor() as usize).max(1);

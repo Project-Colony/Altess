@@ -761,7 +761,7 @@ fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
         // Its links and pictures belong to the card here: a click opens it. Text
         // without links leaves the click to the card.
         let doc = rich::parse(&post.html);
-        let quiet = |blocks: &[rich::Block]| rich::Doc { blocks: blocks.to_vec(), links: vec![String::new(); doc.links.len()] };
+        let quiet = |blocks: &[rich::Block]| rich::Doc { blocks: blocks.to_vec(), links: vec![String::new(); doc.links.len()], sizes: doc.sizes.clone() };
         for (i, block) in doc.blocks.iter().take(12).enumerate() {
             if ui.cursor().top() > area.bottom() {
                 break;

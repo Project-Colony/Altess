@@ -208,7 +208,7 @@ pub fn show(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, screen: Rect) {
     if header_clicked && action.is_none() && f.app.state.steam_id != 0 {
         action = Some(MenuAction::Page(Page::Profile(f.app.state.steam_id)));
     }
-    if active && action.is_none() && menu.view == View::ConfirmQuit && !f.app.exit_still_asks() {
+    if active && action.is_none() && menu.view == View::ConfirmQuit && !f.app.exit_still_asks(ui.ctx()) {
         action = Some(MenuAction::Quit);
     }
     let height = rows.y - top + 10.0 * s;
@@ -284,7 +284,7 @@ pub fn show(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, screen: Rect) {
             menu.closing = Some(now);
         }
         Some(MenuAction::Quit) => {
-            if menu.view != View::ConfirmQuit && f.app.exit_asks() {
+            if menu.view != View::ConfirmQuit && f.app.exit_asks(ui.ctx()) {
                 menu.set_view(View::ConfirmQuit);
                 ui.ctx().request_repaint();
             } else {

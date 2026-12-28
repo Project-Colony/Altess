@@ -21,6 +21,8 @@ mod game;
 mod home;
 #[path = "store_lists.rs"]
 mod lists;
+#[path = "store_search.rs"]
+mod search;
 
 pub(super) use bar::field;
 
@@ -28,18 +30,44 @@ pub(super) use bar::field;
 #[derive(Default)]
 pub(super) struct State {
     bar: bar::State,
-    lists: lists::State,
+    search: search::State,
     game: game::State,
     charts: charts::State,
     home: home::State,
     /// The games on the wishlist, read once per frame.
     wished: HashSet<AppId>,
+    /// The languages that the account wants, by Steam's names. The first is its main one.
+    languages: Vec<String>,
+    pub(super) hide: Hide,
+}
+
+/// What stays out of the results of a search. It is kept for the next start:
+/// Steam keeps it with the account.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Hide {
+    ignored: bool,
+    owned: bool,
+    wished: bool,
 }
 
 impl State {
-    /// Another page of the store opens: the panel of the bar goes.
+    /// Another page of the store opens: the panel of the bar goes, and the films of a game end.
     pub(super) fn close_menu(&mut self) {
         self.bar = Default::default();
+        self.quiet();
+    }
+
+    /// The country or the language has changed: all that Steam has said is of no
+    /// use, while what the user looks for stays.
+    pub(super) fn forget_answers(&mut self) {
+        let search = std::mem::take(&mut self.search).without_answers();
+        *self = Self { search, hide: self.hide, ..Default::default() };
+    }
+
+    /// The store is not on screen: nothing plays there.
+    pub(super) fn quiet(&mut self) {
+        self.game.stop_films();
     }
 }
 
@@ -54,6 +82,7 @@ impl Store {
             return false;
         }
         self.steam.wished = self.wishlist_entries(ctx).unwrap_or_default().into_iter().map(|w| w.0).collect();
+        self.steam.languages = ctx.state.store_recs.as_ref().map(|r| r.languages.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| vec![i18n::language().steam_name().to_owned()]);
         let top = ui.cursor().top();
         let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing);
         if self.view == View::Home {
@@ -85,9 +114,8 @@ impl Store {
             }
             View::Points => self.steam_points(ui, t, ctx),
             View::Section(id) => self.steam_section(ui, t, &id),
-            View::Search(_) | View::Creator(..) => self.steam_results(ui),
-            View::Browse => self.browse_page(ui, t, ctx),
-            View::Wishlist => self.steam_wishlist(ui, t, ctx),
+            View::Search(_) | View::Creator(..) | View::Browse => self.steam_results(ui, ctx),
+            View::Wishlist | View::WishlistOf(_) => self.steam_wishlist(ui, t, ctx),
             View::Cart => self.steam_cart(ui, t, ctx),
             View::Charts(chart) => self.steam_charts(ui, &chart),
         }

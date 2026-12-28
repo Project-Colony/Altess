@@ -254,7 +254,7 @@ impl Pager {
 impl Profile {
     /// The comments: how many there are and their pages, the field, then each
     /// with its author.
-    pub(super) fn steam_comments(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool) {
+    pub(super) fn steam_comments(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool, wall: model::ProfileWall) {
         let data = ctx.state.comments.get(&id).cloned();
         let total = data.as_ref().and_then(|d| d.as_ref().ok()).map_or(0, |d| d.total);
         let per = model::COMMENTS_PER_PAGE;
@@ -280,7 +280,9 @@ impl Profile {
                 }
                 Some(Ok(comments)) => comments,
             };
-            self.steam_composer(ui, ctx, id);
+            if wall != model::ProfileWall::ReadOnly {
+                self.steam_composer(ui, ctx, id);
+            }
             for comment in comments.items.iter().take(per as usize) {
                 ui.add_space(18.0);
                 let top = ui.cursor().min;
@@ -474,6 +476,114 @@ mod tests {
             let arrows: Vec<Rect> = found.iter().filter(|f| f.0.size() == Pager::TURN).map(|f| f.0).collect();
             assert_eq!(arrows.len(), 2, "{count}");
             assert!((arrows[0].left() + arrows[1].right() - 2.0 * 477.0).abs() < 1.0, "{count}: {arrows:?}");
+        }
+    }
+
+    /// Account 1 looks at the profile of account 2.
+    struct Bench {
+        egui: egui::Context,
+        theme: Theme,
+        profile: Profile,
+        state: client::State,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let egui = egui::Context::default();
+            egui_extras::install_image_loaders(&egui);
+            ui::install_fonts(&egui);
+            let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+            theme.apply(&egui);
+            let mut still = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(1920, 1200, image::Rgba([10, 200, 120, 255])).write_to(&mut still, image::ImageFormat::Png).unwrap();
+            egui.include_bytes("bytes://still.png", still.into_inner());
+            let mut state = client::State { steam_id: 1, ..Default::default() };
+            state.profiles.insert(2, model::ProfileInfo { steam_id: 2, background: Some("bytes://still.png".into()), ..Default::default() });
+            state.comments.insert(2, Ok(model::Comments { items: vec![model::Comment { id: 5, author: 3, name: "Nova".into(), avatar: None, time: 0, html: "+rep".into() }], total: 1 }));
+            Self { egui, theme, profile: Profile { viewing: Some(2), ..Default::default() }, state }
+        }
+
+        /// The page: where its pictures are, with their textures, and its texts.
+        fn draw(&mut self) -> (Vec<(Rect, egui::TextureId)>, Vec<(String, Rect)>) {
+            self.frame(vec![])
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<(Rect, egui::TextureId)>, Vec<(String, Rect)>) {
+            let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+            let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
+            let mut ctx = Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1268.0, 1200.0))), events, ..Default::default() };
+            let mut out = self.egui.run_ui(input, |ui| self.profile.page("profile", ui, &mut ctx));
+            out.textures_delta.clear();
+            let picture = |s: &egui::epaint::ClippedShape| match &s.shape {
+                Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some((m.calc_bounds(), m.texture_id)),
+                Shape::Rect(r) => r.brush.as_ref().map(|b| (r.rect, b.fill_texture_id)),
+                _ => None,
+            };
+            (out.shapes.iter().filter_map(picture).collect(), crate::steam::settings_window::texts(&out.shapes))
+        }
+    }
+
+    #[test]
+    fn a_film_plays_over_the_still_background() {
+        let mut bench = Bench::new();
+        let large = |pictures: Vec<(Rect, egui::TextureId)>| -> Vec<(Rect, egui::TextureId)> { pictures.into_iter().filter(|p| p.0.width() > 1000.0).collect() };
+        // The picture is decoded beside the first frames.
+        let still = (0..500).find_map(|_| large(bench.draw().0).first().copied().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(5)); None })).expect("the still picture");
+        assert_eq!(still.0.size(), vec2(1920.0, 1200.0));
+        // Its film has no picture yet, or there is no program to decode it.
+        bench.state.profiles.get_mut(&2).unwrap().background_video = Some("https://example.com/film.mp4".into());
+        assert_eq!(large(bench.draw().0), [still]);
+        let film = bench.egui.load_texture("film", egui::ColorImage::filled([192, 108], Color32::RED), Default::default());
+        backdrop::tests::SHOWN.with_borrow_mut(|s| s.insert("https://example.com/film.mp4".into(), (film.id(), vec2(1920.0, 1080.0))));
+        // From the same corner and as wide, with its own height.
+        assert_eq!(large(bench.draw().0), [still, (Rect::from_min_size(still.0.min, vec2(1920.0, 1080.0)), film.id())]);
+
+        // Scrolled out of sight it plays no more.
+        let game = |app_id| model::RecentGame { app_id, name: "Game".into(), ..Default::default() };
+        bench.state.profile_pages.insert(2, Ok(model::ProfilePage { recent: (1..=30).map(game).collect(), ..Default::default() }));
+        let film_at = |bench: &mut Bench, dy: f32| {
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+            bench.frame(vec![egui::Event::PointerMoved(pos2(600.0, 600.0)), wheel]);
+            let pictures = (0..60).map(|_| bench.draw().0).last().unwrap();
+            pictures.iter().find(|p| p.1 == film.id()).map(|p| p.0.top())
+        };
+        bench.draw();
+        assert_eq!(film_at(&mut bench, -500.0), Some(still.0.top() - 500.0));
+        assert_eq!(film_at(&mut bench, -1000.0), None);
+        assert_eq!(film_at(&mut bench, 2000.0), Some(still.0.top()));
+    }
+
+    #[test]
+    fn the_links_stand_under_the_last_game_on_a_short_page() {
+        let mut bench = Bench::new();
+        let game = |app_id, name: &str| model::RecentGame { app_id, name: name.into(), details: vec!["61.4 h".into()], ..Default::default() };
+        bench.state.profile_pages.insert(2, Ok(model::ProfilePage { recent: vec![game(620, "Portal 2")], ..Default::default() }));
+        bench.draw();
+        let texts = bench.draw().1;
+        let top = |text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1.top();
+        assert!((60.0..130.0).contains(&(top("Wishlist") - top("Portal 2"))), "{} {}", top("Portal 2"), top("Wishlist"));
+        assert!(top("Nova") - top("Wishlist") < 200.0, "the comments follow");
+    }
+
+    #[test]
+    fn the_field_for_a_comment_stands_where_steam_takes_one() {
+        use model::ProfileWall::*;
+        for (wall, field, comments) in [(None, true, true), (Some(Unknown), true, true), (Some(Open), true, true), (Some(ReadOnly), false, true), (Some(Closed), false, false)] {
+            for (steam, own_layout) in [(true, false), (false, false), (false, true)] {
+                let mut bench = Bench::new();
+                if !steam {
+                    bench.theme.widget_style = Default::default();
+                    bench.profile.flags.lock().unwrap().steam_profile_ui = !own_layout;
+                }
+                if let Some(wall) = wall {
+                    bench.state.profile_pages.insert(2, Ok(model::ProfilePage { wall, ..Default::default() }));
+                }
+                bench.draw();
+                let texts = bench.draw().1;
+                let has = |text: &str| texts.iter().any(|t| t.0 == text);
+                assert_eq!((has("Add a comment") || has("Add a comment…"), has("Nova")), (field, comments), "{wall:?} {steam} {own_layout} {texts:?}");
+            }
         }
     }
 

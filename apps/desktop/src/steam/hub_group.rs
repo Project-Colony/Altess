@@ -375,7 +375,7 @@ fn announced(ui: &mut Ui, t: &Theme, i: usize, news: &Announced) -> bool {
     // Empty paragraphs take no room on this page.
     let doc = rich::parse(&news.html.replace("<p class=\"bb_paragraph\"></p>", ""));
     // A click anywhere in it opens the announcement, where its links work.
-    let quiet = rich::Doc { links: vec![String::new(); doc.links.len()], blocks: doc.blocks };
+    let quiet = rich::Doc { links: vec![String::new(); doc.links.len()], ..doc };
     let rest = Theme { text: hex(0x969696), accent: web::TEXT, ..t.clone() };
     rich::show_as(&mut text, &rest, &quiet, (14.0, 20.0, 14.0));
     open |= web::spot(ui, ("announced", i), shown.with_min_y(rect.top() + 40.0), &news.title).clicked();

@@ -7,6 +7,7 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod account;
 mod parental;
 mod chat;
 mod cloud;
@@ -15,6 +16,7 @@ mod friends;
 mod game_page;
 pub mod groups;
 mod profile_page;
+mod recordings;
 mod remote;
 mod screenshots;
 mod tools;
@@ -25,6 +27,8 @@ pub use extras::play as play_music;
 
 const BASE: u64 = 76561197960265728;
 const ME: u64 = BASE + 1;
+/// A background of the Points Shop that moves: its picture and its video.
+const OLYMPUS: [&str; 2] = ["items/1145350/98a219db01a598ed5cc6af3c216f13065956df9b.jpg", "items/1145350/cf4a93452a40de8660e751f1cdb1dd83c5d5eccd.mp4"];
 
 pub fn events(local: &local::LocalState) -> Vec<Event> {
     let me = ME;
@@ -78,6 +82,10 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         ];
         let depot = |id, language: &str, dlc_app, size| model::DepotInfo { id, language: language.into(), dlc_app, manifests: vec![("public".into(), 1, size)], ..Default::default() };
         a.depots = vec![depot(621, "", None, 11 << 30), depot(622, "french", None, 640 << 20), depot(623, "german", None, 655 << 20), depot(624, "", Some(6202), 267_900_000)];
+    }
+    // Free to play: these can be taken off the account again.
+    for a in apps.iter_mut().filter(|a| [440, 570, 730].contains(&a.app_id)) {
+        a.removal = model::Removal::Free;
     }
     let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
     apps.extend(dlc);
@@ -152,7 +160,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     let summary = "Collector of indie gems and long co-op nights.\n\nCurrently: replaying Hades on the hardest heat, slowly finishing Stardew Valley's community center, and trying every Portal 2 workshop map my friends send me.\n\nAdd me if you want to play co-op, trade cards or just chat about games. I'm usually online in the evenings.";
     events.push(Event::Profile(model::ProfileInfo {
         steam_id: me,
-        background: Some(model::art::hero(1145360)),
+        background: Some(model::art::community_item(OLYMPUS[0])),
+        background_video: Some(model::art::community_item(OLYMPUS[1])),
         real_name: "Demo Player".into(),
         summary: summary.into(),
         location: "Seattle, Washington, United States".into(),
@@ -537,36 +546,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
     out.push(Event::Locations { country: None, state: None, result: Ok(demo_locations(None, None)) });
     out.push(Event::Locations { country: Some("US".into()), state: None, result: Ok(demo_locations(Some("US"), None)) });
     out.push(Event::Locations { country: Some("US".into()), state: Some("WA".into()), result: Ok(demo_locations(Some("US"), Some("WA"))) });
-    let badge = |title: &str, detail: &str, unlocked: &str| model::Badge { title: title.into(), detail: detail.into(), unlocked: unlocked.into(), ..Default::default() };
-    out.push(Event::Badges {
-        steam_id: me,
-        result: Ok(model::Badges {
-            level: 18,
-            xp: "1,915 XP".into(),
-            next: "85 XP to reach Level 19".into(),
-            progress: 0.6,
-            items: vec![
-                model::Badge { url: format!("https://steamcommunity.com/profiles/{me}/gamecards/413150/"), ..badge("Stardew Valley Badge", "Level 2, 200 XP", "Unlocked 9 Mar, 2023") },
-                model::Badge { url: format!("https://steamcommunity.com/profiles/{me}/badges/1"), ..badge("Years of Service", "300 XP", "Unlocked 3 Feb, 2019") },
-                model::Badge { url: format!("https://steamcommunity.com/profiles/{me}/badges/2"), ..badge("Community Leader", "100 XP", "Unlocked 14 Jun, 2021") },
-                model::Badge { url: format!("https://steamcommunity.com/profiles/{me}/badges/13"), ..badge("Game Collector", "250 XP", "Unlocked 2 Jan, 2024") },
-            ],
-        }),
-    });
-    // Its card collection (`--page=profile --arg=<id>/cards/413150`).
-    let card = |name: &str, n: u32, count: u32| model::Card { name: name.into(), count, series: format!("{n} of 6, Series 1"), image: model::art::header(413150) };
-    out.push(Event::CardSet {
-        steam_id: me,
-        app_id: 413150,
-        foil: false,
-        result: Ok(model::CardSet {
-            title: "Stardew Valley Badge".into(),
-            badge: Some(model::CardBadge { name: "Farmhand".into(), icon: None, level: "Level 2, 200 XP".into(), unlocked: "Unlocked 9 Mar, 2023".into() }),
-            playtime: "212 hrs on record".into(),
-            drops: "No card drops remaining".into(),
-            cards: vec![card("Abigail", 1, 2), card("Linus", 2, 0), card("Shane", 3, 1), card("Krobus", 4, 0), card("Pierre's Shop", 5, 3), card("Spring Festival", 6, 1)],
-        }),
-    });
+    out.extend(account::Account::new(me).events());
     let review = |app_id, recommended, hours: &str, text: &str| model::UserReview {
         app_id,
         recommended,
@@ -683,7 +663,7 @@ fn demo_profile_edit() -> model::ProfileEdit {
             .collect(),
         theme: "Midnight".into(),
         backgrounds: [
-            (1145360, "Hades Underworld", "Hades"),
+            (1145350, "Mount Olympus", "Hades II"),
             (413150, "Pelican Town", "Stardew Valley"),
             (620, "Aperture Labs", "Portal 2"),
             (440, "Mann Co. Workshop", "Team Fortress 2"),
@@ -691,7 +671,10 @@ fn demo_profile_edit() -> model::ProfileEdit {
         ]
         .iter()
         .enumerate()
-        .map(|(i, (app, name, game))| item(9100, i, *app, name, game, model::art::header(*app), model::art::hero(*app)))
+        .map(|(i, (app, name, game))| match i {
+            0 => model::ProfileItemChoice { movie: model::art::community_item(OLYMPUS[1]), ..item(9100, i, *app, name, game, model::art::header(*app), model::art::community_item(OLYMPUS[0])) },
+            _ => item(9100, i, *app, name, game, model::art::header(*app), model::art::hero(*app)),
+        })
         .collect(),
         mini_backgrounds: [
             (1145360, "Elysium Fields", "Hades"),
@@ -851,11 +834,12 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let (group, rooms) = rooms.unwrap_or_default();
         let mut voice = voice::Voice::new(me, group, rooms);
         let start = tokio::time::Instant::now();
-        let web_window = client::web_window::Window::default();
+        let (web_window, web_views) = (client::web_window::Window::default(), client::web_view::Views::default());
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let mut pcs = remote::Pcs::new(now());
         let mut shots = screenshots::Screenshots::new(now());
         let mut agreed: Vec<String> = Vec::new();
+        let mut account = account::Account::new(me);
         loop {
             let next = voice.next();
             let cmd = tokio::select! {
@@ -870,7 +854,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 answer.into_iter().for_each(|e| sink(e));
                 continue;
             }
-            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
+            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).chain(account.answer(&cmd, now())).for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
                     ordinal += 1;
@@ -880,10 +864,12 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     sink(Event::Message(ChatMessage::new(to, me, &chat::answer(&model::chat::escape(&text), now()), (now(), ordinal))));
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
+                Command::LoadFriendsOfGame { app_id } => sink(game_page::friends(app_id)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, install_dir, args } if app_id == extras::PORTAL_2 && !args.entry_chosen => sink(extras::launch_choice(install_dir, args)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args, me + 99).into_iter().for_each(|e| sink(e)),
+                Command::BringSaves { app_id, install_dir, args, .. } => sink(Event::SavesBrought { app_id, install_dir, args: client::LaunchArgs { without_saves: true, ..args } }),
                 Command::HandOver(errand) => sink(Event::HandOverFailed { errand, error: "The demo starts no other programs.".into() }),
                 Command::Voice(op) => {
                     let refuses = matches!(op, model::voice::VoiceOp::CallFriend(f) if people.is_away(f));
@@ -914,7 +900,13 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         sink(Event::WebPageFailed(page.url));
                     }
                 }
+                Command::OpenWebView { door, page } => web_views.open(&client::market::Web::anonymous(), &door, &page, &sink),
                 Command::Screenshots(request) => sink(shots.answer(request)),
+                Command::Recordings(request) => {
+                    let sink = sink.clone();
+                    let now = now();
+                    tokio::task::spawn_blocking(move || sink(recordings::reply(request, now)));
+                }
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatPicture { id, .. } => {
                     sink(Event::ChatUpload { id, state: client::ChatUpload::Failed("Attachments require a Steam connection.".into()) });
@@ -972,6 +964,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadRemotePcs => sink(pcs.list()),
                 Command::AskRemotePc { pc, ask } => pcs.ask(pc, ask).into_iter().for_each(|e| sink(e)),
                 Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
+                Command::MarketPrices { app_id, .. } => sink(Event::MarketPricesDone { app_id, busy: false }),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
                 Command::LoadLicenses { .. } => {
@@ -1024,8 +1017,9 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                             .find(|i| i.id == id)
                             .map(|i| if large && !i.large.is_empty() { i.large.clone() } else { i.image.clone() })
                     };
+                    let film = |list: &[model::ProfileItemChoice]| list.iter().find(|i| i.id == id && !i.movie.is_empty()).map(|i| i.movie.clone());
                     match kind {
-                        0 => demo_profile.background = find_url(&demo_edit.backgrounds, true),
+                        0 => (demo_profile.background, demo_profile.background_video) = (find_url(&demo_edit.backgrounds, true), film(&demo_edit.backgrounds)),
                         1 => demo_profile.mini_background = find_url(&demo_edit.mini_backgrounds, true),
                         2 => demo_profile.avatar_frame = find_url(&demo_edit.frames, false),
                         3 => demo_profile.animated_avatar = find_url(&demo_edit.animated_avatars, false),
@@ -1146,7 +1140,8 @@ mod tests {
             client.send(client::Command::EquipProfileItem { kind: 0, id: 9101 });
             let item_events = recv_until(&mut rx, model::ProfileSave::Item).await;
             assert!(item_events.iter().any(|e| matches!(e, Event::ProfileEdit(Ok(pe)) if pe.equipped[0] == 9101)));
-            assert!(item_events.iter().any(|e| matches!(e, Event::Profile(p) if p.background.as_deref().is_some_and(|u| u.contains("413150")))));
+            // This one does not move, unlike the one before it.
+            assert!(item_events.iter().any(|e| matches!(e, Event::Profile(p) if p.background_video.is_none() && p.background.as_deref().is_some_and(|u| u.contains("413150")))));
 
             client.send(client::Command::SetBackgroundFullScreen { id: 9101, full: false });
             let bg_events = recv_until(&mut rx, model::ProfileSave::BackgroundFlags).await;

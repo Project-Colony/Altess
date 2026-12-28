@@ -100,10 +100,15 @@ impl Profile {
 
     /// Ask once for Steam's profile page data; `None` until it arrives.
     pub(super) fn page_data(&mut self, ctx: &mut Ctx, id: SteamId) -> Option<Result<ProfilePage, String>> {
-        if !ctx.state.profile_pages.contains_key(&id) && self.page_requested.insert(id) {
-            ctx.send(Command::LoadProfilePage { steam_id: id, language: i18n::language().steam_name().into() });
-        }
+        self.load_page(ctx, id);
         ctx.state.profile_pages.get(&id).cloned()
+    }
+
+    pub(super) fn load_page(&mut self, ctx: &Ctx, id: SteamId) {
+        if self.pages.load(ctx.state, id, |c| ctx.send(c)) {
+            self.comment_start.remove(&id);
+            ctx.send(Command::LoadComments { steam_id: id, start: 0 });
+        }
     }
 
     /// The header's right side, as on Steam: Level, the featured badge, the
@@ -144,7 +149,7 @@ impl Profile {
                     ui.label(w::text(&b.detail, 12.5, t.text_dim));
                 });
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), unlocked: String::new(), url: b.url.clone() });
+                    super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), url: b.url.clone(), ..Default::default() });
                 }
             });
         } else if mine && page.is_some() {
@@ -221,7 +226,7 @@ impl Profile {
                         }
                         let tip = if b.detail.is_empty() { b.name.clone() } else { format!("{}\n{}", b.name, b.detail) };
                         if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), unlocked: String::new(), url: b.url.clone() });
+                            super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), url: b.url.clone(), ..Default::default() });
                         }
                     }
                 });
@@ -368,7 +373,9 @@ impl Profile {
                 recent_game(ui, t, ctx, id, g);
             }
             ui.add_space(16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // A row by itself would take all the height that is left and stand in its middle.
+            let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let link = |ui: &mut Ui, label: &str| ui.add(egui::Label::new(w::text(label, 13.0, t.text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                 if link(ui, t!("Reviews")) {
@@ -376,7 +383,8 @@ impl Profile {
                 }
                 ui.label(w::text("|", 13.0, t.text_faint));
                 if link(ui, t!("Wishlist")) {
-                    crate::links::open_http(&format!("https://store.steampowered.com/wishlist/profiles/{id}/"));
+                    let mine = id == ctx.state.steam_id;
+                    ctx.navigate("store", Some(if mine { "wishlist".into() } else { format!("wishlist/{id}") }));
                 }
                 ui.label(w::text("|", 13.0, t.text_faint));
                 if link(ui, t!("All Recently Played")) {
@@ -729,7 +737,7 @@ fn game_badge(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, b: &model::Pag
     ui.painter().galley(pos2(x, top + name.size().y + 2.0), detail, t.text);
     let tip = if b.detail.is_empty() { b.name.clone() } else { format!("{}\n{}", b.name, b.detail) };
     if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), unlocked: String::new(), url: b.url.clone() });
+        super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), url: b.url.clone(), ..Default::default() });
     }
 }
 

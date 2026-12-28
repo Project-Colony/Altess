@@ -57,6 +57,8 @@ enum View {
     Discovery(usize),
     Points,
     Wishlist,
+    /// The wishlist of somebody else.
+    WishlistOf(model::SteamId),
     Cart,
     /// In the Steam interface only.
     Charts(store::charts::Chart),
@@ -154,6 +156,8 @@ pub struct Store {
     hide_owned: bool,
     wish: more::WishView,
     wish_items: Option<(Vec<AppId>, Shared<Arc<[store::query::QueryItem]>>)>,
+    /// Whose wishlists Steam was asked for and has not answered yet.
+    wishes_asked: HashSet<model::SteamId>,
     cart_names: Option<(Vec<Article>, Shared<Vec<(Article, String, String, Vec<AppId>)>>)>,
     /// Steam's "Added to your cart!" popup, for one game.
     cart_popup: Option<more::CartPopup>,
@@ -177,6 +181,7 @@ struct Saved {
     price_log: std::collections::BTreeMap<AppId, Vec<(u64, u64)>>,
     ai_flagged: Vec<AppId>,
     ai_flagged_at: u64,
+    search_hides: steam::Hide,
 }
 
 /// The AI Check curators' list, refreshed once a day while the filter is on.
@@ -243,6 +248,7 @@ impl Store {
             hide_owned: false,
             wish: Default::default(),
             wish_items: None,
+            wishes_asked: HashSet::new(),
             cart_names: None,
             cart_popup: None,
             gift: None,
@@ -423,7 +429,7 @@ impl Store {
             self.tags = None;
             self.ratings.lock().unwrap().clear();
             self.ai_notes.lock().unwrap().clear();
-            self.steam = Default::default();
+            self.steam.forget_answers();
         }
         true
     }
@@ -541,6 +547,9 @@ impl Store {
         if let View::Charts(_) = view {
             self.steam_charts_opened();
         }
+        if view == View::Points {
+            self.points_opened();
+        }
         if let View::App(_) | View::Discovery(_) = view {
             self.shot = 0;
             self.shot_centered = None;
@@ -558,6 +567,7 @@ impl Store {
     }
 
     pub(super) fn start_search(&mut self, q: String) {
+        self.steam_fresh_search();
         self.search = Some((q.clone(), None));
         self.open(View::Search(q));
     }
@@ -566,6 +576,9 @@ impl Store {
     fn page_url(&self, me: model::SteamId) -> String {
         const STORE: &str = "https://store.steampowered.com";
         let app = |id: AppId| format!("{STORE}/app/{id}/");
+        if let (View::Search(_) | View::Creator(..) | View::Browse, Some(url)) = (&self.view, self.steam_results_url()) {
+            return url;
+        }
         match &self.view {
             View::Home => format!("{STORE}/"),
             View::Section(id) => match id.as_str() {
@@ -576,12 +589,13 @@ impl Store {
                 _ => format!("{STORE}/"),
             },
             View::Search(q) => crate::links::with_query(&format!("{STORE}/search/"), &[("term", q)]),
-            View::Creator(kind, name) => crate::links::with_query(&format!("{STORE}/search/"), &[(if kind == "publisher" { "publisher" } else { "developer" }, name)]),
+            View::Creator(kind, name) => crate::links::with_query(&format!("{STORE}/search/"), &[(kind, name)]),
             View::App(id) => app(*id),
             View::Browse => format!("{STORE}/search/"),
             View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()).map(app).unwrap_or_else(|| format!("{STORE}/explore/")),
             View::Points => format!("{STORE}/points/shop"),
             View::Wishlist => format!("{STORE}/wishlist/profiles/{me}/"),
+            View::WishlistOf(id) => format!("{STORE}/wishlist/profiles/{id}/"),
             View::Cart => format!("{STORE}/cart/"),
             // The website has no address of its own for the daily players.
             View::Charts(store::charts::Chart::Played { .. }) => format!("{STORE}/charts/mostplayed"),
@@ -626,6 +640,7 @@ impl Store {
 
     /// A developer's or publisher's games, like their store page.
     fn open_creator(&mut self, kind: &str, name: &str) {
+        self.steam_fresh_search();
         self.search = Some((format!("{kind}:{name}"), None));
         self.open(View::Creator(kind.to_string(), name.to_string()));
     }
@@ -764,11 +779,15 @@ impl Extension for Store {
             self.hide_all();
         }
         self.steam_voted(event);
+        self.steam_points_event(event, ctx);
         if let client::Event::ReviewVoted { result: Err(e), .. } = event {
             ctx.toast(i18n::tr_dyn(e));
         }
         if let client::Event::Wishlist(_) = event {
             self.wish.pending = None;
+        }
+        if let client::Event::UserWishlist { steam_id, .. } = event {
+            self.wishes_asked.remove(steam_id);
         }
         if let client::Event::DiscoveryQueue(r) = event {
             self.discovery_wait = false;
@@ -780,6 +799,7 @@ impl Extension for Store {
             // A new account: its own picks and discovery queue.
             self.recs_asked = false;
             self.recs = None;
+            self.wishes_asked.clear();
             self.discovery = None;
             self.discovery_wait = false;
             self.discovery_late = false;
@@ -809,7 +829,8 @@ impl Extension for Store {
         match arg {
             Some(a) if a.starts_with("section:") => self.open(View::Section(a.trim_start_matches("section:").to_string())),
             Some(a) if a.starts_with("search:") => self.start_search(a.trim_start_matches("search:").to_string()),
-            Some(a) if a.starts_with("developer:") || a.starts_with("publisher:") => {
+            Some(a) if a.starts_with("results:") => self.steam_results_at(a.trim_start_matches("results:")),
+            Some(a) if ["developer:", "publisher:", "franchise:"].iter().any(|kind| a.starts_with(kind)) => {
                 let (kind, name) = a.split_once(':').unwrap_or_default();
                 self.open_creator(kind, name);
             }
@@ -818,7 +839,10 @@ impl Extension for Store {
                     self.open_tag(tag);
                 }
             }
-            Some("browse") => self.open(View::Browse),
+            Some("browse") => {
+                self.steam_fresh_search();
+                self.open(View::Browse);
+            }
             Some("discovery") => self.open(View::Discovery(0)),
             Some(a) if a.starts_with("discovery/") => {
                 let pos = a.trim_start_matches("discovery/").parse().unwrap_or(0);
@@ -833,6 +857,11 @@ impl Extension for Store {
                 }
             }
             Some("wishlist") => self.open(View::Wishlist),
+            Some(a) if a.starts_with("wishlist/") => {
+                if let Ok(id) = a.trim_start_matches("wishlist/").parse() {
+                    self.open(View::WishlistOf(id));
+                }
+            }
             Some("cart") => self.open(View::Cart),
             Some(a) if a.starts_with("charts:") => self.open(View::Charts(store::charts::Chart::from_path(&a[7..]).unwrap_or_default())),
             Some(a) => {
@@ -851,11 +880,13 @@ impl Extension for Store {
         if self.frames.saturating_sub(self.drawn_frame) > 2 {
             self.trailer = None;
             self.micro = Default::default();
+            self.steam.quiet();
         }
     }
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         self.drawn_frame = self.frames;
+        self.steam_is_on(ui::steam(ctx.theme));
         if let Some(arg) = self.nav_out.take() {
             ctx.navigate("store", arg);
         }
@@ -896,7 +927,12 @@ impl Extension for Store {
                 });
                 if let Some(url) = bg_url {
                     let full = ui.max_rect();
-                    let bg = Rect::from_min_size(full.min, vec2(full.width(), 580.0));
+                    let mut bg = Rect::from_min_size(full.min, vec2(full.width(), 580.0));
+                    if ui::steam(&t) {
+                        // Whole, at most 2300 wide, in the middle of a wider window.
+                        let wide = full.width().min(2300.0);
+                        bg = Rect::from_min_size(pos2(full.center().x - wide / 2.0, full.top()), vec2(wide, (wide * 0.5635).round()));
+                    }
                     if w::paint_cover(ui, bg, &url, CornerRadius::ZERO) {
                         // Steam's own picture behind the page is much darker than the raw one.
                         ui.painter().rect_filled(bg, CornerRadius::ZERO, t.bg.gamma_multiply(if ui::steam(&t) { 0.85 } else { 0.55 }));
@@ -930,12 +966,12 @@ impl Extension for Store {
                             View::Section(id) => self.section(ui, &t, &id),
                             View::Search(q) => self.search_results(ui, &t, &t!("Results for “{q}”", q = q)),
                             View::Creator(kind, name) => {
-                                let title = if kind == "publisher" { t!("Published by {name}", name = name) } else { t!("Developed by {name}", name = name) };
+                                let title = if kind == "publisher" { t!("Published by {name}", name = name) } else if kind == "franchise" { name.clone() } else { t!("Developed by {name}", name = name) };
                                 self.search_results(ui, &t, &title)
                             }
                             View::Browse => self.browse_page(ui, &t, ctx),
                             View::Points => self.points_page(ui, &t, ctx),
-                            View::Wishlist => self.wishlist_page(ui, &t, ctx),
+                            View::Wishlist | View::WishlistOf(_) => self.wishlist_page(ui, &t, ctx),
                             View::Cart => self.cart_page(ui, &t, ctx),
                             View::App(_) | View::Discovery(_) | View::Charts(_) => {}
                         }
@@ -1042,6 +1078,7 @@ impl Extension for Store {
             price_log: self.price_log.clone(),
             ai_flagged: f.ids.iter().copied().collect(),
             ai_flagged_at: f.fetched_at,
+            search_hides: self.steam.hide,
         })
         .ok()
     }
@@ -1051,6 +1088,7 @@ impl Extension for Store {
             self.chosen = saved.hidden.into_iter().collect();
             self.itad_key = saved.itad_key;
             self.price_log = saved.price_log;
+            self.steam.hide = saved.search_hides;
             let mut f = self.ai_flagged.lock().unwrap();
             f.ids = saved.ai_flagged.into_iter().collect();
             f.fetched_at = saved.ai_flagged_at;
@@ -1073,6 +1111,7 @@ fn view_key(v: &View) -> String {
         View::Discovery(pos) => format!("d:{pos}"),
         View::Points => "points".into(),
         View::Wishlist => "wishlist".into(),
+        View::WishlistOf(id) => format!("wishlist:{id}"),
         View::Cart => "cart".into(),
         View::Charts(chart) => format!("charts:{}", chart.path()),
     }
@@ -2398,6 +2437,7 @@ fn view_arg(view: &View) -> Option<String> {
         View::Discovery(pos) => Some(format!("discovery/{pos}")),
         View::Points => Some("points".into()),
         View::Wishlist => Some("wishlist".into()),
+        View::WishlistOf(id) => Some(format!("wishlist/{id}")),
         View::Cart => Some("cart".into()),
         View::Charts(chart) => Some(format!("charts:{}", chart.path())),
     }
@@ -2442,6 +2482,7 @@ mod tests {
         assert_eq!(view_arg(&View::Discovery(0)).as_deref(), Some("discovery"));
         assert_eq!(view_arg(&View::Discovery(4)).as_deref(), Some("discovery/4"));
         assert_eq!(view_arg(&View::Browse).as_deref(), Some("browse"));
+        assert_eq!(view_arg(&View::WishlistOf(76561197960265728)).as_deref(), Some("wishlist/76561197960265728"));
     }
 
     #[test]

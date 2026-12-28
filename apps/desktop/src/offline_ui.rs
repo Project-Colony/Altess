@@ -18,7 +18,7 @@ pub struct ConnectionError {
 }
 
 /// Pages that only work with a connection to Steam.
-const NEEDS_STEAM: &[&str] = &["store", "community", "community_home", "profile", "inventory", "workshop", "support"];
+const NEEDS_STEAM: &[&str] = &["store", "community", "community_home", "profile", "inventory", "workshop", "support", crate::steam::web_page::PAGE];
 
 fn needs_steam(page: &str) -> bool {
     NEEDS_STEAM.contains(&page) || crate::builtin::hub::PAGES.contains(&page)
@@ -201,11 +201,12 @@ pub fn account_items(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
 /// A page that needs Steam, while offline: "You're offline" instead.
 /// Returns true when it drew the page.
 pub fn page(app: &mut SteamApp, ui: &mut Ui, page: &str) -> bool {
-    if app.state.online() || !needs_steam(page) {
+    let reconnecting = matches!(app.state.link, Link::Reconnecting { .. });
+    // A page of the website has a connection of its own, which may still work.
+    if app.state.online() || !needs_steam(page) || reconnecting && page == crate::steam::web_page::PAGE {
         return false;
     }
     let t = app.prefs.theme.clone();
-    let reconnecting = matches!(app.state.link, Link::Reconnecting { .. });
     ui.vertical_centered(|ui| {
         ui.add_space(110.0);
         ui.label(w::text(icons::PLUGS, 52.0, t.text_faint));

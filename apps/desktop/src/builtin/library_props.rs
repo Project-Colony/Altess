@@ -26,6 +26,8 @@ pub enum PropTab {
     Dlc,
     Controller,
     Workshop,
+    /// Only the Steam interface has it.
+    Recording,
     Privacy,
     Customization,
 }
@@ -347,6 +349,7 @@ impl Library {
                         PropTab::Controller => self.tab_controller(ui, t, ctx, app_id),
                         PropTab::Dlc => self.tab_dlc(ui, t, ctx, app_id, installed.as_ref(), owned.as_ref()),
                         PropTab::Workshop => self.tab_workshop(ui, t, ctx, app_id, installed.as_ref()),
+                        PropTab::Recording => {}
                         PropTab::Privacy => self.tab_privacy(ui, t, ctx, app_id),
                         PropTab::Customization => self.tab_custom(ui, t, app_id, custom.is_some()),
                     }
@@ -451,7 +454,7 @@ impl Library {
                 local::open_folder(&backups);
             }
             if let Some(r) = &report {
-                ui.label(w::text(cloud_words(r), 12.5, if r.conflicts.is_empty() && r.elsewhere.is_empty() { t.text_faint } else { t.away }));
+                ui.label(w::text(cloud_words(r), 12.5, if r.conflicts.is_empty() && r.elsewhere.is_empty() && r.left_out.is_empty() { t.text_faint } else { t.away }));
             }
         });
         if let (Some(r), Some(g)) = (&report, installed) {
@@ -970,7 +973,8 @@ impl Library {
             ui.label(w::text(t!("Version information appears once your owned games are loaded from Steam."), 13.5, t.text_faint));
             return;
         }
-        let mut chosen = self.games.get(&app).map(|g| g.branch.clone()).filter(|b| !b.is_empty()).unwrap_or(installed_branch.clone());
+        let was = self.games.get(&app).map(|g| g.branch.clone()).filter(|b| !b.is_empty()).unwrap_or(installed_branch.clone());
+        let mut chosen = was.clone();
         for b in &branches {
             let label = if b.name == "public" { t!("None (default version)").to_string() } else { b.name.clone() };
             let r = w::panel(t).show(ui, |ui| {
@@ -994,8 +998,10 @@ impl Library {
             let _ = r;
             ui.add_space(6.0);
         }
+        if chosen != was {
+            self.set_game_branch(app, chosen.clone(), &installed_branch);
+        }
         let s = self.settings_mut(app);
-        s.branch = chosen.clone();
         ui.add_space(8.0);
         section(ui, t, t!("Private beta code"), t!("Some betas need a code from the developer."), |ui| {
             ui.add(egui::TextEdit::singleline(&mut s.beta_code).desired_width(260.0).margin(vec2(10.0, 8.0))).with_edit_menu();
@@ -1336,6 +1342,8 @@ fn cloud_words(r: &model::CloudReport) -> String {
         t!("{n} files changed both here and in the cloud", n = r.conflicts.len())
     } else if let Some(waits) = super::cloud::waits_for(r) {
         waits.into()
+    } else if let Some(full) = super::cloud::full(r) {
+        full
     } else if r.uploaded + r.downloaded > 0 {
         t!("Synced {when}: {up} up, {down} down", when = ui::ago(r.finished), up = r.uploaded, down = r.downloaded)
     } else {

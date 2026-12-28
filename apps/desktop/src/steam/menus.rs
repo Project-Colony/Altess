@@ -271,7 +271,7 @@ pub fn view(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     page(ui, actions, t!("Inventory"), "inventory", None);
     page(ui, actions, t!("Update News|steam"), "library", Some("news"));
     s::menu_line(ui);
-    page(ui, actions, t!("Screenshots"), "screenshots", None);
+    page(ui, actions, t!("Recordings & Screenshots"), "screenshots", None);
 }
 
 const STEAM_VR: model::AppId = 250820;

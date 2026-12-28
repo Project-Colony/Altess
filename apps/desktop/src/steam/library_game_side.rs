@@ -61,12 +61,13 @@ fn boxed(ui: &mut Ui, name: &str, links: Links, add: impl FnOnce(&mut Ui)) -> Op
             // One over the other when they do not fit side by side.
             let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), w::font(13.0), LINK).size().x + 24.0;
             let stacked = !links.left.is_empty() && !links.right.is_empty() && wide(links.left) + wide(links.right) > ui.available_width();
-            let (mut row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if stacked { 54.0 } else { 27.0 }), Sense::hover());
+            let last = 27.0 + link_text(ui, links.right).1;
+            let (mut row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if stacked { 27.0 + last } else { last }), Sense::hover());
             let upper = row.with_max_y(row.top() + 27.0);
             if !links.left.is_empty() && link(ui, (name, "left"), upper.left_center(), false, links.left, LINK).clicked() {
                 clicked = Some(Clicked::Left);
             }
-            row.min.y = row.bottom() - 27.0;
+            row.min.y = row.bottom() - last;
             if !links.right.is_empty() && link(ui, (name, "right"), row.right_center(), true, links.right, LINK).clicked() {
                 clicked = Some(Clicked::Right);
             }
@@ -122,10 +123,12 @@ impl Library {
             if open(Feature::Community) {
                 self.steam_workshop(ui, game, ctx);
             }
-            if open(Feature::Profile) {
-                steam_screenshots(ui, game, ctx);
-                self.steam_review(ui, game, ctx);
-            }
+        }
+        if open(Feature::Profile) {
+            steam_media(ui, game, ctx);
+        }
+        if game.custom.is_none() && open(Feature::Profile) {
+            self.steam_review(ui, game, ctx);
         }
     }
 
@@ -614,32 +617,60 @@ fn steam_cards(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
         question_mark(ui, "about cards", mark, &format!("{}\n\n{}", t!("Trading cards drop as you play. You can trade with friends (or the Steam Community Market) the cards that won't drop for you."), t!("Complete a full set of trading cards and craft them into Badges.  Badges raise your Steam level and unlock benefits to your profile and account.")));
     }
     if clicked.is_some() {
-        crate::links::open_http(&format!("https://steamcommunity.com/my/gamecards/{}/", game.id));
+        ctx.navigate("profile", Some(format!("{}/cards/{}", ctx.state.steam_id, game.id)));
     }
 }
 
-/// Your last screenshots of the game on this computer.
-fn steam_screenshots(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
-    let Some(shots) = ctx.state.game_pages.get(&game.id).and_then(|p| p.screenshots.as_ref()).filter(|s| !s.is_empty()) else { return };
-    let manage = match shots.len() {
-        1 => t!("Manage my screenshot").to_owned(),
-        n => t!("Manage my {n} screenshots", n = n),
+/// Your last screenshots and recordings of the game on this computer.
+fn steam_media(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
+    use crate::builtin::screenshots::{Screenshots, steam::recordings};
+    // Steam knows a game that was added to it by a number of its own.
+    let id = game.custom.as_ref().and_then(|c| c.steam_app_id).map_or(game.id.into(), recordings::long_id);
+    let of_page = ctx.state.game_pages.get(&game.id).and_then(|p| p.screenshots.clone());
+    let read = ctx.with_ext("screenshots", |s: &mut Screenshots, ctx| {
+        let tapes = s.tapes_of(ctx, id);
+        // The page of a game that isn't from Steam brings none.
+        let shots = if game.custom.is_some() { s.shots_of(id) } else { of_page };
+        Some((tapes?, shots?))
+    });
+    let Some((tapes, shots)) = read.flatten() else { return };
+    // The newest first, a picture or a recording.
+    let mut all: Vec<(u64, Result<&client::ingame::LocalScreenshot, &recordings::Tape>)> = shots.iter().map(|s| (s.modified, Ok(s))).chain(tapes.iter().map(|t| (t.created(), Err(t)))).collect();
+    all.sort_by_key(|m| std::cmp::Reverse(m.0));
+    let manage = match all.len() {
+        0 => {
+            let clicked = boxed(ui, t!("Recordings and Screenshots"), Links { right: t!("Change My Screenshot Key"), ..Default::default() }, |ui| {
+                words(ui, t!("You haven't taken any screenshots yet"), LINK);
+                ui.add_space(10.0);
+                words(ui, &t!("You can take a screenshot by pressing {keys} while in game.", keys = crate::overlay_keys::current().screenshot.label()), LINK);
+                ui.add_space(16.0);
+            });
+            if clicked.is_some() {
+                ctx.navigate("settings", Some("overlay".into()));
+            }
+            return;
+        }
+        1 => t!("Manage my recordings and screenshots").to_owned(),
+        n => t!("Manage my {n} recordings and screenshots", n = n),
     };
     let mut open = None;
-    let clicked = boxed(ui, t!("Screenshots|steam"), Links { right: &manage, ..Default::default() }, |ui| {
+    let clicked = boxed(ui, t!("Recordings and Screenshots"), Links { right: &manage, ..Default::default() }, |ui| {
         let wide = (ui.available_width() / 2.0).floor();
-        for (rect, shot) in tiles(ui, shots.len().min(4), vec2(wide, (wide * 9.0 / 16.0).round())).into_iter().zip(shots) {
-            let resp = spot(ui, ("shot", &shot.name), rect, &shot.name);
-            if !w::paint_cover(ui, rect, &game_data::shot_uri(shot.thumb.as_ref().unwrap_or(&shot.path)), SQUARE) {
-                ui.painter().rect_filled(rect, SQUARE, hex(0x15181d));
+        for (rect, (_, media)) in tiles(ui, all.len().min(4), vec2(wide, (wide * 9.0 / 16.0).round())).into_iter().zip(&all) {
+            let name = media.map_or_else(|t| t.place(), |s| s.name.clone());
+            let resp = spot(ui, ("shot", &name), rect, &name);
+            match media {
+                Ok(shot) if !w::paint_cover(ui, rect, &game_data::shot_uri(shot.thumb.as_ref().unwrap_or(&shot.path)), SQUARE) => _ = ui.painter().rect_filled(rect, SQUARE, hex(0x15181d)),
+                Ok(_) => {}
+                Err(tape) => _ = ctx.with_ext("screenshots", |s: &mut Screenshots, _| s.paint_tape(ui, rect, tape)),
             }
             s::focus(ui, &resp, rect, 0);
             if resp.clicked() {
-                open = Some(format!("{}/{}", game.id, shot.name));
+                open = Some(format!("{id}/{name}"));
             }
         }
     });
-    if let Some(place) = open.or_else(|| clicked.map(|_| game.id.to_string())) {
+    if let Some(place) = open.or_else(|| clicked.map(|_| id.to_string())) {
         ctx.navigate("screenshots", Some(place));
     }
 }
@@ -775,6 +806,58 @@ mod tests {
         let words: Vec<String> = texts(&bench.frame(vec![]).1).into_iter().map(|t| t.0).collect();
         assert_eq!(words.iter().filter(|w| *w == "4.5 hrs played recently").count(), 7);
         assert!(words.iter().any(|w| w == "Show Less"));
+    }
+
+    /// Gives the extension of the screenshots what the client found on the disk.
+    fn found(bench: &mut Bench, event: client::Event) {
+        use crate::builtin::screenshots::Screenshots;
+        bench.with(|_, cx| cx.with_ext("screenshots", |s: &mut Screenshots, cx| extensions::Extension::on_event(s, &event, cx)).unwrap());
+    }
+
+    #[test]
+    fn the_box_of_the_screenshots_is_there_without_any() {
+        let mut bench = Bench::new(true);
+        bench.registry.register(crate::builtin::screenshots::Screenshots::default());
+        let words = |bench: &mut Bench| texts(&bench.frame(vec![]).1);
+        bench.apply(client::Event::GamePage { steam_id: 20, app_id: 620, part: Part::Screenshots(vec![]) });
+        assert!(!words(&mut bench).iter().any(|t| t.0 == "You haven't taken any screenshots yet"), "the recordings aren't read yet");
+        found(&mut bench, client::Event::Recordings(client::recordings::Response::List { steam: vec![], own: vec![] }));
+        bench.frame(vec![]);
+        let all = words(&mut bench);
+        for text in ["You haven't taken any screenshots yet", "You can take a screenshot by pressing F12 while in game."] {
+            assert!(all.iter().any(|t| t.0 == text), "no {text:?} in {all:?}");
+        }
+        let at = all.iter().find(|t| t.0 == "Change My Screenshot Key").unwrap().1 + vec2(5.0, 5.0);
+        let mut sent = Vec::new();
+        for events in [vec![egui::Event::PointerMoved(at)], vec![button(at, true)], vec![button(at, false)]] {
+            sent.extend(bench.frame(events).0);
+        }
+        assert!(sent.contains(&"open settings".to_owned()), "{sent:?}");
+    }
+
+    #[test]
+    fn a_game_that_was_added_to_steam_shows_its_recordings() {
+        use crate::builtin::screenshots::steam::recordings::long_id;
+        use local::recordings::{Recording, Session, Video};
+        let mut bench = Bench::new(true);
+        bench.registry.register(crate::builtin::screenshots::Screenshots::default());
+        let long = long_id(0x8000_0007);
+        let tape = |game| Recording { game, sessions: vec![Session { length: 5000, videos: vec![Video { to: 5000, ..Default::default() }], ..Default::default() }], ..Default::default() };
+        found(&mut bench, client::Event::Recordings(client::recordings::Response::List { steam: vec![tape(long), tape(620)], own: vec![] }));
+        let shot = |game| local::screenshots::Shot { game, name: "a.jpg".into(), path: "/a.jpg".into(), ..Default::default() };
+        found(&mut bench, client::Event::Screenshots(client::screenshots::Response::Local(vec![shot(long), shot(620)])));
+        let of = |steam_app_id| CustomGame { name: "My Game".into(), id: 7, steam_app_id, ..Default::default() };
+        for (steam_app_id, text) in [(Some(0x8000_0007), "Manage my 2 recordings and screenshots"), (None, "You haven't taken any screenshots yet")] {
+            let game = Shown { id: 7, name: "My Game".into(), icon: None, installed: None, owned: None, custom: Some(of(steam_app_id)) };
+            let egui = bench.egui.clone();
+            let mut shapes = Vec::new();
+            bench.with(|_, cx| {
+                let mut out = egui.run_ui(egui::RawInput::default(), |ui| steam_media(ui, &game, cx));
+                out.textures_delta.clear();
+                shapes = out.shapes.into_iter().map(|s| s.shape).collect();
+            });
+            assert!(texts(&shapes).iter().any(|t| t.0 == text), "no {text:?} in {:?}", texts(&shapes));
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ fn main() {
                 c.send(Command::LoadPlayerGames { steam_id: owner, language: "english".into() });
                 c.send(Command::LoadSupportTickets);
                 c.send(Command::LoadSteamCollections);
-                c.send(Command::LoadBadges { steam_id: owner });
+                c.send(Command::LoadBadges { steam_id: owner, language: "english".into(), order: Default::default(), page: 1 });
                 c.send(Command::LoadComments { steam_id: owner, start: 0 });
             }
             Event::LoginFailed(e) => panic!("login failed: {e}"),

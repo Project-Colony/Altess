@@ -42,6 +42,7 @@ store.workspace = true
 voice.workspace = true
 
 [dev-dependencies]
+image = { workspace = true, features = ["gif"] }
 tracing-subscriber.workspace = true
 
 [target.'cfg(unix)'.dependencies]
