@@ -13,7 +13,7 @@
 //! Legacy tokens stored inline in `accounts.json` are also migrated
 //! automatically on first load.
 
-use model::SteamId;
+use model::{PersonaState, SteamId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ pub struct SavedAccount {
     pub persona_name: String,
     #[serde(default)]
     pub avatar_hash: Option<String>,
+    /// The status the player chose last, set again at the next sign-in.
+    #[serde(default)]
+    pub persona_state: Option<PersonaState>,
     /// From the credential store ([`credentials`]); empty from [`load`] and
     /// [`find`]. Read from old plaintext files only to move it out of them.
     #[serde(default, skip_serializing)]
@@ -42,6 +45,7 @@ impl std::fmt::Debug for SavedAccount {
             .field("steam_id", &self.steam_id)
             .field("persona_name", &self.persona_name)
             .field("avatar_hash", &self.avatar_hash)
+            .field("persona_state", &self.persona_state)
             .field("refresh_token", &"[REDACTED]")
             .field("guard_data", &self.guard_data.as_ref().map(|_| "[REDACTED]"))
             .finish()
@@ -53,18 +57,18 @@ fn fallback_config_dir() -> PathBuf {
     {
         // SAFETY: `getuid()` has no preconditions and never fails.
         let uid = unsafe { libc::getuid() };
-        PathBuf::from(format!("/tmp/steaminrust-{uid}"))
+        PathBuf::from(format!("/tmp/altess-{uid}"))
     }
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA")
             .filter(|v| !v.is_empty())
-            .map(|base| PathBuf::from(base).join("SteamInRust"))
-            .unwrap_or_else(|| std::env::temp_dir().join("SteamInRust"))
+            .map(|base| PathBuf::from(base).join("Altess"))
+            .unwrap_or_else(|| std::env::temp_dir().join("Altess"))
     }
     #[cfg(not(any(unix, windows)))]
     {
-        std::env::temp_dir().join("SteamInRust")
+        std::env::temp_dir().join("Altess")
     }
 }
 
@@ -75,11 +79,16 @@ fn resolve_config_dir(primary: Option<PathBuf>) -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
-    resolve_config_dir(directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust").map(|d| d.config_dir().to_path_buf()))
+    // What a test saves never gets into the folder of an installed Altess.
+    #[cfg(test)]
+    let dir = Some(std::env::temp_dir().join(format!("altess-client-tests-{}", std::process::id())));
+    #[cfg(not(test))]
+    let dir = directories::ProjectDirs::from("dev", "Altess", "Altess").map(|d| d.config_dir().to_path_buf());
+    resolve_config_dir(dir)
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
-    let base = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")
+    let base = directories::ProjectDirs::from("dev", "Altess", "Altess")
         .map(|d| d.config_dir().to_path_buf())
         .unwrap_or_else(fallback_config_dir);
     ensure_private_dir_at(dir, Some(&base))
@@ -135,6 +144,17 @@ fn accounts_path(dir: &Path) -> PathBuf {
 
 fn credentials_path(dir: &Path) -> PathBuf {
     dir.join("credentials.json")
+}
+
+/// After `local::adopt_settings` copied Aurora's accounts: copies their sign-ins too.
+/// An account whose sign-in can't be read asks for its password again.
+pub fn adopt_sign_ins() {
+    for account in load() {
+        if let Err(e) = secrets::adopt(&account.account_name) {
+            tracing::warn!("the sign-ins of Aurora could not be copied: {e}");
+            break;
+        }
+    }
 }
 
 /// The saved accounts, without credentials (see [`credentials`]).
@@ -283,7 +303,7 @@ fn open_unique_temp(dir: &Path, base_name: &str) -> std::io::Result<(std::fs::Fi
 
 /// Replace `path` with `bytes`, mode 0600 on Unix inside a 0700 parent dir,
 /// using a unique `O_EXCL` temporary file.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent directory"))?;
     ensure_private_dir(dir)?;
@@ -373,6 +393,9 @@ fn upsert_with(dir: &Path, backend: &impl SecretBackend, mut acc: SavedAccount) 
         if acc.avatar_hash.is_none() {
             acc.avatar_hash = old.avatar_hash.clone();
         }
+        if acc.persona_state.is_none() {
+            acc.persona_state = old.persona_state;
+        }
     }
     list.retain(|a| !a.account_name.eq_ignore_ascii_case(&acc.account_name));
     list.insert(0, acc);
@@ -422,7 +445,7 @@ trait SecretBackend {
 mod secrets {
     use super::SecretBackend;
 
-    const SERVICE: &str = "dev.SteamInRust.SteamInRust";
+    const SERVICE: &str = "dev.Altess.Altess";
 
     pub struct OsKeyring;
 
@@ -431,7 +454,11 @@ mod secrets {
     }
 
     fn get(kind: &str, account: &str) -> keyring::Result<Option<String>> {
-        match entry(kind, account)?.get_password() {
+        read(entry(kind, account)?)
+    }
+
+    fn read(entry: keyring::Entry) -> keyring::Result<Option<String>> {
+        match entry.get_password() {
             Ok(s) => Ok(Some(s)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e),
@@ -447,6 +474,20 @@ mod secrets {
                 Err(err) => Err(err),
             },
         }
+    }
+
+    /// Copies what Aurora, the program Altess comes from, saved for an account.
+    /// Aurora keeps its own entries.
+    pub fn adopt(account: &str) -> Result<(), String> {
+        let old = |kind: &str| read(keyring::Entry::new(&format!("dev.SteamInRust.SteamInRust.{kind}"), &account.to_lowercase())?);
+        access(|| {
+            for kind in ["refresh-token", "guard-data"] {
+                if get(kind, account)?.is_none() {
+                    set(kind, account, old(kind)?.as_deref())?;
+                }
+            }
+            Ok(())
+        })
     }
 
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -597,6 +638,7 @@ mod tests {
             steam_id: 76561198000000001,
             persona_name: "Alice".into(),
             avatar_hash: None,
+            persona_state: None,
             refresh_token: "eyJhbGciOi.secret_refresh".into(),
             guard_data: Some("guard_machine_secret".into()),
         };
@@ -643,10 +685,10 @@ mod tests {
         crate::offline::write(&off, &vec![1u32, 2, 3]);
         assert_eq!(std::fs::metadata(&off).unwrap().permissions().mode() & 0o777, 0o600);
 
-        // Verify config_dir fallback never returns "." and enforces 0700 `/tmp/steaminrust-<uid>`!
+        // Verify config_dir fallback never returns "." and enforces 0700 `/tmp/altess-<uid>`!
         let fb = resolve_config_dir(None);
         let uid = unsafe { libc::getuid() };
-        assert_eq!(fb, PathBuf::from(format!("/tmp/steaminrust-{uid}")));
+        assert_eq!(fb, PathBuf::from(format!("/tmp/altess-{uid}")));
         assert_eq!(std::fs::metadata(&fb).unwrap().permissions().mode() & 0o777, 0o700);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -723,6 +765,7 @@ mod tests {
             steam_id: 76561198000000001,
             persona_name: "Alice".into(),
             avatar_hash: Some("deadbeef".into()),
+            persona_state: None,
             refresh_token: token.into(),
             guard_data: guard.map(str::to_string),
         }
@@ -743,6 +786,20 @@ mod tests {
         update_with(&dir, &UnexpectedKeyring, "alice", |acc| acc.persona_name = "changed".into());
         assert_eq!(find_with(&dir, &UnexpectedKeyring, "alice").unwrap().persona_name, "changed");
         assert_eq!(credentials_with(&dir, &UnexpectedKeyring, "Alice").unwrap().refresh_token, "fallback");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chosen_status_survives_a_restart_and_a_new_sign_in() {
+        let dir = temp_store_dir("persona-state");
+        let keyring = MockKeyring::available();
+        upsert_with(&dir, &keyring, sample_account("Alice", "tok-1", None));
+        assert_eq!(find_with(&dir, &keyring, "alice").unwrap().persona_state, None);
+        update_with(&dir, &keyring, "alice", |a| a.persona_state = Some(PersonaState::Invisible));
+        assert_eq!(find_with(&dir, &keyring, "alice").unwrap().persona_state, Some(PersonaState::Invisible));
+        // A password or QR sign-in doesn't know the status: the saved one stays.
+        upsert_with(&dir, &keyring, sample_account("Alice", "tok-2", None));
+        assert_eq!(find_with(&dir, &keyring, "alice").unwrap().persona_state, Some(PersonaState::Invisible));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

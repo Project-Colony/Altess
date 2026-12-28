@@ -1,12 +1,16 @@
 // Hide the console window in release builds on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod agreement;
 mod app;
 mod autoscroll;
 mod bigpicture;
 mod builtin;
 mod chrome;
 mod demo;
+mod diagnostics;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod friends_window;
 mod image_cache;
 mod sized_images;
@@ -15,9 +19,16 @@ mod launch_popup;
 mod links;
 mod local_art;
 mod login;
+mod music;
+mod no_answer;
+mod notes;
+mod notify;
 mod offline_ui;
 mod overlay;
+mod overlay_keys;
+mod power;
 mod shell;
+mod steam;
 mod taskbar;
 mod theme_renderer;
 #[cfg(target_os = "linux")]
@@ -26,6 +37,7 @@ mod tray;
 #[cfg(target_os = "linux")]
 mod tray_linux;
 mod updater;
+mod voice_keys;
 #[cfg(target_os = "linux")]
 mod wayland_activate;
 
@@ -40,28 +52,46 @@ fn main() -> eframe::Result {
     tune_malloc();
     // A `steam://` link (or a plain second launch) goes to the running copy.
     let link = std::env::args().skip(1).find(|a| a.starts_with("steam://"));
+    // Before anything makes a settings folder.
+    let adopted = local::adopt_settings(eframe::storage_dir("SteamInRust").zip(eframe::storage_dir("Altess")));
     // `--separate` runs a second copy (for previews and testing).
     let separate = std::env::args().any(|a| a == "--separate");
     #[cfg(target_os = "linux")]
-    let activation_token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    let activation_token = std::env::var("XDG_ACTIVATION_TOKEN")
+        .or_else(|_| std::env::var("DESKTOP_STARTUP_ID"))
+        .ok()
+        .filter(|t| !t.is_empty());
     #[cfg(not(target_os = "linux"))]
     let activation_token: Option<String> = None;
-    let request = link.as_deref().or_else(|| links::big_picture_request(std::env::args().skip(1))).unwrap_or("show");
-    if !separate && links::forward_to_running(request, activation_token.as_deref()) {
-        return Ok(());
-    }
+    let in_tray = std::env::args().any(|a| a == tray::START_ARG).then_some(links::STAY_HIDDEN);
+    let request = link.as_deref().or_else(|| links::big_picture_request(std::env::args().skip(1))).or(in_tray).unwrap_or("show");
+    // Only one copy runs: a later one hands its link over and exits, also
+    // while the first is still opening. The lock is held until the app quits.
+    let _instance = if separate {
+        None
+    } else {
+        match links::claim_instance(request, activation_token.as_deref()) {
+            links::Instance::Primary(lock) => lock,
+            links::Instance::Exit => return Ok(()),
+            links::Instance::NoAnswer => return no_answer::show(),
+        }
+    };
     // An update downloaded last time installs now, before the app opens.
     if !separate && updater::apply_pending_on_start() {
         return Ok(());
     }
 
     init_logging();
+    diagnostics::watch_crashes();
+    if adopted {
+        client::store::adopt_sign_ins();
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(i18n::BRAND)
             // Starts at sign-in size; the app resizes itself after sign-in.
-            .with_inner_size([560.0, 400.0])
+            .with_inner_size(first_size())
             // Our own title bar (see chrome.rs) instead of the Windows one.
             .with_decorations(false)
             .with_transparent(true)
@@ -71,9 +101,45 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    // "SteamInRust" names the settings folder (and Wayland app id): kept so
-    // existing settings carry over to Aurora.
-    ui::native::run("SteamInRust", options, Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link)))))
+    // "Altess" also names the settings folder and is the app id on Wayland.
+    ui::native::run("Altess", options, Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link)))))
+}
+
+/// The size of the sign-in window under the theme of the last run. The app asks
+/// for the size itself, but a compositor that reports every window as maximized
+/// (Hyprland) does not follow, so the window has to open with the right one.
+fn first_size() -> [f32; 2] {
+    let saved = eframe::storage_dir("Altess").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok());
+    if first_theme(saved.as_deref()).as_deref() == Some("steam-desktop") { steam::login::SIZE } else { [560.0, 400.0] }
+}
+
+/// The theme of the settings file, or the one that new people start with.
+fn first_theme(settings: Option<&str>) -> Option<String> {
+    settings.map_or_else(|| app::Prefs::default().active_theme_id, |saved| saved_theme(saved).map(String::from))
+}
+
+/// The id of the chosen theme in the settings file.
+///
+/// shortcut: looks for the word in the text, because the file is only parsed
+/// once the window exists; another format of the file needs another look.
+fn saved_theme(settings: &str) -> Option<&str> {
+    let (_, rest) = settings.split_once("active_theme_id:Some(")?;
+    let id = rest.trim_start_matches(['\\', '"']);
+    id.find(['\\', '"']).map(|end| &id[..end])
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn the_theme_is_found_in_the_settings_file() {
+        // As eframe writes it: the settings are a text inside of the file.
+        let file = r#"{"prefs":"(language:Some(\"fr\"),active_theme_id:Some(\"steam-desktop\"),zoom:1.0)"}"#;
+        assert_eq!(super::saved_theme(file), Some("steam-desktop"));
+        assert_eq!(super::saved_theme(r#"{"prefs":"(active_theme_id:None)"}"#), None);
+        assert_eq!(super::saved_theme(""), None);
+        assert_eq!(super::first_theme(None).as_deref(), Some("steam-desktop"));
+        assert_eq!(super::first_theme(Some(r#"{"prefs":"(active_theme_id:None)"}"#)), None, "Altess's own look was kept");
+    }
 }
 
 /// glibc's malloc raises its mmap threshold (up to 32 MiB) each time a big
@@ -103,7 +169,7 @@ pub fn release_memory() {
 }
 
 
-/// Open `aurora.log` safely (0700 dir, 0600 file, never following symlinks).
+/// Open `altess.log` safely (0700 dir, 0600 file, never following symlinks).
 fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
     #[cfg(unix)]
     {
@@ -116,8 +182,8 @@ fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
             return None;
         }
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        let path = dir.join("aurora.log");
-        let old = dir.join("aurora.old.log");
+        let path = dir.join("altess.log");
+        let old = dir.join("altess.old.log");
         if std::fs::symlink_metadata(&old).is_ok_and(|m| m.file_type().is_symlink()) {
             return None;
         }
@@ -136,8 +202,8 @@ fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(dir).ok()?;
-        let path = dir.join("aurora.log");
-        let old = dir.join("aurora.old.log");
+        let path = dir.join("altess.log");
+        let old = dir.join("altess.old.log");
         if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) {
             let _ = std::fs::rename(&path, &old);
         }
@@ -145,8 +211,8 @@ fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
     }
 }
 
-/// Log to the terminal and to `aurora.log` in the settings folder (the
-/// last run's log is kept as `aurora.old.log`). On Windows the app has no
+/// Log to the terminal and to `altess.log` in the settings folder (the
+/// last run's log is kept as `altess.old.log`). On Windows the app has no
 /// console, so the file is the only log a player can send.
 fn init_logging() {
     use tracing_subscriber::prelude::*;
@@ -154,7 +220,7 @@ fn init_logging() {
     let dir = client::store::config_dir();
     let file = open_log_file(&dir);
     let to_file = file.map(|f| tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(f)).with_filter(filter()));
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).init();
+    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).with(diagnostics::Recent.with_filter(filter())).init();
 }
 
 #[cfg(all(test, unix))]
@@ -163,21 +229,21 @@ mod log_tests {
 
     #[test]
     fn open_log_file_sets_0600_and_refuses_symlinks() {
-        let base = std::env::temp_dir().join(format!("aurora-log-test-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("altess-log-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dir = base.join("cfg");
-        let f = super::open_log_file(&dir).expect("creates aurora.log");
+        let f = super::open_log_file(&dir).expect("creates altess.log");
         drop(f);
         let dmode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        let fmode = std::fs::metadata(dir.join("aurora.log")).unwrap().permissions().mode() & 0o777;
+        let fmode = std::fs::metadata(dir.join("altess.log")).unwrap().permissions().mode() & 0o777;
         assert_eq!(dmode, 0o700);
         assert_eq!(fmode, 0o600);
 
-        // Refuses symlink at aurora.log.
-        std::fs::remove_file(dir.join("aurora.log")).unwrap();
+        // Refuses symlink at altess.log.
+        std::fs::remove_file(dir.join("altess.log")).unwrap();
         let outside = base.join("outside.txt");
         std::fs::write(&outside, b"keep").unwrap();
-        symlink(&outside, dir.join("aurora.log")).unwrap();
+        symlink(&outside, dir.join("altess.log")).unwrap();
         assert!(super::open_log_file(&dir).is_none());
         assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
         let _ = std::fs::remove_dir_all(&base);

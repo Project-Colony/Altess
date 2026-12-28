@@ -489,10 +489,10 @@ pub(crate) fn detect_steam_deck_from(
     false
 }
 
-/// Detect whether Aurora is running on Steam Deck hardware or a SteamOS/Gamescope session.
+/// Detect whether Altess is running on Steam Deck hardware or a SteamOS/Gamescope session.
 /// Works in both Game Mode (Gamescope) and Desktop Mode (KDE Plasma), including inside Flatpak.
 pub fn detect_steam_deck() -> bool {
-    let env_override = parse_env_bool("AURORA_STEAM_DECK")
+    let env_override = parse_env_bool("ALTESS_STEAM_DECK")
         .or_else(|| parse_env_bool("STEAM_DECK"))
         .or_else(|| parse_env_bool("SteamDeck"));
     #[cfg(target_os = "linux")]
@@ -575,7 +575,7 @@ pub(crate) fn parse_input_has_touchscreen(
 
 /// Detect whether a direct touchscreen is attached (or Steam Deck hardware is present).
 pub fn detect_touchscreen(is_steam_deck: bool) -> bool {
-    if let Some(forced) = parse_env_bool("AURORA_TOUCHSCREEN") {
+    if let Some(forced) = parse_env_bool("ALTESS_TOUCHSCREEN") {
         return forced;
     }
     if is_steam_deck {
@@ -640,7 +640,7 @@ pub(crate) fn parse_edid_ppi(edid: &[u8]) -> Option<f32> {
 
 /// Detect physical display PPI (Linux DRM EDID, falling back to Steam Deck panel density).
 pub fn detect_display_ppi(is_steam_deck: bool) -> Option<f32> {
-    if let Ok(raw) = std::env::var("AURORA_DISPLAY_PPI")
+    if let Ok(raw) = std::env::var("ALTESS_DISPLAY_PPI")
         && let Ok(v) = raw.trim().parse::<f32>()
         && (45.0..=500.0).contains(&v)
     {
@@ -736,6 +736,33 @@ pub fn local_clock_hm() -> (String, u64) {
         let s = secs_in_day % 60;
         (format!("{h:02}:{m:02}"), (60 - s).max(1))
     }
+}
+
+/// Seconds between the clock of this computer and UTC.
+pub fn clock_offset(now: u64) -> i64 {
+    let (clock, _) = local_clock_hm();
+    let minutes = clock.split_once(':').and_then(|(h, m)| Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?));
+    let ahead = minutes.map_or(0, |m| m - (now / 60 % 1440) as i64);
+    // Time zones go from 12 hours behind to 14 hours ahead, in quarters of an hour.
+    let ahead = if ahead <= -720 { ahead + 1440 } else if ahead > 840 { ahead - 1440 } else { ahead };
+    (ahead as f64 / 15.0).round() as i64 * 900
+}
+
+/// `time`, in seconds since 1970, on the clock of this computer.
+// shortcut: on other systems than Linux with the offset of now, so an hour off
+// beyond a change to or from summer time; ask the system for that day there too.
+pub fn local_time(time: u64) -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let at = time as libc::time_t;
+        // SAFETY: `tm` is plain data that the call fills in; both pointers are valid.
+        let mut tm = unsafe { std::mem::zeroed::<libc::tm>() };
+        if !unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
+            return time.saturating_add_signed(tm.tm_gmtoff);
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    time.saturating_add_signed(clock_offset(now))
 }
 
 #[cfg(target_os = "linux")]
@@ -929,6 +956,17 @@ mod tests {
         let pactl = "Volume: front-left: 45875 /  70% / -9.30 dB,   front-right: 45875 /  70% / -9.30 dB";
         assert_eq!(parse_pactl_volume(pactl), Some(70));
         assert_eq!(parse_pactl_volume("Volume: 150%"), Some(100));
+    }
+
+    #[test]
+    fn a_time_has_the_offset_of_its_own_day() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(local_time(now) as i64 - now as i64, clock_offset(now));
+        // A day in January and one in July, whatever the zone is.
+        for day in [1_767_787_200, 1_783_425_600] {
+            let ahead = local_time(day) as i64 - day as i64;
+            assert!(ahead % 900 == 0 && (-12 * 3600..=14 * 3600).contains(&ahead), "{ahead}");
+        }
     }
 
     #[test]

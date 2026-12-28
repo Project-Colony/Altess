@@ -3,10 +3,10 @@
 //!
 //! Signs in with the saved account (its own session, like a second PC),
 //! prints the launch mode, starts the game exactly like the Play button and
-//! waits until it closes. Set `STEAMINRUST_STEAMCLIENT64` to the built DLL
-//! and `STEAMINRUST_STEAMCLIENT_LOG` to a file to see what the game asked.
+//! waits until it closes. Set `ALTESS_STEAMCLIENT64` to the built DLL
+//! and `ALTESS_STEAMCLIENT_LOG` to a file to see what the game asked.
 //! A Steam Cloud conflict holds the launch, like in the app; set
-//! `STEAMINRUST_TEST_CLOUD=local` (or `cloud`) to settle it that way.
+//! `ALTESS_TEST_CLOUD=local` (or `cloud`) to settle it that way.
 
 use client::{Client, Command, Event};
 use std::sync::{Arc, Mutex, mpsc};
@@ -52,14 +52,13 @@ fn main() {
             Event::GameStarted { app_id } => println!("game {app_id} running"),
             Event::CloudReport { report, held_launch } => {
                 println!("cloud: {report:?}");
-                let names: Vec<String> = report.conflicts.iter().map(|c| c.name.clone()).collect();
-                match (held_launch, std::env::var("STEAMINRUST_TEST_CLOUD").as_deref()) {
+                match (held_launch, std::env::var("ALTESS_TEST_CLOUD").as_deref()) {
                     (Some(args), Ok(side @ ("local" | "cloud"))) => {
-                        println!("settling {} conflict(s): keeping the {side} copy", names.len());
-                        let (keep_local, keep_cloud) = if side == "local" { (names, vec![]) } else { (vec![], names) };
-                        c.send(Command::CloudSync { app_id, install_dir: dir.clone(), mode: client::cloud::Mode::Sync, keep_local, keep_cloud, then_launch: Some(args) });
+                        println!("settling {} conflict(s): keeping the {side} copy", report.conflicts.len());
+                        let keep = Some(if side == "local" { client::cloud::Keep::Here(report.change) } else { client::cloud::Keep::Cloud });
+                        c.send(Command::CloudSync { app_id, install_dir: dir.clone(), mode: client::cloud::Mode::Sync, keep, then_launch: Some(args) });
                     }
-                    (Some(_), _) => println!("launch held by a cloud conflict (set STEAMINRUST_TEST_CLOUD=local or cloud)"),
+                    (Some(_), _) => println!("launch held by a cloud conflict (set ALTESS_TEST_CLOUD=local or cloud)"),
                     _ => {}
                 }
             }

@@ -1,17 +1,21 @@
 //! `steam://` links, single-instance forwarding, and desktop shortcuts.
 //!
-//! - Aurora can register itself as the handler for `steam://` links
+//! - Altess can register itself as the handler for `steam://` links
 //!   (Settings → Interface). The previous handler is saved so it can be
 //!   restored with one click.
-//! - Only one copy runs: a second launch (e.g. from a link or shortcut)
-//!   forwards its link to the running window over localhost and exits.
+//! - Only one copy runs, the one that holds the lock: a second launch (e.g.
+//!   from a link or shortcut) forwards its link to the running window over
+//!   localhost and exits. The lock belongs to the settings folder, so two
+//!   people on one computer each have their own copy.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 
+/// Where a copy listens as long as nobody else on this computer has the port.
+/// An older Altess knows no other.
 const PORT: u16 = 47_630;
 
 /// Validate an external web URL, allowing only `https://` and `http://` URLs
@@ -42,13 +46,76 @@ pub fn validate_http_url(raw: &str) -> Option<reqwest::Url> {
     Some(parsed)
 }
 
-/// Open an external `https://` or `http://` URL in the user's browser.
+/// The session that shows Steam's own pages in a window of Altess, while it is
+/// online and the setting allows it.
+static WEB_WINDOW: Mutex<Option<client::Client>> = Mutex::new(None);
+
+/// For tests that change [`WEB_WINDOW`]: one of them at a time.
+#[cfg(test)]
+pub static WINDOW_IN_TESTS: Mutex<()> = Mutex::new(());
+
+/// From now on [`open_http`] gives Steam's pages to this session, or to the browser.
+pub fn use_web_window(client: Option<&client::Client>) {
+    *WEB_WINDOW.lock().unwrap() = client.cloned();
+}
+
+/// Whether the Steam interface is on, which has more pages of its own.
+static STEAM_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn use_steam_pages(on: bool) {
+    STEAM_PAGES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn steam_pages() -> bool {
+    STEAM_PAGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Open an `https://` or `http://` URL: a page of Steam in Altess's signed-in
+/// window, anything else in the user's browser.
 pub fn open_http(url: &str) -> bool {
+    let Some(mut parsed) = validate_http_url(url) else { return false };
+    if client::web_window::is_steam_page(&parsed)
+        && let Some(client) = &*WEB_WINDOW.lock().unwrap()
+    {
+        let _ = parsed.set_scheme("https");
+        client.send(client::Command::OpenWebPage(web_page(parsed)));
+        return true;
+    }
+    open_in_browser(url)
+}
+
+/// What a page of Steam's website needs to be shown by Altess.
+pub fn web_page(url: reqwest::Url) -> client::web_window::WebPage {
+    let language = i18n::language();
+    let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Altess opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
+    client::web_window::WebPage { url: url.into(), language: language.steam_name(), code: language.code(), words: words.join("\t") }
+}
+
+/// Open an external `https://` or `http://` URL in the user's browser.
+pub fn open_in_browser(url: &str) -> bool {
     let Some(parsed) = validate_http_url(url) else { return false };
     open::that_detached(parsed.as_str()).is_ok()
 }
 
-/// The page in Aurora a Steam web link stands for, if Aurora has one:
+/// Whether pages of Steam's website open in a window of Altess now.
+pub fn in_window() -> bool {
+    WEB_WINDOW.lock().unwrap().is_some()
+}
+
+/// The hint of a button that opens a page of Steam's website.
+pub fn where_it_opens() -> &'static str {
+    if in_window() { i18n::t!("Opens in a window of Altess") } else { i18n::t!("Opens in your browser") }
+}
+
+/// The web page of a player's profile, from a Steam ID a game gave us.
+pub(crate) fn profile_url(steam_id: &str) -> Option<String> {
+    let id = steam_id.parse::<u64>().ok()?;
+    // Only players have a profile page, not lobbies, groups or servers.
+    let player = id >> 52 == 0x11 && id as u32 != 0;
+    player.then(|| format!("https://steamcommunity.com/profiles/{id}"))
+}
+
+/// The page in Altess a Steam web link stands for, if Altess has one:
 /// profiles (`/profiles/<id>` and custom `/id/<name>` URLs), store pages,
 /// and the community pages the hub shows (workshop, guides, discussions…).
 pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
@@ -81,8 +148,9 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
     let parts: Vec<&str> = path.split(['?', '#']).next().unwrap_or_default().split('/').filter(|p| !p.is_empty()).collect();
     match (host, parts.as_slice()) {
         ("steamcommunity.com", [kind, who, more @ ..]) if kind.eq_ignore_ascii_case("profiles") || kind.eq_ignore_ascii_case("id") => {
-            // Profile lists Aurora shows itself; anything else opens the profile.
+            // Profile lists Altess shows itself; anything else opens the profile.
             let section = match more.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("gamecards") if let Some((app, foil)) = crate::builtin::profile::card_set_of(url) => &format!("/cards/{app}{}", if foil { "/foil" } else { "" }),
                 Some("games") => "/games",
                 Some("badges") => "/badges",
                 Some("recommended" | "reviews") => "/reviews",
@@ -93,6 +161,14 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
             let who = if kind.eq_ignore_ascii_case("id") { format!("id:{who}") } else { who.parse::<u64>().ok()?.to_string() };
             return Some(("profile".into(), Some(format!("{who}{section}"))));
         }
+        // A link that invites a friend, or the short address of a profile.
+        ("s.team", ["p", ..]) => {
+            return match client::friends_add::who(url)? {
+                client::friends_add::Who::Invite(..) => Some(("community".into(), Some(format!("add:{url}")))),
+                client::friends_add::Who::Player(id) => Some(("profile".into(), Some(id.to_string()))),
+                client::friends_add::Who::Named(_) => None,
+            };
+        }
         ("store.steampowered.com", [app, id, ..]) if app.eq_ignore_ascii_case("app") => {
             return Some(("store".into(), Some(format!("app:{}", id.parse::<u64>().ok()?))));
         }
@@ -102,8 +178,14 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
     Some(view.to_page())
 }
 
-/// Where a link clicked in Steam text goes: a page in Aurora when it has one
-/// (see [`in_app`]), otherwise the browser.
+/// A button that leads to a page of Steam, with a hint when Altess has no such
+/// page of its own.
+pub fn hint(button: egui::Response, url: &str) -> egui::Response {
+    if in_app(url).is_some() { button } else { button.on_hover_text(where_it_opens()) }
+}
+
+/// Where a link clicked in Steam text goes: a page in Altess when it has one
+/// (see [`in_app`]), otherwise its page on the web.
 pub fn web_action(url: &str) -> Option<extensions::Action> {
     if let Some((page, arg)) = in_app(url) {
         return Some(extensions::Action::Navigate { page, arg });
@@ -114,9 +196,11 @@ pub fn web_action(url: &str) -> Option<extensions::Action> {
 
 /// Right-clicking empty space on a page offers "Copy page URL" (its address
 /// on Steam), like a browser. Call it before drawing the page: its widgets
-/// are added after, so they keep their own clicks and menus.
+/// are added after, so they keep their own clicks and menus. The Steam
+/// interface shows the same address over the page.
 pub fn page_url_menu(ui: &mut egui::Ui, url: &str) {
-    let resp = ui.interact(ui.max_rect(), ui.id().with("aurora-page-url-menu"), egui::Sense::click());
+    ui.data_mut(|d| d.insert_temp(page_url_id(), url.to_string()));
+    let resp = ui.interact(ui.max_rect(), ui.scope_id().with("altess-page-url-menu"), egui::Sense::click());
     resp.context_menu(|ui| {
         if ui.button(format!("{}  {}", ui::icons::COPY, i18n::t!("Copy page URL"))).clicked() {
             ui.ctx().copy_text(url.to_string());
@@ -125,22 +209,49 @@ pub fn page_url_menu(ui: &mut egui::Ui, url: &str) {
     });
 }
 
+fn page_url_id() -> egui::Id {
+    egui::Id::unique("altess-page-url")
+}
+
+/// The address that a page gave to [`page_url_menu`] since the last call.
+pub fn take_page_url(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp(page_url_id()))
+}
+
 /// `base` with these query parameters, encoded.
 pub fn with_query(base: &str, params: &[(&str, &str)]) -> String {
     reqwest::Url::parse_with_params(base, params).map(String::from).unwrap_or_else(|_| base.to_string())
 }
 
-/// Whether Aurora can open this Steam destination.
-pub(crate) fn is_aurora_link(url: &str) -> bool {
-    in_app(url).is_some() || parse(url).is_some_and(|link| link != Link::Show) || big_picture_mode(url).is_some()
+/// Whether Altess can open this Steam destination.
+pub(crate) fn is_altess_link(url: &str) -> bool {
+    in_app(url).is_some() || parse(url).is_some_and(|link| !matches!(link, Link::Show | Link::Unsupported)) || big_picture_mode(url).is_some()
+}
+
+/// Makes steps to pages of Altess out of the links in this window that the frame
+/// asks the browser to open, where Altess has such a page. Call it after the
+/// window is drawn. True if there were any.
+pub(crate) fn follow(ctx: &egui::Context, actions: &mut Vec<extensions::Action>) -> bool {
+    let before = actions.len();
+    ctx.output_mut(|out| {
+        out.commands.retain(|command| {
+            let page = if let egui::OutputCommand::OpenUrl(url) = command { in_app(&url.url) } else { None };
+            page.map(|(page, arg)| actions.push(extensions::Action::Navigate { page, arg })).is_none()
+        });
+    });
+    actions.len() > before
 }
 
 /// Keep the destination of a Steam link without re-running its command.
 pub(crate) fn retained_page_arg<'a>(page: &str, arg: Option<&'a str>) -> Option<&'a str> {
     let arg = arg?;
     match (page, arg.split_once(':')) {
-        ("library", Some(("install" | "uninstall" | "verify", id))) => Some(id),
+        // A collection. Everything else with a colon does something to a game.
+        ("library", Some(("col" | "col-name", _))) => Some(arg),
+        ("library", Some(("friend", _))) => None,
+        ("library", Some((_, id))) => Some(id),
         ("servers", Some(("connect", _))) => None,
+        (crate::builtin::community_home::PAGE, Some(("watch", _))) => None,
         ("library", _) if matches!(arg, "restore" | "add") => None,
         _ => Some(arg),
     }
@@ -165,12 +276,22 @@ pub enum Link {
     Install(u32),
     Uninstall(u32),
     Validate(u32),
+    CdKeys(u32),
     Store(u32),
     Connect { addr: String, password: Option<String> },
+    /// The broadcast of somebody.
+    Watch(u64),
     Page(&'static str),
+    /// What Steam recorded of a game.
+    Recording(u32),
+    /// The friends list: a window in the Steam interface, a page elsewhere.
+    Friends,
     Show,
+    /// A command Altess doesn't have, or one with a target it can't read.
+    Unsupported,
 }
 
+/// `host:port`; without a port, the one Source games listen on, like Steam.
 fn valid_connect_addr(raw: &str) -> Option<String> {
     let addr = raw.trim();
     if addr.is_empty()
@@ -179,6 +300,7 @@ fn valid_connect_addr(raw: &str) -> Option<String> {
     {
         return None;
     }
+    let addr = if addr.contains(':') && !addr.ends_with(']') { addr.to_string() } else { format!("{addr}:27015") };
     let (host, port) = addr.rsplit_once(':')?;
     if host.is_empty() {
         return None;
@@ -200,7 +322,7 @@ fn valid_connect_addr(raw: &str) -> Option<String> {
             return None;
         }
     }
-    Some(addr.to_string())
+    Some(addr)
 }
 
 fn valid_connect_password(raw: Option<&str>) -> Option<String> {
@@ -211,10 +333,14 @@ fn valid_connect_password(raw: Option<&str>) -> Option<String> {
     Some(p.to_string())
 }
 
+/// What a link asks for. `None` when it isn't a `steam://` link.
 pub fn parse(url: &str) -> Option<Link> {
-    let rest = url.trim().trim_matches('"');
-    let rest = rest.strip_prefix("steam://")?.trim_end_matches('/');
-    let mut parts = rest.split('/');
+    let command = url.trim().trim_matches('"').strip_prefix("steam://")?;
+    Some(parse_command(command.trim_end_matches('/')).unwrap_or(Link::Unsupported))
+}
+
+fn parse_command(command: &str) -> Option<Link> {
+    let mut parts = command.split('/');
     let verb = parts.next()?.to_lowercase();
     let id = || parts.clone().next().and_then(|p| p.parse::<u32>().ok());
     Some(match verb.as_str() {
@@ -222,22 +348,27 @@ pub fn parse(url: &str) -> Option<Link> {
         "install" => Link::Install(id()?),
         "uninstall" => Link::Uninstall(id()?),
         "validate" => Link::Validate(id()?),
+        "cdkeys" => Link::CdKeys(id()?),
         "store" | "advertise" => Link::Store(id()?),
         "connect" => Link::Connect {
             addr: valid_connect_addr(parts.next()?)?,
             password: valid_connect_password(parts.next()),
         },
+        "broadcast" if parts.next() == Some("watch") => Link::Watch(parts.next()?.parse().ok()?),
         "nav" | "open" => match parts.next().unwrap_or_default() {
             "downloads" => Link::Page("downloads"),
-            "friends" => Link::Page("community"),
+            "friends" => Link::Friends,
             "settings" => Link::Page("settings"),
             "games" | "library" => Link::Page("library"),
             "servers" => Link::Page("servers"),
-            "screenshots" => Link::Page("screenshots"),
-            _ => Link::Show,
+            "screenshots" | "media" => Link::Page("screenshots"),
+            "recording" => Link::Recording(parts.next()?.parse().ok()?),
+            "" | "main" => Link::Show,
+            _ => return None,
         },
-        "friends" => Link::Page("community"),
-        _ => Link::Show,
+        "friends" => Link::Friends,
+        "" => Link::Show,
+        _ => return None,
     })
 }
 
@@ -245,9 +376,9 @@ const LISTEN_TIMEOUT: Duration = Duration::from_millis(500);
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LINE_BYTES: u64 = 2048;
 
-fn token_path() -> PathBuf {
-    client::store::config_dir().join("links.token")
-}
+const TOKEN_FILE: &str = "links.token";
+/// The token again, and the port that belongs to it.
+const PORT_FILE: &str = "links.port";
 
 fn generate_token() -> String {
     client::ipc::os_random_hex(32)
@@ -313,14 +444,26 @@ fn write_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn read_token_file(path: &Path) -> Option<String> {
+fn read_private_file(path: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return None;
     }
-    let tok = std::fs::read_to_string(path).ok()?;
+    std::fs::read_to_string(path).ok()
+}
+
+fn read_token_file(path: &Path) -> Option<String> {
+    let tok = read_private_file(path)?;
     let tok = tok.trim();
     (tok.len() >= 32 && tok.bytes().all(|b| b.is_ascii_hexdigit())).then(|| tok.to_string())
+}
+
+/// The port of the copy that wrote the token in `dir`. `None`: an older Altess
+/// wrote it, which listens on [`PORT`] and leaves the file of a later one as it is.
+fn read_port(dir: &Path) -> Option<u16> {
+    let file = read_private_file(&dir.join(PORT_FILE))?;
+    let (token, port) = file.trim().split_once(' ')?;
+    (read_token_file(&dir.join(TOKEN_FILE))? == token).then(|| port.parse().ok())?
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -330,6 +473,9 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Sent by a second start that shows no window (`--tray`), and by any other one
+/// to see whether the running copy answers: nothing to do.
+pub(crate) const STAY_HIDDEN: &str = "tray";
 pub(crate) const BIG_PICTURE: &str = "bigpicture";
 pub(crate) const BIG_PICTURE_WINDOW: &str = "bigpicture-window";
 pub(crate) const DECK_PREVIEW: &str = "deck-preview";
@@ -377,7 +523,7 @@ pub(crate) fn desktop_requested(args: impl IntoIterator<Item = impl AsRef<str>>)
 
 pub(crate) fn is_allowed_payload(payload: &str) -> bool {
     let p = payload.trim();
-    p == "show" || big_picture_mode(p).is_some() || parse(p).is_some()
+    matches!(p, "show" | STAY_HIDDEN) || big_picture_mode(p).is_some() || parse(p).is_some()
 }
 
 pub struct LinkRequest {
@@ -403,7 +549,8 @@ fn parse_request(payload: &str) -> Option<LinkRequest> {
     (!arg.contains(['\r', '\n']) && is_allowed_payload(arg)).then(|| LinkRequest { arg: arg.to_owned(), activation_token })
 }
 
-fn accept_one(mut stream: TcpStream, expected_token: &str) -> Option<LinkRequest> {
+/// Take one request and pass it on. Returns whether it got through.
+fn accept_one(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sender<LinkRequest>) -> Option<()> {
     if !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
         return None;
     }
@@ -419,13 +566,17 @@ fn accept_one(mut stream: TcpStream, expected_token: &str) -> Option<LinkRequest
     if expected_token.is_empty() || !ct_eq(got_token.as_bytes(), expected_token.as_bytes()) {
         return None;
     }
-    let request = parse_request(payload.trim())?;
+    // Nobody receives: this copy is closing. Without an answer the later one
+    // waits for the lock and takes its place.
+    tx.send(parse_request(payload.trim())?).ok()?;
     let _ = stream.write_all(b"ok\n").and_then(|_| stream.flush());
-    Some(request)
+    Some(())
 }
 
+/// Whether the running copy took the line. After a time-out it hasn't said so
+/// yet: the line is in its socket, and it reads it later.
 fn forward_line(addr: SocketAddr, line: &str) -> std::io::Result<bool> {
-    let mut stream = TcpStream::connect_timeout(&addr, FORWARD_TIMEOUT)?;
+    let mut stream = TcpStream::connect_timeout(&addr, FORWARD_TIMEOUT).map_err(|e| std::io::Error::new(std::io::ErrorKind::NotConnected, e))?;
     stream.set_read_timeout(Some(FORWARD_TIMEOUT))?;
     stream.set_write_timeout(Some(FORWARD_TIMEOUT))?;
     stream.write_all(line.as_bytes())?;
@@ -438,12 +589,12 @@ fn forward_line(addr: SocketAddr, line: &str) -> std::io::Result<bool> {
     }
 }
 
-fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token: Option<&str>) -> bool {
-    let arg = arg.trim();
-    if arg.contains(['\r', '\n']) || !is_allowed_payload(arg) {
-        return false;
-    }
-    let Some(token) = read_token_file(token_file) else { return false };
+fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token: Option<&str>) -> std::io::Result<bool> {
+    let Some(token) = read_token_file(token_file) else { return Ok(false) };
+    let fits = |arg: &str| (token.len() + arg.len() + 2) as u64 <= MAX_LINE_BYTES;
+    // What the running copy wouldn't take brings up its window: starting a
+    // second Altess on the same settings is worse than losing the link.
+    let arg = Some(arg.trim()).filter(|arg| fits(arg) && !arg.contains(['\r', '\n']) && is_allowed_payload(arg)).unwrap_or("show");
     if let Some(activation_token) = activation_token.filter(|token| valid_activation_token(token))
         && let Ok(encoded) = serde_json::to_string(&(arg, activation_token))
     {
@@ -452,44 +603,132 @@ fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token
             match forward_line(addr, &line) {
                 // Older listeners close an unrecognized request without an acknowledgement.
                 Ok(false) => {}
-                result => return result.unwrap_or(false),
+                result => return result,
             }
         }
     }
-    forward_line(addr, &format!("{token} {arg}\n")).unwrap_or(false)
+    forward_line(addr, &format!("{token} {arg}\n"))
 }
 
-/// Try to hand `arg` to an already-running copy. Returns true if it did.
-pub fn forward_to_running(arg: &str, activation_token: Option<&str>) -> bool {
-    forward_with(SocketAddr::from(([127, 0, 0, 1], PORT)), &token_path(), arg, activation_token)
+/// Try to hand `arg` to the copy that runs on the settings in `dir`. Returns
+/// true if it did.
+fn forward_to_running(dir: &Path, arg: &str, activation_token: Option<&str>) -> bool {
+    let (port, token_file) = (read_port(dir), dir.join(TOKEN_FILE));
+    let send = |arg, activation_token| forward_with(SocketAddr::from(([127, 0, 0, 1], port.unwrap_or(PORT))), &token_file, arg, activation_token);
+    if port.is_none() {
+        return send(arg, activation_token).unwrap_or(false);
+    }
+    // A copy that gets no processor time reads every line once it does, and
+    // this is tried again and again. So the link goes out only after an answer,
+    // and once: a copy that stops right then still has it in its socket.
+    send(STAY_HIDDEN, None).unwrap_or(false)
+        && send(arg, activation_token).unwrap_or_else(|e| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+}
+
+/// What this launch should do: run as the app (holding the lock that says
+/// so), or exit because another copy is running.
+pub enum Instance {
+    /// No other copy runs. The lock (if it could be made) must be kept
+    /// until the app quits.
+    Primary(Option<std::fs::File>),
+    /// Another copy runs and got the link.
+    Exit,
+    /// Another copy runs, but takes no link.
+    NoAnswer,
+}
+
+/// How long a later launch keeps trying to reach a copy that is still
+/// starting (its link listener opens a moment after its process starts) or
+/// that is closing.
+pub(crate) const CLAIM_PATIENCE: Duration = Duration::from_secs(20);
+
+/// Hand `arg` to a running copy, or become the one running copy.
+pub fn claim_instance(arg: &str, activation_token: Option<&str>) -> Instance {
+    let dir = client::store::config_dir();
+    claim(&dir.join("instance.lock"), CLAIM_PATIENCE, || forward_to_running(&dir, arg, activation_token))
+}
+
+/// A copy that is still starting holds the lock before it can take links, so
+/// a later launch waits for it instead of starting a second app.
+fn claim(lock: &Path, patience: Duration, mut forward: impl FnMut() -> bool) -> Instance {
+    let started = std::time::Instant::now();
+    loop {
+        if forward() {
+            return Instance::Exit;
+        }
+        match lock_instance(lock) {
+            Ok(file) => return Instance::Primary(Some(file)),
+            // Can't make the lock at all: run as before rather than not at all.
+            Err(LockError::Unavailable) => return Instance::Primary(None),
+            Err(LockError::Held) if started.elapsed() >= patience => {
+                eprintln!("Altess is already running, but it did not answer for {} seconds. End that copy to start a new one.", patience.as_secs());
+                return Instance::NoAnswer;
+            }
+            Err(LockError::Held) => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum LockError {
+    /// Another copy holds it.
+    Held,
+    /// The lock file couldn't be opened.
+    Unavailable,
+}
+
+/// Take the one-running-copy lock: an exclusive lock on a file in the settings
+/// folder, released by the system when the process ends (even a crash).
+fn lock_instance(path: &Path) -> Result<std::fs::File, LockError> {
+    // A folder that the listener refuses gets no lock either: a later launch
+    // would wait for an answer that can't come.
+    if let Some(dir) = path.parent() {
+        ensure_private_dir(dir).map_err(|_| LockError::Unavailable)?;
+    }
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(|_| LockError::Unavailable)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(LockError::Held),
+        Err(std::fs::TryLockError::Error(_)) => Err(LockError::Unavailable),
+    }
+}
+
+fn serve_listener(listener: TcpListener, token: String, tx: mpsc::Sender<LinkRequest>, ctx: egui::Context) {
+    for stream in listener.incoming().flatten() {
+        if accept_one(stream, &token, &tx).is_some() {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+}
+
+/// Listen on `port`, or on another one when somebody else on this computer has
+/// it, and leave the number and a new token in `dir` for later launches.
+fn open_listener(dir: &Path, port: u16) -> std::io::Result<(TcpListener, String)> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).or_else(|_| TcpListener::bind(("127.0.0.1", 0)))?;
+    let token = generate_token();
+    write_token_file(&dir.join(PORT_FILE), &format!("{token} {}", listener.local_addr()?.port()))?;
+    write_token_file(&dir.join(TOKEN_FILE), &token)?;
+    Ok((listener, token))
 }
 
 /// Listen for authenticated links from later launches. Each line received
 /// carries `<token> <link|show>` or `<token> activate ["<link|show>","<activation token>"]`.
+/// Only the copy that holds the lock may, because the links are for that one.
 pub fn listen(ctx: egui::Context) -> mpsc::Receiver<LinkRequest> {
     let (tx, rx) = mpsc::channel();
-    if let Ok(listener) = TcpListener::bind(("127.0.0.1", PORT)) {
-        let token = generate_token();
-        if let Err(e) = write_token_file(&token_path(), &token) {
-            tracing::warn!("links listener disabled: couldn't write instance token: {e}");
-            return rx;
-        }
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                if let Some(payload) = accept_one(stream, &token) {
-                    let _ = tx.send(payload);
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                }
-            }
-        });
+    match open_listener(&client::store::config_dir(), PORT) {
+        Ok((listener, token)) => _ = std::thread::spawn(move || serve_listener(listener, token, tx, ctx)),
+        Err(e) => tracing::warn!("links listener disabled: {e}"),
     }
     rx
 }
 
+#[cfg(windows)]
 fn exe() -> String {
     std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
 }
 
+#[cfg(windows)]
 fn config_backup() -> PathBuf {
     client::store::config_dir().join("steam-protocol-backup.txt")
 }
@@ -501,6 +740,7 @@ fn reg(args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+#[cfg(windows)]
 const KEY: &str = r"HKCU\Software\Classes\steam\shell\open\command";
 
 /// The command currently registered for `steam://` links, if any.
@@ -516,7 +756,7 @@ pub fn is_default_handler() -> bool {
     current_handler().is_some_and(|h| h.to_lowercase().contains(&exe().to_lowercase()))
 }
 
-/// Make Aurora open `steam://` links (saves the old handler first).
+/// Make Altess open `steam://` links (saves the old handler first).
 #[cfg(windows)]
 pub fn register() -> Result<(), String> {
     if let Some(old) = current_handler().filter(|h| !h.to_lowercase().contains(&exe().to_lowercase())) {
@@ -548,15 +788,18 @@ pub fn unregister() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::desktop_entry::{is_default_handler, register, unregister};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn is_default_handler() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn register() -> Result<(), String> {
-    Err("Only supported on Windows for now".into())
+    Err("Only supported on Windows and Linux for now".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn unregister() -> Result<(), String> {
     Ok(())
 }
@@ -653,12 +896,14 @@ mod ipc_auth_tests {
             assert!(attempt.starts_with(&format!("{token} activate ")));
 
             let (stream, _) = listener.accept().unwrap();
-            let request = accept_one(stream, &token).unwrap();
+            let (tx, rx) = mpsc::channel();
+            accept_one(stream, &token, &tx).unwrap();
+            let request = rx.recv().unwrap();
             assert_eq!(request.arg, "show");
             assert!(request.activation_token.is_none());
         });
 
-        assert!(forward_with(addr, &path, "show", Some("desktop-123")));
+        assert!(forward_with(addr, &path, "show", Some("desktop-123")).unwrap());
         receiver.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -684,13 +929,7 @@ mod ipc_auth_tests {
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::channel();
         let tok_srv = token.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                if let Some(p) = accept_one(stream, &tok_srv) {
-                    let _ = tx.send(p);
-                }
-            }
-        });
+        std::thread::spawn(move || serve_listener(listener, tok_srv, tx, egui::Context::default()));
 
         {
             let mut s = TcpStream::connect(addr).unwrap();
@@ -713,11 +952,11 @@ mod ipc_auth_tests {
         let idle = TcpStream::connect(addr).unwrap();
         let t0 = std::time::Instant::now();
 
-        assert!(forward_with(addr, &tok_path, "show", None));
+        assert!(forward_with(addr, &tok_path, "show", None).unwrap());
         assert!(t0.elapsed() < Duration::from_secs(3), "idle client hung listener!");
         drop(idle);
-        assert!(forward_with(addr, &tok_path, "steam://rungameid/570", Some("desktop-123")));
-        assert!(!forward_with(addr, &tok_path, "https://evil.example", Some("desktop-123")));
+        assert!(forward_with(addr, &tok_path, "steam://rungameid/570", Some("desktop-123")).unwrap());
+        assert!(forward_with(addr, &tok_path, "https://evil.example", None).unwrap());
 
         let legacy = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(legacy.arg, "show");
@@ -725,8 +964,140 @@ mod ipc_auth_tests {
         let activated = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(activated.arg, "steam://rungameid/570");
         assert_eq!(activated.activation_token.as_deref(), Some("desktop-123"));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().arg, "show", "only links are passed on");
         assert!(rx.try_recv().is_err(), "no invalid/unauthenticated messages may pass");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_running_copy_takes_every_link() {
+        let dir = std::env::temp_dir().join(format!("sir-links-odd-test-{}", std::process::id()));
+        let path = dir.join("links.token");
+        let token = generate_token();
+        write_token_file(&path, &token).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || serve_listener(listener, token, tx, egui::Context::default()));
+        let gets = |link: &str| {
+            assert!(forward_with(addr, &path, link, None).unwrap(), "a second Altess would start for {link:?}");
+            rx.recv_timeout(Duration::from_secs(1)).unwrap().arg
+        };
+
+        // Passed on as they are; the running copy names those it can't follow.
+        for link in [
+            "steam://connect/1.2.3.4", "steam://connect/play.example.com", "steam://rungameid/13835128424026865664", "steam://run/x",
+            "steam://install/abc", "steam://store/", "steam://run/440?x=1", "steam://joinlobby/440/1/2", STAY_HIDDEN,
+        ] {
+            assert_eq!(gets(link), link);
+        }
+        // Too long for one request, or two lines: only the window comes up.
+        let link = |len: usize| format!("steam://run/440//{}", "a".repeat(len));
+        assert_eq!(gets(&link(1900)), link(1900));
+        assert_eq!(gets(&link(2100)), "show");
+        assert_eq!(gets("steam://run/440\n--demo"), "show");
+        // The longest link that fits, and one byte more.
+        let longest = MAX_LINE_BYTES as usize - 64 - 2 - link(0).len();
+        assert_eq!(gets(&link(longest)), link(longest));
+        assert_eq!(gets(&link(longest + 1)), "show");
+
+        // A copy that is closing takes nothing more: the later one goes on.
+        drop(rx);
+        assert!(!forward_with(addr, &path, "steam://run/440", None).unwrap());
+        assert!(!forward_with(addr, &path, "show", Some("desktop-123")).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_one_copy_holds_the_instance_lock() {
+        let dir = std::env::temp_dir().join(format!("sir-instance-test-{}", std::process::id()));
+        let path = dir.join("instance.lock");
+        let first = lock_instance(&path).expect("the first copy gets the lock");
+        assert_eq!(lock_instance(&path).err(), Some(LockError::Held));
+
+        // The first copy still starts: the later one waits until it answers.
+        let mut tries = 0;
+        let mut answers = |after: u32| {
+            tries += 1;
+            tries > after
+        };
+        assert!(matches!(claim(&path, Duration::from_secs(20), || answers(1)), Instance::Exit));
+        assert_eq!(tries, 2);
+        // It never answers: the later one gives up, and starts nothing.
+        assert!(matches!(claim(&path, Duration::ZERO, || false), Instance::NoAnswer));
+
+        // It closes while the later one waits.
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(first);
+        });
+        let later = claim(&path, Duration::from_secs(20), || false);
+        closing.join().unwrap();
+        assert!(matches!(later, Instance::Primary(Some(_))));
+        assert_eq!(lock_instance(&path).err(), Some(LockError::Held));
+        drop(later);
+        assert!(lock_instance(&path).is_ok(), "free again once the copy is gone");
+
+        // No lock can be made here: Altess starts all the same.
+        assert!(matches!(claim(&path.join("instance.lock"), Duration::ZERO, || false), Instance::Primary(None)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_people_on_one_computer_each_reach_their_own_copy() {
+        let base = std::env::temp_dir().join(format!("sir-links-two-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // Taken by the copy of the first one, or by another program.
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let open = |name: &str| {
+            let (dir, (tx, rx)) = (base.join(name), mpsc::channel());
+            let (listener, token) = open_listener(&dir, taken).unwrap();
+            std::thread::spawn(move || serve_listener(listener, token, tx, egui::Context::default()));
+            (dir, rx)
+        };
+        let (first, second) = (open("first"), open("second"));
+        assert_eq!(read_port(&first.0), Some(taken));
+        assert_ne!(read_port(&second.0).unwrap(), taken);
+        let gets = |rx: &mpsc::Receiver<LinkRequest>| rx.recv_timeout(Duration::from_secs(1)).unwrap().arg;
+        assert!(forward_to_running(&second.0, "steam://run/620", Some("desktop-1")));
+        assert_eq!([gets(&second.1), gets(&second.1)], [STAY_HIDDEN, "steam://run/620"]);
+        assert!(first.1.try_recv().is_err() && second.1.try_recv().is_err());
+
+        // An older Altess ran on these settings since: it leaves a token alone.
+        write_token_file(&second.0.join(TOKEN_FILE), &generate_token()).unwrap();
+        assert_eq!(read_port(&second.0), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_copy_that_was_slow_gets_no_link_that_was_given_up() {
+        let dir = std::env::temp_dir().join(format!("sir-links-slow-test-{}", std::process::id()));
+        let (listener, token) = open_listener(&dir, 0).unwrap();
+        // It gets no processor time: the lines wait in its socket.
+        assert!(!forward_to_running(&dir, "steam://run/620", None));
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || serve_listener(listener, token, tx, egui::Context::default()));
+        assert!(forward_to_running(&dir, "steam://run/620", None));
+        let got: Vec<_> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(300)).ok()).map(|r| r.arg).collect();
+        assert_eq!(got, [STAY_HIDDEN, STAY_HIDDEN, "steam://run/620"], "once, although it was tried twice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_whose_answer_is_late_is_not_sent_again() {
+        let dir = std::env::temp_dir().join(format!("sir-links-late-test-{}", std::process::id()));
+        let (listener, token) = open_listener(&dir, 0).unwrap();
+        let (tx, rx) = mpsc::channel();
+        // It answers the first question, then stops.
+        let copy = std::thread::spawn(move || {
+            accept_one(listener.accept().unwrap().0, &token, &tx).unwrap();
+            (listener, token, tx)
+        });
+        assert!(forward_to_running(&dir, "steam://run/620", None), "the copy has it");
+        let (listener, token, tx) = copy.join().unwrap();
+        accept_one(listener.accept().unwrap().0, &token, &tx).unwrap();
+        assert_eq!(rx.try_iter().map(|r| r.arg).collect::<Vec<_>>(), [STAY_HIDDEN, "steam://run/620"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -760,7 +1131,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steam_web_links_open_in_aurora() {
+    fn steam_web_links_open_in_altess() {
         let page = |u: &str| in_app(u).map(|(p, a)| (p, a.unwrap_or_default()));
         let p = |page: &str, arg: &str| Some((page.to_string(), arg.to_string()));
         assert_eq!(page("https://steamcommunity.com/profiles/76561198000000001"), p("profile", "76561198000000001"));
@@ -770,6 +1141,9 @@ mod tests {
         assert_eq!(page("https://www.steamcommunity.com/id/x/games/?tab=all"), p("profile", "id:x/games"));
         assert_eq!(page("https://store.steampowered.com/app/570/Dota_2/"), p("store", "app:570"));
         assert_eq!(page("https://steamcommunity.com/sharedfiles/filedetails/?id=123"), p("workshop_item", "123"));
+        assert_eq!(page("https://s.team/p/fcvd-whbd/kjqgknfr"), p("community", "add:https://s.team/p/fcvd-whbd/kjqgknfr"));
+        assert_eq!(page("https://s.team/p/fcvd-whbd"), p("profile", "76561198797223170"));
+        assert_eq!((page("https://s.team/p/hello"), page("https://s.team/chat/AbCd")), (None, None));
         assert_eq!(page("https://example.com/id/x"), None);
         assert_eq!(page("https://steamcommunity.com/profiles/notanumber"), None);
     }
@@ -781,6 +1155,9 @@ mod tests {
         assert_eq!(parse("steam://install/440"), Some(Link::Install(440)));
         assert_eq!(parse("steam://store/620"), Some(Link::Store(620)));
         assert_eq!(parse("steam://open/downloads"), Some(Link::Page("downloads")));
+        assert_eq!(parse("steam://open/media"), Some(Link::Page("screenshots")));
+        assert_eq!((parse("steam://open/recording/620"), parse("steam://open/recording/x")), (Some(Link::Recording(620)), Some(Link::Unsupported)));
+        assert_eq!((parse("steam://open/friends"), parse("steam://friends")), (Some(Link::Friends), Some(Link::Friends)));
         assert_eq!(
             parse("steam://connect/198.51.100.1:27015"),
             Some(Link::Connect { addr: "198.51.100.1:27015".into(), password: None })
@@ -789,8 +1166,22 @@ mod tests {
             parse("steam://connect/play.example.com:27015/secret"),
             Some(Link::Connect { addr: "play.example.com:27015".into(), password: Some("secret".into()) })
         );
-        assert_eq!(parse("steam://connect/1.2.3.4:27015;quit"), None);
-        assert_eq!(parse("steam://connect/notaport"), None);
+        assert_eq!(parse("steam://broadcast/watch/76561198000000001"), Some(Link::Watch(76561198000000001)));
+        assert_eq!(parse("steam://broadcast/watch/me"), Some(Link::Unsupported));
+        assert_eq!(parse("steam://cdkeys/17330"), Some(Link::CdKeys(17330)));
+        let connect = |addr: &str| Some(Link::Connect { addr: addr.into(), password: None });
+        assert_eq!(parse("steam://connect/1.2.3.4"), connect("1.2.3.4:27015"));
+        assert_eq!(parse("steam://connect/play.example.com/"), connect("play.example.com:27015"));
+        assert_eq!(parse("steam://connect/[2001:db8::1]"), connect("[2001:db8::1]:27015"));
+        assert_eq!(parse("steam://connect/[2001:db8::1]:27016"), connect("[2001:db8::1]:27016"));
+        assert_eq!(parse("steam://open/main"), Some(Link::Show));
+        for link in [
+            "steam://connect/1.2.3.4:27015;quit", "steam://connect/1.2.3.4:", "steam://connect/2001:db8::1", "steam://connect/", "steam://run/x",
+            "steam://rungameid/13835128424026865664", "steam://joinlobby/440/1/2", "steam://rungame/440/1/+connect", "steam://nav/console",
+        ] {
+            assert_eq!(parse(link), Some(Link::Unsupported), "{link}");
+            assert!(!is_altess_link(link), "{link}");
+        }
         assert_eq!(parse("https://example.com"), None);
         assert!(shortcut_runs("[InternetShortcut]\r\nURL=steam://rungameid/570\r\n", 570));
         assert!(!shortcut_runs("[InternetShortcut]\r\nURL=steam://rungameid/5700\r\n", 570));
@@ -801,17 +1192,31 @@ mod tests {
         assert_eq!(retained_page_arg("library", Some("install:440")), Some("440"));
         assert_eq!(retained_page_arg("library", Some("uninstall:440")), Some("440"));
         assert_eq!(retained_page_arg("library", Some("verify:440")), Some("440"));
+        assert_eq!(retained_page_arg("library", Some("resetargs:440")), Some("440"));
+        assert_eq!(retained_page_arg("library", Some("col:uc-1")), Some("col:uc-1"));
+        assert_eq!(retained_page_arg("library", Some("ask-verify:440")), Some("440"));
         assert_eq!(retained_page_arg("servers", Some("connect:play.example.com:27015")), None);
         assert_eq!(retained_page_arg("store", Some("app:440")), Some("app:440"));
     }
 
     #[test]
     fn recognizes_supported_game_links_for_the_overlay() {
-        assert!(is_aurora_link("steam://store/620"));
-        assert!(is_aurora_link("steam://open/downloads"));
-        assert!(is_aurora_link("https://store.steampowered.com/app/620/"));
-        assert!(!is_aurora_link("steam://unknown"));
-        assert!(!is_aurora_link("https://example.org/"));
+        assert!(is_altess_link("steam://store/620"));
+        assert!(is_altess_link("steam://open/downloads"));
+        assert!(is_altess_link("https://store.steampowered.com/app/620/"));
+        assert!(!is_altess_link("steam://unknown"));
+        assert!(!is_altess_link("https://example.org/"));
+    }
+
+    #[test]
+    fn profile_pages_only_for_players() {
+        let url = profile_url("76561197999984396").unwrap();
+        assert_eq!(url, "https://steamcommunity.com/profiles/76561197999984396");
+        assert!(validate_http_url(&url).is_some());
+        // Nobody, a lobby, a group, and things that aren't a Steam ID.
+        for bad in ["0", "76561197960265728", "109775240917155840", "103582791429521412", "", "https://example.org/", "76561197999984396/../x"] {
+            assert_eq!(profile_url(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -819,8 +1224,27 @@ mod tests {
         let expected = Some(("profile".to_string(), Some("76561197999984396".to_string())));
         assert_eq!(in_app("steam://url/SteamIDPage/76561197999984396"), expected);
         assert_eq!(in_app("steam://openurl/https://steamcommunity.com/profiles/76561197999984396"), expected);
-        assert!(!is_aurora_link("steam://url/SteamIDPage/not-an-id"));
-        assert!(!is_aurora_link("steam://openurl/https://example.org/"));
+        let cards = |arg: &str| Some(("profile".to_string(), Some(arg.to_string())));
+        assert_eq!(in_app("https://steamcommunity.com/id/x/gamecards/570/"), cards("id:x/cards/570"));
+        assert_eq!(in_app("https://steamcommunity.com/profiles/76561197999984396/gamecards/570?border=1"), cards("76561197999984396/cards/570/foil"));
+        assert!(!is_altess_link("steam://url/SteamIDPage/not-an-id"));
+        assert!(!is_altess_link("steam://openurl/https://example.org/"));
+    }
+
+    #[test]
+    fn the_session_gets_the_pages_of_steam() {
+        let _one = WINDOW_IN_TESTS.lock().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        use_web_window(Some(&client::Client::from_sender(tx)));
+        assert!(open_http("http://steamcommunity.com/market/search?q=a b"));
+        assert!(open_http("https://store.steampowered.com/cart"));
+        assert!(!open_http("steam://run/440"));
+        use_web_window(None);
+        let Some(client::Command::OpenWebPage(page)) = rx.try_recv().ok() else { panic!("no page") };
+        assert_eq!(page.url, "https://steamcommunity.com/market/search?q=a%20b");
+        assert_eq!(page.words.split('\t').count(), 13);
+        assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebPage(page)) if page.url == "https://store.steampowered.com/cart"));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -862,12 +1286,12 @@ mod tests {
     }
 
     #[test]
-    fn aurora_logo_svg_loads() {
+    fn altess_logo_svg_loads() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         ctx.include_bytes(ui::brand::LOGO_URI, ui::brand::LOGO_SVG);
         let poll = ctx.try_load_image(ui::brand::LOGO_URI, egui::SizeHint::Size { width: 32, height: 32, maintain_aspect_ratio: true });
-        assert!(matches!(poll, Ok(egui::load::ImagePoll::Ready { .. })), "expected Aurora SVG logo to decode, got {:?}", poll.err());
+        assert!(matches!(poll, Ok(egui::load::ImagePoll::Ready { .. })), "expected Altess SVG logo to decode, got {:?}", poll.err());
     }
 }
 

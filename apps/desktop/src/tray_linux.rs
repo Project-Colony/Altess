@@ -22,6 +22,8 @@ pub struct MenuInfo {
     pub online: usize,
     pub download: Option<String>,
     pub language: String,
+    /// The games played last, newest first.
+    pub recent: Vec<(model::AppId, String)>,
 }
 
 pub struct LinuxTray {
@@ -43,12 +45,13 @@ const STATES: [PersonaState; 4] = [PersonaState::Online, PersonaState::Away, Per
 
 impl LinuxTray {
     /// `None` when no tray host is running (e.g. GNOME without the
-    /// AppIndicator extension): closing then quits as before.
-    pub fn spawn(tx: mpsc::Sender<TrayEvent>, ctx: egui::Context, wayland: bool) -> Option<Self> {
+    /// AppIndicator extension): closing then quits as before. With `wait` the
+    /// icon appears once a host does (`available` says when).
+    pub fn spawn(tx: mpsc::Sender<TrayEvent>, ctx: egui::Context, wayland: bool, wait: bool) -> Option<Self> {
         let online = Arc::new(AtomicBool::new(true));
         let icons = [22, 32, 48, 64].into_iter().map(icon).collect();
         let sni = Sni { tx, ctx, info: MenuInfo::default(), icons, wayland, online: online.clone() };
-        match sni.spawn() {
+        match sni.assume_sni_available(wait).spawn() {
             Ok(handle) => Some(Self { handle, online, shown: MenuInfo::default() }),
             Err(e) => {
                 tracing::info!("no tray icon: {e}");
@@ -64,6 +67,12 @@ impl LinuxTray {
 
     pub fn set_info(&mut self, info: MenuInfo) {
         if info != self.shown {
+            // The entries have numbers by their place. A menu that is open keeps
+            // the old names, and a click in it would start the game that has the
+            // place by now. Once the games are gone, the next ones get new numbers.
+            if info.recent != self.shown.recent {
+                self.handle.update(|s| s.info.recent.clear());
+            }
             self.shown = info.clone();
             self.handle.update(|s| s.info = info);
         }
@@ -101,7 +110,7 @@ fn item(text: impl AsRef<str>, cmd: TrayCmd, raise: bool) -> MenuItem<Sni> {
 
 impl ksni::Tray for Sni {
     fn id(&self) -> String {
-        "aurora".into()
+        "altess".into()
     }
 
     fn title(&self) -> String {
@@ -157,6 +166,10 @@ impl ksni::Tray for Sni {
             );
         }
         menu.push(MenuItem::Separator);
+        if !d.recent.is_empty() {
+            menu.extend(d.recent.iter().map(|(id, name)| item(name, TrayCmd::Play(*id), true)));
+            menu.push(MenuItem::Separator);
+        }
         let with = |text: &str, extra: Option<String>| match extra {
             Some(e) => format!("{text}  ({e})"),
             None => text.to_string(),
@@ -171,7 +184,7 @@ impl ksni::Tray for Sni {
             item(with(t!("Downloads"), d.download.clone()), TrayCmd::Page("downloads"), true),
             item(t!("Settings"), TrayCmd::Page("settings"), true),
             MenuItem::Separator,
-            item(t!("Exit Aurora"), TrayCmd::Exit, true),
+            item(t!("Exit Altess"), TrayCmd::Exit, true),
         ]);
         menu
     }
@@ -184,4 +197,62 @@ fn icon(size: u32) -> ksni::Icon {
         px.rotate_right(1); // RGBA → ARGB
     }
     ksni::Icon { width: size as i32, height: size as i32, data }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ksni::Tray;
+
+    #[test]
+    fn the_games_played_last_stand_above_the_pages() {
+        let (tx, rx) = mpsc::channel();
+        let mut sni = Sni { tx, ctx: Default::default(), info: MenuInfo::default(), icons: Vec::new(), wayland: false, online: Default::default() };
+        let labels = |sni: &Sni| sni.menu().into_iter().map(|entry| match entry {
+            MenuItem::Standard(entry) => entry.label,
+            MenuItem::Separator => "-".into(),
+            _ => "?".into(),
+        }).collect::<Vec<_>>();
+        assert_eq!(labels(&sni)[..3], ["Open Altess", "-", "Store"]);
+
+        sni.info.recent = vec![(620, "Portal 2".into()), (4000, "Half_Life".into())];
+        assert_eq!(labels(&sni)[..6], ["Open Altess", "-", "Portal 2", "Half__Life", "-", "Store"]);
+        let Some(MenuItem::Standard(game)) = sni.menu().into_iter().nth(2) else { panic!("no entry") };
+        (game.activate)(&mut sni);
+        assert!(matches!(rx.try_recv().unwrap().command, TrayCmd::Play(620)));
+    }
+
+    #[test]
+    fn a_click_in_a_menu_that_is_out_of_date_starts_no_other_game() {
+        use std::collections::HashMap;
+        use zbus::zvariant::{OwnedValue, Value};
+        if !crate::notify::on_a_private_bus("tray_linux::tests::a_click_in_a_menu_that_is_out_of_date_starts_no_other_game") {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut tray = LinuxTray::spawn(tx, Default::default(), false, true).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let bus = rt.block_on(zbus::Connection::session()).unwrap();
+        let service = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        let menu = rt.block_on(zbus::Proxy::new(&bus, service, "/MenuBar", "com.canonical.dbusmenu")).unwrap();
+        // The number under which the desktop knows an entry.
+        let entry = |label: &str| {
+            type Entry = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+            let (_, (_, _, entries)): (u32, Entry) = rt.block_on(menu.call("GetLayout", &(0i32, 1i32, vec!["label"]))).unwrap();
+            entries.into_iter().find_map(|entry| {
+                let (id, about, _) = Entry::try_from(entry).unwrap();
+                (<&str>::try_from(about.get("label")?) == Ok(label)).then_some(id)
+            }).unwrap()
+        };
+        let click = |id: i32| rt.block_on(menu.call::<_, _, ()>("Event", &(id, "clicked", Value::from(""), 0u32)));
+
+        let games = [(1145360, "Hades"), (292030, "The Witcher 3")].map(|(id, name)| (id, name.to_string()));
+        tray.set_info(MenuInfo { recent: games.to_vec(), ..Default::default() });
+        let hades = entry("Hades");
+        // The other one is played while the menu is open.
+        tray.set_info(MenuInfo { recent: games.iter().rev().cloned().collect(), ..Default::default() });
+        assert!(click(hades).is_err() && rx.try_recv().is_err());
+        click(entry("Hades")).unwrap();
+        assert!(matches!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().command, TrayCmd::Play(1145360)));
+    }
 }

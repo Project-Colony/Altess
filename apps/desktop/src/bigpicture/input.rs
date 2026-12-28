@@ -2,7 +2,7 @@
 //! presses: a direction, A (select), B (back), X, Y, LB/RB (tabs), Start
 //! (menu), Guide and Quick Access (Guide + A).
 //!
-//! Controllers come from Aurora's single unified SDL3 host reader in
+//! Controllers come from Altess's single unified SDL3 host reader in
 //! `client::pads` on both Windows and Linux (no `gilrs` split-brain).
 
 use client::LauncherPadFrame;
@@ -90,7 +90,7 @@ const BTN_B: u16 = 0x2000;
 const BTN_X: u16 = 0x4000;
 const BTN_Y: u16 = 0x8000;
 
-/// Start reading controllers from Aurora's unified SDL3 host service.
+/// Start reading controllers from Altess's unified SDL3 host service.
 /// Each press wakes the UI.
 pub fn spawn(ctx: egui::Context) -> mpsc::Receiver<PadEvent> {
     let (tx, rx) = mpsc::channel();
@@ -453,7 +453,14 @@ pub fn key_map(typing: bool) -> Vec<(Key, Press)> {
     map
 }
 
+/// A held Enter or Space selects once, like a held button: it must not also
+/// answer the question that it opened.
+pub fn select_once(ctx: &egui::Context) {
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter | Key::Space, repeat: true, .. })));
+}
+
 pub fn keyboard(ctx: &egui::Context, typing: bool) -> Vec<Press> {
+    select_once(ctx);
     let mut out = Vec::new();
     ctx.input_mut(|i| {
         for (key, press) in key_map(typing) {
@@ -486,6 +493,28 @@ mod tests {
         // Guide works uniformly across both Windows and Linux.
         assert_eq!(button_press(BTN_GUIDE, true), Some(Press::Guide));
         assert_eq!(button_press(BTN_DPAD_UP, false), None);
+    }
+
+    #[test]
+    fn a_held_key_selects_once_and_goes_on_moving() {
+        let ctx = egui::Context::default();
+        let frame = |keys: &[(Key, bool)]| {
+            let events = keys.iter().map(|&(key, pressed)| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+            let mut out = Vec::new();
+            ctx.run_ui(egui::RawInput { events: events.collect(), ..Default::default() }, |ui| out = keyboard(ui.ctx(), false)).textures_delta.clear();
+            out
+        };
+        for key in [Key::Enter, Key::Space] {
+            assert_eq!(frame(&[(key, true)]), [Press::A]);
+            assert_eq!(frame(&[(key, true)]), [], "the keyboard repeats it");
+            assert_eq!(frame(&[(key, false), (key, true)]), [Press::A], "let go and pressed again");
+            frame(&[(key, false)]);
+            // A frame that took longer than the keyboard waits.
+            assert_eq!(frame(&[(key, true), (key, true)]), [Press::A], "the press and its first repeat");
+            assert_eq!(frame(&[(key, true), (key, false)]), []);
+        }
+        let down = Press::Move(Dir::Down);
+        assert_eq!((frame(&[(Key::ArrowDown, true)]), frame(&[(Key::ArrowDown, true)])), (vec![down], vec![down]));
     }
 
     #[test]

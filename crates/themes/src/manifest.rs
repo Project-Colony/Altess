@@ -77,8 +77,8 @@ pub struct ThemeMeta {
     pub description: String,
     #[serde(default)]
     pub preview: Option<String>,
-    #[serde(default)]
-    pub min_aurora_version: Option<String>,
+    #[serde(default, alias = "min_aurora_version")]
+    pub min_altess_version: Option<String>,
 }
 
 fn default_version() -> String {
@@ -286,7 +286,9 @@ impl OverrideBundle {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FontsConfig {
+    pub light: Option<String>,
     pub regular: Option<String>,
+    pub medium: Option<String>,
     pub bold: Option<String>,
     pub mono: Option<String>,
 }

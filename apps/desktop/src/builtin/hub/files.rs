@@ -10,7 +10,7 @@ use model::AppId;
 use ui::{Theme, icons, widgets as w};
 
 /// Steam's standard guide categories (the tag values stay in English).
-const GUIDE_CATEGORIES: [&str; 17] = [
+pub(super) const GUIDE_CATEGORIES: [&str; 17] = [
     "Achievements",
     "Characters",
     "Classes",
@@ -30,7 +30,7 @@ const GUIDE_CATEGORIES: [&str; 17] = [
     "Workshop",
 ];
 
-fn category_label(tag: &str) -> String {
+pub(super) fn category_label(tag: &str) -> String {
     match tag {
         "Achievements" => t!("Achievements"),
         "Characters" => t!("Characters"),
@@ -106,7 +106,7 @@ pub(super) fn hub_tab(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app
         HubTab::Screenshots | HubTab::Artwork | HubTab::Videos => media_tab(hv, ui, t, io, app, tab),
         // These have their own pages.
         HubTab::Guides => guides(hv, ui, t, io, app),
-        HubTab::Discussions | HubTab::Workshop => {}
+        HubTab::Discussions | HubTab::Workshop | HubTab::Broadcasts | HubTab::Reviews => {}
     }
 }
 
@@ -707,7 +707,7 @@ fn item_side(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &hub::It
         if workshop {
             let installed = io.local.games.iter().find(|g| g.app_id == e.app_id).map(|g| local::manage::workshop_items(g)).unwrap_or_default();
             let local_item = installed.iter().find(|i| i.id == e.id).cloned();
-            let on = super::subscribed(e.id).unwrap_or(it.subscribed || local_item.is_some());
+            let on = super::subscribed(io.state, e.id).unwrap_or(it.subscribed || local_item.is_some());
             if on {
                 ui.horizontal(|ui| {
                     w::pill(ui, &t!("Subscribed"), t.play, t.play.gamma_multiply(0.15));

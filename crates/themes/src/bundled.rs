@@ -1,9 +1,9 @@
-//! Built-in declarative themes bundled directly in the Aurora binary.
+//! Built-in declarative themes bundled directly in the Altess binary.
 //!
 //! These are sourced from `docs/examples/` at compile time so there is a single
 //! source of truth, and synced into `<config_dir>/themes/<id>/` on startup so
 //! every user — whether on a fresh install or updating from an earlier release,
-//! across all packaging formats — has Adwaita and Aurora Desktop ready to use.
+//! across all packaging formats — has Adwaita and Altess Desktop ready to use.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +24,7 @@ pub struct BundledFile {
     pub bytes: &'static [u8],
 }
 
-/// A declarative theme package embedded in the Aurora binary.
+/// A declarative theme package embedded in the Altess binary.
 #[derive(Debug, Clone, Copy)]
 pub struct BundledTheme {
     pub id: &'static str,
@@ -48,7 +48,7 @@ impl BundledTheme {
     }
 }
 
-/// All themes bundled with Aurora.
+/// All themes bundled with Altess.
 pub const BUNDLED_THEMES: &[BundledTheme] = &[
     BundledTheme {
         id: "adwaita",
@@ -146,9 +146,42 @@ pub const BUNDLED_THEMES: &[BundledTheme] = &[
             },
         ],
     },
+    BundledTheme {
+        id: "steam-desktop",
+        files: &[
+            BundledFile {
+                path: "README.md",
+                bytes: include_bytes!("../../../docs/examples/steam-desktop/README.md"),
+            },
+            BundledFile {
+                path: "theme.toml",
+                bytes: include_bytes!("../../../docs/examples/steam-desktop/theme.toml"),
+            },
+            BundledFile {
+                path: "assets/fonts/NotoSans-Light.ttf",
+                bytes: include_bytes!("../../../docs/examples/steam-desktop/assets/fonts/NotoSans-Light.ttf"),
+            },
+            BundledFile {
+                path: "assets/fonts/NotoSans-Regular.ttf",
+                bytes: include_bytes!("../../../docs/examples/steam-desktop/assets/fonts/NotoSans-Regular.ttf"),
+            },
+            BundledFile {
+                path: "assets/fonts/NotoSans-Medium.ttf",
+                bytes: include_bytes!("../../../docs/examples/steam-desktop/assets/fonts/NotoSans-Medium.ttf"),
+            },
+            BundledFile {
+                path: "assets/fonts/NotoSans-Bold.ttf",
+                bytes: include_bytes!("../../../docs/examples/steam-desktop/assets/fonts/NotoSans-Bold.ttf"),
+            },
+            BundledFile {
+                path: "assets/fonts/OFL.txt",
+                bytes: include_bytes!("../../../docs/examples/steam-desktop/assets/fonts/OFL.txt"),
+            },
+        ],
+    },
 ];
 
-/// Returns `true` if `id` is one of Aurora's bundled themes.
+/// Returns `true` if `id` is one of Altess's bundled themes.
 pub fn is_bundled_theme(id: &str) -> bool {
     BUNDLED_THEMES.iter().any(|t| t.id == id)
 }
@@ -469,7 +502,7 @@ mod tests {
     fn temp_dir(label: &str) -> PathBuf {
         let n = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "aurora-bundled-themes-test-{}-{}-{n}",
+            "altess-bundled-themes-test-{}-{}-{n}",
             std::process::id(),
             label
         ));
@@ -530,7 +563,7 @@ mod tests {
 
         let mut mgr = crate::ThemeManager::new(themes_dir.clone(), data_dir.clone());
         let report = mgr.sync_bundled_themes().unwrap();
-        assert_eq!(report.installed, vec!["adwaita", "steam-replica", "metro", "square"]);
+        assert_eq!(report.installed, vec!["adwaita", "steam-replica", "metro", "square", "steam-desktop"]);
         assert!(report.updated.is_empty());
 
         mgr.scan();
@@ -607,7 +640,7 @@ mod tests {
         fs::write(data_dir.join("adwaita.json"), saved_opts).unwrap();
 
         let report = sync_bundled_themes(&themes_dir, &data_dir).unwrap();
-        assert_eq!(report.installed, vec!["steam-replica", "metro", "square"]);
+        assert_eq!(report.installed, vec!["steam-replica", "metro", "square", "steam-desktop"]);
         assert_eq!(report.updated, vec!["adwaita"]);
 
         let updated_manifest = ThemeManifest::parse(
@@ -634,7 +667,7 @@ mod tests {
         fs::write(custom_dir.join("theme.toml"), custom_toml).unwrap();
 
         let report = sync_bundled_themes(&themes_dir, &data_dir).unwrap();
-        assert_eq!(report.installed, vec!["adwaita", "metro", "square"]);
+        assert_eq!(report.installed, vec!["adwaita", "metro", "square", "steam-desktop"]);
         assert!(report.updated.is_empty());
         assert_eq!(
             fs::read_to_string(custom_dir.join("theme.toml")).unwrap(),

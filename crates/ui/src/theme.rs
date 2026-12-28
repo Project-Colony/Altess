@@ -16,14 +16,19 @@ pub enum WeightPreset {
 #[serde(rename_all = "snake_case")]
 pub enum WidgetStyle {
     #[default]
-    Aurora,
+    #[serde(alias = "aurora")]
+    Altess,
     Adwaita,
+    /// The controls of the Steam desktop client, see [`crate::steam_style`].
+    Steam,
 }
 
 /// Optional custom font bytes provided by a theme package.
 #[derive(Debug, Clone, Default)]
 pub struct CustomFonts {
+    pub light: Option<Vec<u8>>,
     pub regular: Option<Vec<u8>>,
+    pub medium: Option<Vec<u8>>,
     pub bold: Option<Vec<u8>>,
     pub mono: Option<Vec<u8>>,
 }
@@ -64,7 +69,10 @@ pub struct Theme {
     pub radius: u8,
     #[serde(default)]
     pub weight_preset: WeightPreset,
-    #[serde(default)]
+    /// Comes from the active theme at every start. Saved preferences leave it
+    /// out: a release that does not know one of the styles would fail to read
+    /// all of them.
+    #[serde(skip)]
     pub widget_style: WidgetStyle,
     /// Live native style data. Saved themes never retain machine-specific data.
     #[serde(skip)]
@@ -79,13 +87,13 @@ impl Default for Theme {
     }
 }
 
-const fn hex(rgb: u32) -> Color32 {
+pub const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
 impl Theme {
     pub fn presets() -> Vec<Theme> {
-        vec![Self::nevko(), Self::midnight(), Self::aurora(), Self::classic(), Self::oled(), Self::daylight()]
+        vec![Self::nevko(), Self::midnight(), Self::altess(), Self::classic(), Self::oled(), Self::daylight()]
     }
 
     pub fn preset_by_name(name: &str) -> Option<Theme> {
@@ -119,7 +127,7 @@ impl Theme {
             discount: hex(0x4C6B22),
             radius: 9,
             weight_preset: WeightPreset::Heavy,
-            widget_style: WidgetStyle::Aurora,
+            widget_style: WidgetStyle::Altess,
             native_metrics: None,
             font_scale: 1.0,
         }
@@ -150,16 +158,16 @@ impl Theme {
             discount: hex(0x4C6B22),
             radius: 12,
             weight_preset: WeightPreset::Heavy,
-            widget_style: WidgetStyle::Aurora,
+            widget_style: WidgetStyle::Altess,
             native_metrics: None,
             font_scale: 1.0,
         }
     }
 
     /// Deep teal with a mint-to-cyan accent.
-    pub fn aurora() -> Self {
+    pub fn altess() -> Self {
         Self {
-            name: "Aurora".into(),
+            name: "Altess".into(),
             bg: hex(0x081112),
             chrome: hex(0x0B1718),
             surface: hex(0x0F1E20),
@@ -238,7 +246,7 @@ impl Theme {
             discount: hex(0x4D7C0F),
             radius: 12,
             weight_preset: WeightPreset::Heavy,
-            widget_style: WidgetStyle::Aurora,
+            widget_style: WidgetStyle::Altess,
             native_metrics: None,
             font_scale: 1.0,
         }
@@ -427,6 +435,10 @@ impl Theme {
             s.spacing.button_padding = egui::vec2(14.0, 7.0);
             s.spacing.interact_size.y = if self.widget_style == WidgetStyle::Adwaita { self.native_metrics.map(|m| m.min_height).unwrap_or(34.0) } else { 32.0 };
             s.spacing.menu_margin = egui::Margin::same(10);
+            // Another theme may have changed what the lines below do not set.
+            s.spacing.scroll = Default::default();
+            s.spacing.tooltip_width = egui::Spacing::default().tooltip_width;
+            s.interaction = Default::default();
             s.spacing.scroll.bar_width = 6.0;
             s.spacing.scroll.floating = true;
             s.spacing.scroll.bar_inner_margin = 2.0;
@@ -441,9 +453,16 @@ impl Theme {
             ]
             .into();
         });
+        crate::steam_style::remember(ctx, self.widget_style);
+        if self.widget_style == WidgetStyle::Steam {
+            crate::steam_style::apply(ctx);
+        }
     }
 }
 
+pub fn light() -> FontFamily {
+    FontFamily::Name("light".into())
+}
 pub fn medium() -> FontFamily {
     FontFamily::Name("medium".into())
 }
@@ -652,7 +671,7 @@ mod linux_fonts {
                     let line = stdout.lines().next()?;
                     parse_fc_match_line(line, None, false)
                 };
-                match std::thread::Builder::new().name("aurora-fc-match".into()).spawn_scoped(s, job) {
+                match std::thread::Builder::new().name("altess-fc-match".into()).spawn_scoped(s, job) {
                     Ok(h) => slots.push(Slot::Pending(h)),
                     Err(_) => slots.push(Slot::Ready(job())),
                 }
@@ -663,7 +682,7 @@ mod linux_fonts {
                     let line = stdout.lines().next()?;
                     parse_fc_match_line(line, Some(expected), is_emoji)
                 };
-                match std::thread::Builder::new().name("aurora-fc-match".into()).spawn_scoped(s, job) {
+                match std::thread::Builder::new().name("altess-fc-match".into()).spawn_scoped(s, job) {
                     Ok(h) => slots.push(Slot::Pending(h)),
                     Err(_) => slots.push(Slot::Ready(job())),
                 }
@@ -913,23 +932,16 @@ pub fn install_fonts_for_theme(
         }
     }
 
-    let mut custom_regular = None;
-    let mut custom_bold = None;
-    let mut custom_mono = None;
-    if let Some(cf) = custom {
-        if let Some(bytes) = cf.regular.as_ref().filter(|bytes| valid_custom_font(bytes)) {
-            fonts.font_data.insert("custom-regular".into(), Arc::new(egui::FontData::from_owned(bytes.clone()).tweak(text_tweak()).lcd(lcd)));
-            custom_regular = Some("custom-regular");
-        }
-        if let Some(bytes) = cf.bold.as_ref().filter(|bytes| valid_custom_font(bytes)) {
-            fonts.font_data.insert("custom-bold".into(), Arc::new(egui::FontData::from_owned(bytes.clone()).tweak(text_tweak()).lcd(lcd)));
-            custom_bold = Some("custom-bold");
-        }
-        if let Some(bytes) = cf.mono.as_ref().filter(|bytes| valid_custom_font(bytes)) {
-            fonts.font_data.insert("custom-mono".into(), Arc::new(egui::FontData::from_owned(bytes.clone()).tweak(text_tweak()).lcd(lcd)));
-            custom_mono = Some("custom-mono");
-        }
-    }
+    let mut face = |name: &'static str, bytes: Option<&Vec<u8>>| {
+        let bytes = bytes.filter(|bytes| valid_custom_font(bytes))?;
+        fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_owned(bytes.clone()).tweak(text_tweak()).lcd(lcd)));
+        Some(name)
+    };
+    let custom_light = face("custom-light", custom.and_then(|c| c.light.as_ref()));
+    let custom_regular = face("custom-regular", custom.and_then(|c| c.regular.as_ref()));
+    let custom_medium = face("custom-medium", custom.and_then(|c| c.medium.as_ref()));
+    let custom_bold = face("custom-bold", custom.and_then(|c| c.bold.as_ref()));
+    let custom_mono = face("custom-mono", custom.and_then(|c| c.mono.as_ref()));
 
     // Icons are drawn from their outlines unhinted, exactly as the SVGs
     // would be: the auto-hinter otherwise bends them onto the pixel grid.
@@ -992,16 +1004,20 @@ pub fn install_fonts_for_theme(
         v
     };
     let bold_primary = custom_bold.or(custom_regular);
+    let light_primary = custom_light.or(custom_regular);
+    let medium_primary = custom_medium.or(custom_regular);
     match weight {
         WeightPreset::Heavy => {
             fonts.families.insert(FontFamily::Proportional, family(custom_regular, &["geist-bold", "inter-bold"]));
-            fonts.families.insert(medium(), family(custom_regular, &["geist-bold", "inter-bold"]));
+            fonts.families.insert(light(), family(light_primary, &["geist-bold", "inter-bold"]));
+            fonts.families.insert(medium(), family(medium_primary, &["geist-bold", "inter-bold"]));
             fonts.families.insert(semibold(), family(bold_primary, &["geist-extrabold", "inter-bold"]));
             fonts.families.insert(bold(), family(bold_primary, &["geist-extrabold", "inter-bold"]));
         }
         WeightPreset::Balanced => {
             fonts.families.insert(FontFamily::Proportional, family(custom_regular, &["inter-regular"]));
-            fonts.families.insert(medium(), family(custom_regular, &["inter-medium"]));
+            fonts.families.insert(light(), family(light_primary, &["inter-regular"]));
+            fonts.families.insert(medium(), family(medium_primary, &["inter-medium"]));
             fonts.families.insert(semibold(), family(bold_primary, &["inter-semibold"]));
             fonts.families.insert(bold(), family(bold_primary, &["inter-bold"]));
         }
@@ -1088,7 +1104,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_dir_discovery_deduplicates_prefers_regular_and_caps() {
-        let tmp = std::env::temp_dir().join(format!("aurora-font-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("altess-font-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let sub = tmp.join("noto-cjk");
         std::fs::create_dir_all(&sub).unwrap();
@@ -1137,7 +1153,7 @@ mod tests {
         // Verify fonts load cleanly and text layout works for Latin, CJK, and symbols without panic.
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let galley = ui.painter().layout_no_wrap(
-                "Aurora 永劫无间 コール オブ デューティ 한국어 ★".into(),
+                "Altess 永劫无间 コール オブ デューティ 한국어 ★".into(),
                 egui::FontId::proportional(14.0),
                 Color32::WHITE,
             );
@@ -1146,7 +1162,7 @@ mod tests {
             assert!(galley.rows[0].glyphs.iter().all(|g| g.advance_width > 0.0 || g.chr == ' '));
             // With a CJK font on the system, Chinese must not show as empty boxes.
             if discovered.iter().any(|f| f.path.to_string_lossy().contains("CJK")) {
-                for fam in [FontFamily::Proportional, medium(), semibold(), bold()] {
+                for fam in [light(), FontFamily::Proportional, medium(), semibold(), bold()] {
                     let covered = ui.fonts_mut(|f| f.has_glyphs(&egui::FontId::new(14.0, fam.clone()), "简体中文：设置、库与好友（已安装）"));
                     assert!(covered, "no Chinese glyphs in {fam:?}");
                 }
@@ -1169,7 +1185,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn map_font_caches_mapped_slice_and_rejects_empty() {
-        let tmp = std::env::temp_dir().join(format!("aurora-map-font-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("altess-map-font-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
@@ -1192,7 +1208,9 @@ mod tests {
         for bytes in [Vec::new(), b"not a font".to_vec(), INTER_REGULAR[..128].to_vec()] {
             let ctx = egui::Context::default();
             let custom = CustomFonts {
+                light: Some(bytes.clone()),
                 regular: Some(bytes.clone()),
+                medium: Some(bytes.clone()),
                 bold: Some(bytes.clone()),
                 mono: Some(bytes),
             };
@@ -1200,6 +1218,8 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.label("Regular fallback");
+                    ui.label(egui::RichText::new("Light fallback").family(light()));
+                    ui.label(egui::RichText::new("Medium fallback").family(medium()));
                     ui.label(egui::RichText::new("Bold fallback").family(bold()));
                     ui.monospace("Monospace fallback");
                 });
@@ -1257,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_from_adwaita_restores_aurora_style() {
+    fn switching_from_adwaita_restores_altess_style() {
         let ctx = egui::Context::default();
         Theme::adwaita(false).apply(&ctx);
         Theme::midnight().apply(&ctx);
@@ -1265,6 +1285,23 @@ mod tests {
         assert_eq!(style.spacing.interact_size.y, 32.0);
         assert_eq!(style.visuals.panel_fill, hex(0x0a0d12));
         assert_eq!(style.visuals.widgets.inactive.corner_radius, CornerRadius::same(8));
+    }
+
+    #[test]
+    fn switching_from_steam_restores_altess_style() {
+        let (fresh, ctx) = (egui::Context::default(), egui::Context::default());
+        Theme::nevko().apply(&fresh);
+        Theme { widget_style: WidgetStyle::Steam, ..Theme::nevko() }.apply(&ctx);
+        assert!(crate::steam_in(&ctx));
+        assert_eq!(ctx.global_style().spacing.scroll.allocated_width(), 14.0);
+        Theme::nevko().apply(&ctx);
+        assert!(!crate::steam_in(&ctx));
+        // One by one: two styles are never equal, their number formatters differ.
+        let (now, before) = (ctx.global_style(), fresh.global_style());
+        assert_eq!(now.spacing, before.spacing);
+        assert_eq!(now.interaction, before.interaction);
+        assert_eq!(now.visuals, before.visuals);
+        assert_eq!(now.text_styles, before.text_styles);
     }
 
     #[test]

@@ -25,7 +25,10 @@ pub enum TrayCmd {
     Menu(f64, f64),
     Page(&'static str),
     Friends,
+    /// A chat in the Friends window (a click on a notification).
+    Chat(crate::builtin::group_chat::ChatTarget),
     Status(PersonaState),
+    Play(model::AppId),
     Exit,
 }
 
@@ -39,6 +42,14 @@ impl From<TrayCmd> for TrayEvent {
         Self { command, activation_token: None }
     }
 }
+
+/// `altess --tray` starts without a window (Settings > Interface > start with
+/// the computer).
+pub const START_ARG: &str = "--tray";
+
+/// How many of the games played last the menu offers (like Steam's).
+#[cfg(target_os = "linux")]
+const RECENT: usize = 5;
 
 const MENU_W: f32 = 270.0;
 const MENU_ID: &str = "tray-menu";
@@ -82,7 +93,8 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(cc: &eframe::CreationContext) -> Self {
+    /// `at_login`: the desktop may still be starting, so wait for its tray.
+    pub fn new(cc: &eframe::CreationContext, at_login: bool) -> Self {
         let ctx = &cc.egui_ctx;
         let (tx, rx) = mpsc::channel();
         #[cfg(windows)]
@@ -113,11 +125,11 @@ impl Tray {
             use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
             let wayland = cc.display_handle().is_ok_and(|d| matches!(d.as_raw(), RawDisplayHandle::Wayland(_)));
             let activator = wayland.then(|| crate::wayland_activate::Activator::new(cc)).flatten();
-            (crate::tray_linux::LinuxTray::spawn(tx.clone(), ctx.clone(), wayland), activator, wayland)
+            (crate::tray_linux::LinuxTray::spawn(tx.clone(), ctx.clone(), wayland, at_login), activator, wayland)
         };
         #[cfg(not(target_os = "linux"))]
         let wayland = false;
-        let _ = ctx;
+        let _ = (ctx, at_login);
         let menu = MenuState { height: 400.0, ..Default::default() };
         Self {
             #[cfg(windows)]
@@ -148,6 +160,11 @@ impl Tray {
         {
             false
         }
+    }
+
+    /// Sends commands as if they were picked in the tray's menu.
+    pub fn sender(&self) -> mpsc::Sender<TrayEvent> {
+        self.tx.lock().unwrap().clone()
     }
 
     /// The main window is a Wayland window.
@@ -204,7 +221,10 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
     #[cfg(target_os = "linux")]
     {
         let d = snapshot(app);
-        let info = crate::tray_linux::MenuInfo { signed_in: d.signed_in, name: d.name, state: d.me.state, online: d.online, download: d.download, language: format!("{:?}", i18n::language()) };
+        let mut actions = Vec::new();
+        let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut actions };
+        let recent = app.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.recent_installed(cx, RECENT)).filter(|_| d.signed_in).unwrap_or_default();
+        let info = crate::tray_linux::MenuInfo { signed_in: d.signed_in, name: d.name, state: d.me.state, online: d.online, download: d.download, language: format!("{:?}", i18n::language()), recent };
         if let Some(l) = &mut app.tray.linux {
             l.set_info(info);
         }
@@ -307,7 +327,7 @@ fn contents(d: &MenuData, ui: &mut Ui, t: &Theme) -> Option<TrayCmd> {
             });
         } else {
             w::logo(ui, t, 26.0);
-            ui.label(w::text_semibold("Aurora", 14.0, t.text));
+            ui.label(w::text_semibold("Altess", 14.0, t.text));
         }
     });
     if d.signed_in {
@@ -356,7 +376,7 @@ fn contents(d: &MenuData, ui: &mut Ui, t: &Theme) -> Option<TrayCmd> {
         }
     }
     separator(ui, t);
-    if row(ui, t, icons::POWER, t!("Exit Aurora"), None, t.danger) {
+    if row(ui, t, icons::POWER, t!("Exit Altess"), None, t.danger) {
         picked = Some(TrayCmd::Exit);
     }
     picked

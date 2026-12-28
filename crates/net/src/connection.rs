@@ -36,7 +36,7 @@ impl Connection {
         let url = format!("wss://{endpoint}/cmsocket/");
         tracing::info!("connecting to {url}");
         let (ws, _) = match proxy() {
-            // Through an HTTP proxy (STEAMINRUST_PROXY).
+            // Through an HTTP proxy (ALTESS_PROXY).
             Some(proxy) => {
                 let tcp = tunnel(&proxy, endpoint).await?;
                 tokio_tungstenite::client_async_tls(url.as_str(), tcp).await?
@@ -119,6 +119,30 @@ impl Connection {
         }
     }
 
+    /// In-memory connection that returns every encoded wire packet on the
+    /// receiver, for unit tests in downstream crates.
+    #[doc(hidden)]
+    pub fn loopback() -> (Connection, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let (out, rx) = mpsc::unbounded_channel();
+        let conn = Connection {
+            inner: Arc::new(Inner {
+                endpoint: "loopback".into(),
+                out,
+                jobs: Mutex::new(HashMap::new()),
+                next_job: AtomicU64::new(1),
+                steam_id: AtomicU64::new(0),
+                session_id: AtomicI32::new(0),
+            }),
+        };
+        (conn, rx)
+    }
+
+    /// Hand a [`loopback`](Self::loopback) connection the reply to a request.
+    #[doc(hidden)]
+    pub fn receive(&self, p: Packet) {
+        self.inner.route(p, &mpsc::unbounded_channel().0);
+    }
+
     pub fn endpoint(&self) -> &str {
         &self.inner.endpoint
     }
@@ -150,6 +174,13 @@ impl Connection {
     /// Send a message without waiting for a reply.
     pub fn send(&self, emsg: u32, body: &impl Message) -> Result<()> {
         self.send_with(emsg, self.header(), body)
+    }
+
+    /// [`send`](Self::send) for a body that is a struct.
+    pub fn send_struct(&self, emsg: u32, body: &[u8]) -> Result<()> {
+        tracing::debug!("-> {}", emsg::name(emsg));
+        let session = self.inner.session_id.load(Ordering::Relaxed);
+        self.inner.out.send(Packet::encode_struct(emsg, self.steam_id(), session, body)).map_err(|_| Error::Disconnected)
     }
 
     /// Send with a custom header (fields left at defaults are filled in).
@@ -309,10 +340,10 @@ impl Connection {
 }
 
 /// `host:port` of the HTTP proxy for the Steam connection, from
-/// `STEAMINRUST_PROXY` (`http://host:port`). Opt-in, so a system-wide
+/// `ALTESS_PROXY` (`http://host:port`). Opt-in, so a system-wide
 /// `HTTPS_PROXY` doesn't change how the app reaches Steam.
 fn proxy() -> Option<String> {
-    let raw = std::env::var("STEAMINRUST_PROXY").ok().filter(|v| !v.trim().is_empty())?;
+    let raw = std::env::var("ALTESS_PROXY").ok().filter(|v| !v.trim().is_empty())?;
     let rest = raw.trim().strip_prefix("http://").unwrap_or(raw.trim());
     let host = rest.split('/').next().unwrap_or(rest);
     (!host.is_empty() && !rest.starts_with("socks")).then(|| host.to_string())

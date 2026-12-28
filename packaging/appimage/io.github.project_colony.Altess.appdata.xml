@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.project_colony.Altess</id>
+  <name>Altess</name>
+  <summary>Unofficial native Steam desktop client written in Rust</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.project_colony">
+    <name>Project Colony</name>
+  </developer>
+  <description>
+    <p>Altess is an unofficial native Steam desktop client written in Rust with Store, Library, Downloads, Big Picture mode, Friends and Chat, and game launching with Steam host, Proton, Steamworks, and Vulkan overlay support.</p>
+  </description>
+  <launchable type="desktop-id">io.github.project_colony.Altess.desktop</launchable>
+  <url type="homepage">https://github.com/Project-Colony/Altess</url>
+  <url type="bugtracker">https://github.com/Project-Colony/Altess/issues</url>
+  <content_rating type="oars-1.1" />
+</component>

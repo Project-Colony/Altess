@@ -16,6 +16,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/settings_controller.rs"]
+mod steam;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum BindingsTab {
     #[default]
@@ -460,7 +463,7 @@ impl ControllerPage {
                 if editor_action_button(ui, t, Some(icons::SLIDERS), t!("Game Properties…"), false).clicked() {
                     ctx.act(Action::Navigate { page: "library".into(), arg: Some(format!("props:{app_id}")) });
                 }
-                if editor_action_button(ui, t, Some(icons::FOLDER), t!("Aurora bindings folder"), false).clicked() {
+                if editor_action_button(ui, t, Some(icons::FOLDER), t!("Altess bindings folder"), false).clicked() {
                     let account = (ctx.state.steam_id & 0xFFFF_FFFF) as u32;
                     let dir = client::managed_bindings_dir(account, app_id);
                     let _ = std::fs::create_dir_all(&dir);
@@ -1093,7 +1096,7 @@ impl ControllerPage {
                 }
                 if editor_action_button(ui, t, Some(icons::FOLDER), t!("Export .vdf…"), false).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("aurora_{app_id}.vdf"))
+                        .set_file_name(format!("altess_{app_id}.vdf"))
                         .add_filter("Steam Input VDF", &["vdf"])
                         .save_file()
                     {
@@ -1133,7 +1136,7 @@ fn steam_input_families_ui(ui: &mut Ui, t: &Theme, cfg: &mut ControllerSettings)
         ui.label(w::text_semibold(t!("Steam Input"), 16.0, t.text));
         ui.add(
             egui::Label::new(w::text(
-                t!("Choose which controller families Aurora handles through Steam Input and translates for games that expect Xbox controllers."),
+                t!("Choose which controller families Altess handles through Steam Input and translates for games that expect Xbox controllers."),
                 12.5,
                 t.text_dim,
             ))
@@ -1144,7 +1147,7 @@ fn steam_input_families_ui(ui: &mut Ui, t: &Theme, cfg: &mut ControllerSettings)
             ui,
             t,
             t!("Enable Steam Input for Xbox controllers"),
-            t!("Use Aurora's Steam Input action mapping for Xbox controllers when a game uses Steam Input."),
+            t!("Use Altess's Steam Input action mapping for Xbox controllers when a game uses Steam Input."),
             &mut cfg.families.xbox,
         );
         switch(
@@ -1318,6 +1321,10 @@ fn editor_section_card(t: &Theme) -> egui::Frame {
 }
 
 fn editor_action_button(ui: &mut Ui, t: &Theme, icon: Option<&str>, label: &str, selected: bool) -> egui::Response {
+    if ui::steam(t) {
+        let look = if selected { ui::steam_style::Look::Blue } else { ui::steam_style::Look::Card };
+        return ui::steam_style::button_sized(ui, label, look, 34.0, 13.0, 0.0);
+    }
     let text = match icon {
         Some(i) => format!("{i}  {label}"),
         None => label.to_string(),
@@ -1484,7 +1491,7 @@ fn available_games(ctx: &Ctx) -> Vec<(AppId, String, PathBuf)> {
         list.push((g.app_id, g.name.clone(), g.install_dir.clone(), true));
     }
     if let Some(apps) = &ctx.state.apps {
-        for a in apps.values().filter(|a| !a.is_dlc() && !a.name.is_empty()) {
+        for a in apps.values().filter(|a| a.listed() && !a.name.is_empty()) {
             if !list.iter().any(|(id, _, _, _)| *id == a.app_id) {
                 list.push((a.app_id, a.name.clone(), PathBuf::new(), false));
             }

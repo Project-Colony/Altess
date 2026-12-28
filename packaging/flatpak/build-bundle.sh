@@ -8,7 +8,7 @@ if [[ $# != 2 ]]; then
     exit 2
 fi
 
-id=io.github.mollie2999.Aurora
+id=io.github.project_colony.Altess
 platform=org.freedesktop.Platform
 branch=25.08
 runtime_repo=https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -17,15 +17,15 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 tar -xzf "$1" -C "$work"
-src="$work/Aurora-Linux-x86_64"
+src="$work/Altess-Linux-x86_64"
 build="$work/build"
 # The platform doubles as the SDK here because the payload is prebuilt.
 flatpak build-init --arch=x86_64 "$build" "$id" "$platform" "$platform" "$branch"
-install -Dm755 "$src/aurora" "$build/files/bin/aurora"
+install -Dm755 "$src/altess" "$build/files/bin/altess"
 install -Dm755 "$src/steamhost" "$build/files/bin/steamhost"
-install -Dm755 "$src/libVkLayer_aurora_overlay.so" "$build/files/bin/libVkLayer_aurora_overlay.so"
-install -Dm755 "$src/libaurora_htmlsurface.so" "$build/files/bin/libaurora_htmlsurface.so"
-install -Dm755 "$src/aurora-html-helper" "$build/files/bin/aurora-html-helper"
+install -Dm755 "$src/libVkLayer_altess_overlay.so" "$build/files/bin/libVkLayer_altess_overlay.so"
+install -Dm755 "$src/libaltess_htmlsurface.so" "$build/files/bin/libaltess_htmlsurface.so"
+install -Dm755 "$src/altess-html-helper" "$build/files/bin/altess-html-helper"
 if [[ -f "$src/libSDL3.so.0" ]]; then
     install -Dm755 "$src/libSDL3.so.0" "$build/files/bin/libSDL3.so.0"
 fi
@@ -33,6 +33,9 @@ if [[ -f "$src/SDL3-LICENSE.txt" ]]; then
     install -Dm644 "$src/SDL3-LICENSE.txt" "$build/files/share/licenses/$id/SDL3-LICENSE.txt"
 fi
 install -Dm644 "$src/LICENSE" "$build/files/share/licenses/$id/LICENSE"
+install -Dm644 "$src/LICENSE-MIT" "$build/files/share/licenses/$id/LICENSE-MIT"
+install -Dm644 "$src/altess-icon.svg" \
+    "$build/files/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 "$src/icon-256.png" \
     "$build/files/share/icons/hicolor/256x256/apps/$id.png"
 install -Dm644 "$root/packaging/flatpak/$id.desktop" \
@@ -40,7 +43,7 @@ install -Dm644 "$root/packaging/flatpak/$id.desktop" \
 install -Dm644 "$root/packaging/flatpak/$id.metainfo.xml" \
     "$build/files/share/metainfo/$id.metainfo.xml"
 
-# Steam lives outside the sandbox. Keep Aurora's files private and use
+# Steam lives outside the sandbox. Keep Altess's files private and use
 # desktop portals for opening links and selecting files.
 devices=(--device=dri)
 # Older build hosts can still package a keyboard/mouse build.
@@ -49,7 +52,7 @@ flatpak_version=${flatpak_version#Flatpak }
 if [ "$(printf '%s\n' "1.15.6" "$flatpak_version" | sort -V | head -n 1)" = 1.15.6 ]; then
     devices+=(--device=input)
 fi
-flatpak build-finish --command=aurora \
+flatpak build-finish --command=altess \
     --share=network --share=ipc "${devices[@]}" \
     --socket=wayland --socket=fallback-x11 --socket=pulseaudio "$build"
 flatpak build-export --arch=x86_64 "$work/repo" "$build"

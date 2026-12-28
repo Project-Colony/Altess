@@ -1,7 +1,8 @@
 //! Calling the engine interface of Valve's steamclient (loaded by `sys`).
 //!
-//! Slot numbers are for the pinned build only (see `layout`): Valve reorders
-//! these interfaces between builds, so nothing here may run on another one.
+//! Valve reorders these interfaces between builds, so nothing here may run on a
+//! file that `sys::check_build` doesn't accept. A slot used here for the first
+//! time has to be added to `sys::slots` too.
 
 use crate::sys::{self, Lib, class_name};
 use std::ffi::{c_char, c_int, c_void};
@@ -10,7 +11,7 @@ use std::path::Path;
 /// `IClientEngine` (CLIENTENGINE_INTERFACE_VERSION005) slots, recovered from
 /// this build's `CSteamClient` vtable: the three that open the `Steam3Master`
 /// IPC server, and the assert strings in slots 5 and 12.
-mod layout {
+pub mod layout {
     pub const CREATE_STEAM_PIPE: usize = 0;
     pub const CREATE_GLOBAL_USER: usize = 2;
     /// Getters shaped `(hUser, hPipe) -> object` (lookup under the engine lock).
@@ -47,7 +48,7 @@ fn engine(lib: &Lib) -> Result<*mut c_void, String> {
     }
     match class_name(e).as_deref() {
         Some(c) if c == sys::ENGINE_CLASS => Ok(e),
-        other => Err(format!("unexpected engine class {other:?}: not the pinned build")),
+        other => Err(format!("{}: unexpected engine class {other:?}", sys::UNSUPPORTED)),
     }
 }
 
@@ -82,7 +83,7 @@ fn hold() {
 /// `IClientUser` slots in this build, named from the ("IClientUser",
 /// "<method>") strings its IPC wrappers pass; signatures from how each one
 /// serializes its arguments and reply.
-mod user {
+pub mod user {
     pub const GETTER: usize = 8; // IClientEngine::GetIClientUser(hUser, hPipe)
     pub const LOG_ON: usize = 1; // EResult LogOn(CSteamID)
     pub const LOG_OFF: usize = 3; // void LogOff()
@@ -92,14 +93,14 @@ mod user {
 }
 
 /// `IClientFriends` slots in this build, named the same way as [`user`]'s.
-mod friends {
+pub mod friends {
     pub const GETTER: usize = 13; // IClientEngine::GetIClientFriends(hUser, hPipe)
     pub const GET_PERSONA_STATE: usize = 4; // EPersonaState GetPersonaState()
     pub const SET_PERSONA_STATE: usize = 5; // void SetPersonaState(EPersonaState)
 }
 
 /// `IClientUtils` slots in this build, named the same way as [`user`]'s.
-mod utils {
+pub mod utils {
     pub const GETTER: usize = 14; // IClientEngine::GetIClientUtils(hPipe)
     pub const SET_CURRENT_UI_MODE: usize = 34; // void SetCurrentUIMode(EUIMode)
     pub const GET_CURRENT_UI_MODE: usize = 35; // EUIMode GetCurrentUIMode()
@@ -152,7 +153,7 @@ fn client_friends(e: *mut c_void, pipe: HSteamPipe, h_user: HSteamUser) -> Resul
     Ok(cf)
 }
 
-/// Show this session with the status Aurora uses (so Invisible stays
+/// Show this session with the status Altess uses (so Invisible stays
 /// invisible). Needs `-nofriendsui` on our command line: without it the
 /// engine hands the change to the web Friends UI, which the host doesn't run.
 ///
@@ -167,8 +168,8 @@ unsafe fn set_persona(cf: *mut c_void, state: u32) {
     }
 }
 
-/// The persona Aurora is using, an optional line after the credentials
-/// (Online when it's missing, as from an older Aurora).
+/// The persona Altess is using, an optional line after the credentials
+/// (Online when it's missing, as from an older Altess).
 fn read_persona(input: &mut impl std::io::BufRead) -> u32 {
     let mut line = String::new();
     let _ = std::io::BufRead::read_line(&mut std::io::Read::take(&mut *input, 16), &mut line);
@@ -319,7 +320,7 @@ fn sign_in(root: &Path, account: SecretCString, mut token: SecretCString, steam_
             last = s;
         }
         if ok {
-            // Offline means Aurora itself isn't showing a status: leave it.
+            // Offline means Altess itself isn't showing a status: leave it.
             if persona != 0 {
                 match client_friends(e, pipe, h_user) {
                     // SAFETY: from `client_friends`.
@@ -354,7 +355,7 @@ pub fn serve(root: &Path) -> Result<(), String> {
     let mut lines = std::io::stdin().lock();
     let (account, token, steam_id) = read_credentials(&mut lines)?;
     let persona = read_persona(&mut lines);
-    let forward_profiles = std::env::var_os("AURORA_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "1");
+    let forward_profiles = std::env::var_os("ALTESS_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "1");
     let session = sign_in(root, account, token, steam_id, persona, forward_profiles)?;
     println!("{READY}");
     use std::io::Write;
@@ -371,6 +372,7 @@ pub fn serve(root: &Path) -> Result<(), String> {
 }
 
 pub fn probe(root: &Path) -> Result<(), String> {
+    sys::check_listed(&root.join(sys::ENGINE_FILE))?;
     let lib = Lib::open(root)?;
     let (e, pipe, user) = global_instance(&lib)?;
     for &i in layout::USER_GETTERS {

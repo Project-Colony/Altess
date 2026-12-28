@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Altess
+GenericName=Steam client
+Comment=Unofficial Steam client written in Rust
+Exec=altess
+Icon=io.github.project_colony.Altess
+Terminal=false
+Categories=Game;
+StartupWMClass=Altess
+StartupNotify=true
+SingleMainWindow=true

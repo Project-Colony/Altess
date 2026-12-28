@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.project_colony.Altess</id>
+  <name>Altess</name>
+  <summary>Browse your Steam library with a native client</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.project_colony">
+    <name>Project Colony</name>
+  </developer>
+  <description>
+    <p>Altess is an unofficial Steam desktop client written in Rust. Browse the store and your library in a native interface.</p>
+    <p>This experimental sandboxed build is intended for the desktop client. Use a native Altess package for integration with Steam and Proton.</p>
+  </description>
+  <launchable type="desktop-id">io.github.project_colony.Altess.desktop</launchable>
+  <url type="homepage">https://github.com/Project-Colony/Altess</url>
+  <url type="bugtracker">https://github.com/Project-Colony/Altess/issues</url>
+  <url type="vcs-browser">https://github.com/Project-Colony/Altess</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/Project-Colony/Altess/main/docs/media/library.jpg</image>
+      <caption>Browse your game library</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/Project-Colony/Altess/main/docs/media/store.jpg</image>
+      <caption>Explore the Steam store</caption>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1" />
+</component>

@@ -23,46 +23,47 @@ appimagetool=${APPIMAGETOOL:-appimagetool}
 if [[ "$appimagetool" == */* ]]; then
     appimagetool=$(cd -- "$(dirname -- "$appimagetool")" && printf '%s/%s' "$PWD" "$(basename -- "$appimagetool")")
 fi
-update_info=${APPIMAGE_UPDATE_INFO:-"gh-releases-zsync|mollie2999|Aurora|latest|Aurora-*-x86_64.AppImage.zsync"}
-id=io.github.mollie2999.Aurora
+update_info=${APPIMAGE_UPDATE_INFO:-"gh-releases-zsync|Project-Colony|Altess|latest|Altess-*-x86_64.AppImage.zsync"}
+id=io.github.project_colony.Altess
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 tar -xzf "$archive" -C "$work"
-src="$work/Aurora-Linux-x86_64"
-appdir="$work/Aurora.AppDir"
+src="$work/Altess-Linux-x86_64"
+appdir="$work/Altess.AppDir"
 
-# Keep steamhost, libVkLayer_aurora_overlay.so, and steamclient*.dll alongside
-# the aurora binary so std::env::current_exe().parent() finds them natively.
+# Keep steamhost, libVkLayer_altess_overlay.so, and steamclient*.dll alongside
+# the altess binary so std::env::current_exe().parent() finds them natively.
 install -d \
-    "$appdir/opt/aurora" \
+    "$appdir/opt/altess" \
     "$appdir/usr/bin" \
     "$appdir/usr/share/applications" \
     "$appdir/usr/share/icons/hicolor/256x256/apps" \
     "$appdir/usr/share/metainfo" \
-    "$appdir/usr/share/licenses/aurora" \
-    "$appdir/usr/share/doc/aurora"
+    "$appdir/usr/share/licenses/altess" \
+    "$appdir/usr/share/doc/altess"
 
-install -m755 "$src/aurora" "$src/steamhost" "$src/libVkLayer_aurora_overlay.so" "$src/libaurora_htmlsurface.so" "$src/aurora-html-helper" "$appdir/opt/aurora/"
+install -m755 "$src/altess" "$src/steamhost" "$src/libVkLayer_altess_overlay.so" "$src/libaltess_htmlsurface.so" "$src/altess-html-helper" "$appdir/opt/altess/"
 if [[ -f "$src/libSDL3.so.0" ]]; then
-    install -m755 "$src/libSDL3.so.0" "$appdir/opt/aurora/libSDL3.so.0"
+    install -m755 "$src/libSDL3.so.0" "$appdir/opt/altess/libSDL3.so.0"
 fi
 if [[ -f "$src/SDL3-LICENSE.txt" ]]; then
-    install -m644 "$src/SDL3-LICENSE.txt" "$appdir/usr/share/licenses/aurora/SDL3-LICENSE.txt"
+    install -m644 "$src/SDL3-LICENSE.txt" "$appdir/usr/share/licenses/altess/SDL3-LICENSE.txt"
 fi
 for dll in steamclient64.dll steamclient32.dll; do
     if [[ -f "$src/$dll" ]]; then
-        install -m644 "$src/$dll" "$appdir/opt/aurora/$dll"
+        install -m644 "$src/$dll" "$appdir/opt/altess/$dll"
     fi
 done
 
-ln -s ../../opt/aurora/aurora "$appdir/usr/bin/aurora"
+ln -s ../../opt/altess/altess "$appdir/usr/bin/altess"
 
-install -m644 "$src/LICENSE" "$appdir/usr/share/licenses/aurora/LICENSE"
-install -m644 "$src/README.md" "$appdir/usr/share/doc/aurora/README.md"
+install -m644 "$src/LICENSE" "$src/LICENSE-MIT" "$appdir/usr/share/licenses/altess/"
+install -m644 "$src/README.md" "$appdir/usr/share/doc/altess/README.md"
 install -m644 "$src/icon-256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/$id.png"
+install -Dm644 "$src/altess-icon.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/$id.svg"
 cp "$src/icon-256.png" "$appdir/$id.png"
 ln -s "$id.png" "$appdir/.DirIcon"
 
@@ -76,13 +77,13 @@ cp "$appdir/usr/share/applications/$id.desktop" "$appdir/$id.desktop"
 install -m644 "$root/packaging/appimage/$id.appdata.xml" \
     "$appdir/usr/share/metainfo/$id.appdata.xml"
 
-# Execute aurora directly without altering LD_LIBRARY_PATH so host Steam,
+# Execute altess directly without altering LD_LIBRARY_PATH so host Steam,
 # Proton, Steamworks, and Vulkan overlay integration stay native.
 cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec "$HERE/opt/aurora/aurora" "$@"
+exec "$HERE/opt/altess/altess" "$@"
 EOF
 chmod 755 "$appdir/AppRun"
 

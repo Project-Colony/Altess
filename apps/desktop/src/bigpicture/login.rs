@@ -978,7 +978,7 @@ fn draw_connection_error(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame) -> Opt
     y += 62.0 * s;
     paint::line(&p, pos2(f.view.center().x, y), Align2::CENTER_TOP, t!("Connection error"), w::font_bold(34.0 * s), f.t.text, col_w);
     y += 44.0 * s;
-    paint::line(&p, pos2(f.view.center().x, y), Align2::CENTER_TOP, t!("Aurora can't reach the Steam servers right now."), w::font(20.0 * s), f.t.text_dim, col_w);
+    paint::line(&p, pos2(f.view.center().x, y), Align2::CENTER_TOP, t!("Altess can't reach the Steam servers right now."), w::font(20.0 * s), f.t.text_dim, col_w);
     y += 28.0 * s;
     paint::line(&p, pos2(f.view.center().x, y), Align2::CENTER_TOP, &i18n::tr_dyn(&err.message), w::font(16.0 * s), f.t.text_faint, col_w);
     y += 34.0 * s;
@@ -1405,7 +1405,7 @@ fn draw_form(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, phase: &Phase) -> 
     let qr_side = 224.0 * s;
     let qr_r = Rect::from_center_size(pos2(card_r.center().x, card_r.top() + 58.0 * s + qr_side * 0.5), vec2(qr_side, qr_side));
     match phase {
-        Phase::Qr(url) => crate::login::draw_qr(ui, &mut f.app.login.qr_cache, url, qr_r),
+        Phase::Qr(url) => crate::login::draw_qr(ui, &mut f.app.login.qr_cache, url, qr_r, 12.0),
         _ if f.app.login.qr_failed => {
             p.rect_filled(qr_r, paint::radius(14.0 * s), f.t.surface);
             p.text(qr_r.center() - vec2(0.0, 18.0 * s), Align2::CENTER_CENTER, icons::QR, w::font(44.0 * s), f.t.text_faint);

@@ -356,7 +356,7 @@ impl Jingle {
             username: p.frag.clone(),
             password: p.pwd.clone(),
             kind: kind.into(),
-            network: "SteamInRust".into(),
+            network: "Altess".into(),
             generation: 0,
             extra: 0,
         };
@@ -412,9 +412,10 @@ impl Jingle {
         }
     }
 
-    /// Forget a player (they turned out to run Aurora).
-    pub fn forget(&mut self, id: u64) {
-        self.peers.remove(&id);
+    /// Forget a player (they turned out to run Altess).
+    /// `None` for somebody we don't know, else whether the game was told about them.
+    pub fn forget(&mut self, id: u64) -> Option<bool> {
+        self.peers.remove(&id).map(|p| p.announced)
     }
 
     /// Close the session like Steam does (tells the other side).
@@ -428,6 +429,13 @@ impl Jingle {
 
     pub fn knows(&self, id: u64) -> bool {
         self.peers.contains_key(&id)
+    }
+
+    /// The game knows already that `id` wants to talk.
+    pub fn announced(&mut self, id: u64) {
+        if let Some(p) = self.peers.get_mut(&id) {
+            p.announced = true;
+        }
     }
 
     pub fn heard(&self, id: u64) -> bool {

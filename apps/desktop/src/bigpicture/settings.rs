@@ -92,6 +92,8 @@ const STATUSES: [PersonaState; 5] = [
     PersonaState::Invisible,
     PersonaState::Offline,
 ];
+const STARTUP: [Option<PersonaState>; 5] =
+    [None, Some(PersonaState::Online), Some(PersonaState::Away), Some(PersonaState::Busy), Some(PersonaState::Invisible)];
 const CORNERS: [FpsCorner; 5] = [
     FpsCorner::Off,
     FpsCorner::TopLeft,
@@ -376,7 +378,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 toggle(
                     "dl-while-playing",
                     t!("Allow downloads while playing"),
-                    t!("Pause Aurora's own downloads automatically while a game is running."),
+                    t!("Pause Altess's own downloads automatically while a game is running."),
                     s.while_playing,
                     dl(|d| d.while_playing = !d.while_playing),
                 ),
@@ -865,7 +867,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 toggle(
                     "ov-enabled",
                     t!("Show the overlay in games"),
-                    t!("Open in supported games with Shift+Tab or Guide. Applies on the next game launch."),
+                    &t!("Open in supported games with {keys} or Guide. Applies on the next game launch.", keys = flags.overlay_keys.overlay.label()),
                     flags.overlay_enabled,
                     flag(|x| &mut x.overlay_enabled),
                 ),
@@ -1047,6 +1049,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
         ACCOUNT => {
             let me = f.app.state.me().map(|m| m.state).unwrap_or(PersonaState::Online);
             let status_idx = STATUSES.iter().position(|s| *s == me).unwrap_or(0);
+            let startup = f.app.shared_flags().lock().unwrap().startup_status;
             let armed = f.now < bp.settings.confirm_until;
             let balance = f
                 .app
@@ -1069,6 +1072,17 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                     status_idx + 1 >= STATUSES.len(),
                     step_act(move |_, f, _, delta| {
                         f.app.client.send(Command::SetPersonaState(step_in(&STATUSES, me, delta)));
+                    }),
+                ),
+                choice(
+                    "acct-startup-status",
+                    t!("Status when Altess starts"),
+                    t!("With Invisible, friends see you as offline, and you can still chat."),
+                    crate::builtin::settings::startup_status_label(startup),
+                    startup == STARTUP[0],
+                    startup == STARTUP[4],
+                    step_act(move |_, f, _, delta| {
+                        f.app.shared_flags().lock().unwrap().startup_status = step_in(&STARTUP, startup, delta);
                     }),
                 ),
             ];
@@ -1095,7 +1109,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 toggle(
                     "acct-tray",
                     t!("Close to tray"),
-                    t!("Keep Aurora running in the system tray when you close the window."),
+                    t!("Keep Altess running in the system tray when you close the window."),
                     flags.close_to_tray,
                     flag(|x| &mut x.close_to_tray),
                 ),
@@ -1192,7 +1206,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 display.push_str(&format!(" · {ppi:.0} PPI"));
             }
             let mut out = vec![
-                Row::Info { label: t!("Aurora version").into(), value: env!("CARGO_PKG_VERSION").into() },
+                Row::Info { label: t!("Altess version").into(), value: env!("CARGO_PKG_VERSION").into() },
                 Row::Info { label: t!("Mode").into(), value: mode.into() },
                 Row::Info { label: t!("Session").into(), value: bp.sys_status.session_label.clone() },
                 Row::Info {
@@ -1252,7 +1266,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 ),
                 toggle(
                     "gen-start-bp",
-                    t!("Start Aurora in Big Picture"),
+                    t!("Start Altess in Big Picture"),
                     "",
                     f.app.prefs.bigpicture_start || (bp.system.is_steam_deck() && !f.app.prefs.bigpicture_start_explicit),
                     act(|bp, f, _| {
@@ -1260,6 +1274,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                         let current = prefs.bigpicture_start || (bp.system.is_steam_deck() && !prefs.bigpicture_start_explicit);
                         prefs.bigpicture_start = !current;
                         prefs.bigpicture_start_explicit = true;
+                        f.app.shared_flags().lock().unwrap().bigpicture_start = !current;
                     }),
                 ),
                 choice(

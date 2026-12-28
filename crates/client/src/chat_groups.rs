@@ -271,6 +271,7 @@ pub fn message_from_history(group_id: GroupChatId, chat_id: ChatRoomId, m: &c_ch
         chat_id,
         from: account_to_steam_id(m.sender()),
         text: parsed.text,
+        raw: m.message().to_string(),
         time: m.server_timestamp() as u64,
         ordinal: m.ordinal(),
         invite: parsed.invite,
@@ -318,6 +319,7 @@ pub fn message_from_notification(me: SteamId, n: &CChatRoomIncomingChatMessageNo
         chat_id: n.chat_id(),
         from: n.steamid_sender(),
         text,
+        raw: n.message().to_string(),
         time: n.timestamp() as u64,
         ordinal: n.ordinal(),
         invite: parsed.invite,
@@ -486,6 +488,7 @@ pub fn load_history(conn: Connection, me: SteamId, group_id: GroupChatId, chat_i
     });
 }
 
+/// Sends `text`, which is markup, see [`Command::SendGroupMessage`](crate::Command::SendGroupMessage).
 pub fn send_message(conn: Connection, me: SteamId, group_id: GroupChatId, chat_id: ChatRoomId, text: String, sink: Sink) {
     tokio::spawn(async move {
         let req = CChatRoomSendChatMessageRequest {
@@ -503,6 +506,7 @@ pub fn send_message(conn: Connection, me: SteamId, group_id: GroupChatId, chat_i
                     chat_id,
                     from: me,
                     text: parsed.text,
+                    raw: raw.to_string(),
                     time: r.server_timestamp() as u64,
                     ordinal: r.ordinal(),
                     invite: parsed.invite,
@@ -553,7 +557,7 @@ pub fn create_group(conn: Connection, me: SteamId, active: ActiveGroups, name: O
     });
 }
 
-pub fn join_group(conn: Connection, me: SteamId, active: ActiveGroups, group_id: Option<GroupChatId>, chat_id: Option<ChatRoomId>, invite_code: Option<String>, sink: Sink) {
+pub fn join_group(conn: Connection, me: SteamId, active: ActiveGroups, group_id: Option<GroupChatId>, chat_id: Option<ChatRoomId>, invite_code: Option<String>, sink: Sink) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut gid = group_id.unwrap_or(0);
         let mut cid = chat_id;
@@ -602,7 +606,7 @@ pub fn join_group(conn: Connection, me: SteamId, active: ActiveGroups, group_id:
             }
             Err(e) => sink(Event::Error(format!("Couldn't join group chat: {e}"))),
         }
-    });
+    })
 }
 
 fn invite_info_from_summary(
@@ -905,6 +909,32 @@ pub fn update_reaction(
                 is_add: add,
             }),
             Err(e) => sink(Event::Error(format!("Couldn't update reaction: {e}"))),
+        }
+    });
+}
+
+/// The most people that the card of a reaction names.
+pub const NAMED: u32 = 3;
+
+pub fn load_reactors(conn: Connection, me: SteamId, group_id: GroupChatId, reaction: crate::GroupReaction, reaction_type: i32, sink: Sink) {
+    tokio::spawn(async move {
+        let req = CChatRoomGetMessageReactionReactorsRequest {
+            chat_group_id: Some(group_id),
+            chat_id: Some(reaction.chat_id),
+            server_timestamp: Some(reaction.message.0),
+            ordinal: Some(reaction.message.1),
+            reaction_type: Some(reaction_type),
+            reaction: Some(reaction.reaction.clone()),
+            limit: Some(NAMED),
+        };
+        match conn.call::<_, CChatRoomGetMessageReactionReactorsResponse>("ChatRoom.GetMessageReactionReactors#1", &req).await {
+            Ok(r) => {
+                let people: Vec<SteamId> = r.reactors.into_iter().map(model::account_to_steam_id).collect();
+                request_personas(&conn, me, people.iter().copied());
+                sink(Event::Reactors { reaction, people });
+            }
+            // The card tells how many they are.
+            Err(e) => tracing::debug!("who reacted: {e}"),
         }
     });
 }

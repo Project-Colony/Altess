@@ -2,6 +2,7 @@
 
 #![allow(clippy::upper_case_acronyms)]
 
+#[cfg(windows)]
 use std::ffi::c_void;
 
 #[cfg(windows)]
@@ -23,9 +24,12 @@ unsafe extern "system" {
     fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, len: *mut u32) -> i32;
 }
 
+#[cfg(windows)]
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+#[cfg(windows)]
 const RRF_RT_REG_SZ: u32 = 0x2;
 
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -44,11 +48,6 @@ pub fn reg_string(sub: &str, value: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..n.min(buf.len())]))
 }
 
-#[cfg(not(windows))]
-pub fn reg_string(_sub: &str, _value: &str) -> Option<String> {
-    None
-}
-
 /// Load Valve's own steamclient from the Steam folder (for processes we
 /// didn't start, e.g. games the official Steam client runs).
 #[cfg(windows)]
@@ -58,7 +57,7 @@ pub fn load_real_steamclient() -> usize {
     let path = format!("{}\\{}", root.replace('/', "\\"), file);
     let w = wide(&path);
     let module = unsafe { LoadLibraryW(w.as_ptr()) };
-    // In a Proton prefix Aurora may have put this DLL in the Steam
+    // In a Proton prefix Altess may have put this DLL in the Steam
     // folder itself: forwarding to ourselves would loop forever.
     const FROM_ADDRESS: u32 = 0x4;
     const UNCHANGED_REFCOUNT: u32 = 0x2;
@@ -103,11 +102,6 @@ pub fn module_of(addr: usize) -> Option<String> {
     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     let path = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
     Some(path.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase())
-}
-
-#[cfg(not(windows))]
-pub fn module_of(_addr: usize) -> Option<String> {
-    None
 }
 
 /// Who called into this DLL: the module (file name, lower case) of the first

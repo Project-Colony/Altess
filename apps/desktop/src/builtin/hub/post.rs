@@ -13,8 +13,6 @@ use i18n::t;
 use model::{AppId, SteamId, art};
 use ui::{Theme, icons, widgets as w};
 
-const SMILEY: &str = "\u{E436}";
-
 /// What was clicked in a post.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Click {
@@ -53,7 +51,7 @@ pub fn showable(p: &Post) -> bool {
 }
 
 /// Where a click on the post itself goes.
-fn open_target(p: &Post) -> Option<Click> {
+pub fn open_target(p: &Post) -> Option<Click> {
     // Announcements read best in the game's news (in the app).
     if p.kind == PostKind::Announcement && p.app_id != 0 {
         return Some(Click::News(p.app_id));
@@ -430,7 +428,7 @@ fn footer(ui: &mut Ui, t: &Theme, p: &Post) -> Option<Click> {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (icon, label, n) in [
                 (icons::THUMBS_UP, Some(t!("Yes")), p.votes_up),
-                (SMILEY, Some(t!("Funny")), p.funny),
+                (icons::SMILEY, Some(t!("Funny")), p.funny),
                 (icons::CHAT, None, p.comments),
             ] {
                 if stat_chip(ui, t, icon, label, &number(n)).clicked() {

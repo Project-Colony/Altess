@@ -10,6 +10,9 @@ use i18n::t;
 use model::{AppId, art};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/support.rs"]
+mod steam;
+
 const HELP: &str = "https://help.steampowered.com/en/wizard/";
 
 #[derive(Default)]
@@ -23,7 +26,7 @@ pub struct Support {
 
 impl Extension for Support {
     fn manifest(&self) -> Manifest {
-        Manifest { id: "support", name: "Support", author: "Aurora", description: "Steam Support", core: true, ..Manifest::DEFAULT }
+        Manifest { id: "support", name: "Support", author: "Altess", description: "Steam Support", core: true, ..Manifest::DEFAULT }
     }
 
     fn pages(&self) -> Vec<PageSpec> {
@@ -44,7 +47,10 @@ impl Extension for Support {
             self.requested = true;
             ctx.send(Command::LoadSupportTickets);
         }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        if self.steam_page(ui, &t, ctx) {
+            return;
+        }
+        w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             w::centered(ui, 1100.0, 28.0, |ui| {
                 ui.add_space(24.0);
                 ui.label(w::text_bold(t!("Steam Support"), 28.0, t.text));
@@ -95,7 +101,7 @@ fn option(ui: &mut Ui, t: &Theme, icon: &str, title: &str, sub: &str, external: 
     let mark = if external { icons::EXTERNAL } else { icons::CARET_RIGHT };
     p.text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, mark, w::font(13.0), t.text_faint);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let resp = if external { resp.on_hover_text(t!("Opens in your browser")) } else { resp };
+    let resp = if external { resp.on_hover_text(crate::links::where_it_opens()) } else { resp };
     resp.clicked()
 }
 

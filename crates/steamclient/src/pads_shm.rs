@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 /// Environment variable naming the file mapping (set only on Windows, for
 /// games started with our steamclient while the app reads pads).
-pub const ENV_PADS: &str = "STEAMINRUST_PADS";
+pub const ENV_PADS: &str = "ALTESS_PADS";
 /// `"1"` (or unset) = Steam Input enabled; `"0"` = disabled for this game.
-pub const ENV_STEAM_INPUT: &str = "STEAMINRUST_STEAM_INPUT";
+pub const ENV_STEAM_INPUT: &str = "ALTESS_STEAM_INPUT";
 /// Bitmask of enabled controller families (`FAMILY_*`, decimal or `0x` hex).
-pub const ENV_INPUT_FAMILIES: &str = "STEAMINRUST_INPUT_FAMILIES";
+pub const ENV_INPUT_FAMILIES: &str = "ALTESS_INPUT_FAMILIES";
 /// Encoded [`PadCalibration`] parameters for this launch.
-pub const ENV_INPUT_CALIBRATION: &str = "STEAMINRUST_INPUT_CFG";
+pub const ENV_INPUT_CALIBRATION: &str = "ALTESS_INPUT_CFG";
 
 pub const FAMILY_XBOX: u32 = 1 << 0;
 pub const FAMILY_PLAYSTATION: u32 = 1 << 1;
@@ -159,7 +159,7 @@ impl State {
 }
 
 /// Calibration, deadzone, gyro, rumble, and layout preferences shared between
-/// Aurora and the injected `steamclient` DLL.
+/// Altess and the injected `steamclient` DLL.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PadCalibration {
@@ -417,7 +417,7 @@ impl Slot {
 
     pub fn set_rumble_for(&self, generation: u32, low: u16, high: u16) {
         let motors = u64::from(low) | (u64::from(high) << 16);
-        let _ = self.rumble.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        let _ = self.rumble.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             ((current >> 32) as u32 == generation).then_some((u64::from(generation) << 32) | motors)
         });
     }

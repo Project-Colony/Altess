@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Altess
+Comment=An unofficial native Steam desktop client
+Exec=altess
+Icon=io.github.project_colony.Altess
+Terminal=false
+Categories=Game;
+StartupWMClass=Altess
+StartupNotify=true
+SingleMainWindow=true

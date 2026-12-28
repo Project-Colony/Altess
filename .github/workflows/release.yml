@@ -1,6 +1,6 @@
 # Releases happen when the version goes up: bump `version` in Cargo.toml and
 # push to main. If there is no tag vX.Y.Z for that version yet, this builds
-#   - Linux: Aurora-Linux-x86_64.tar.gz (+ .sha256), an AppImage (+ .zsync + .sha256), an Arch package, a .deb, an RPM and an experimental Flatpak
+#   - Linux: Altess-Linux-x86_64.tar.gz (+ .sha256), an AppImage (+ .zsync + .sha256), an Arch package, a .deb, an RPM and an experimental Flatpak
 #   - Windows: the setup, a portable zip and SHA256SUMS.txt (the app's
 #     updater checks it)
 # in parallel, then tags the commit vX.Y.Z and publishes the complete set.
@@ -115,14 +115,14 @@ jobs:
         run: cargo test --release --locked -p i18n -p ui -p vdf -p model -p store -p vk_overlay -p html_shim -p html_helper
 
       - name: Build
-        run: cargo build --release --locked -p aurora -p steamhost -p vk_overlay -p html_shim -p html_helper
+        run: cargo build --release --locked -p altess -p steamhost -p vk_overlay -p html_shim -p html_helper
 
       # Ubuntu 22.04 has glibc 2.35, so the binaries also start on older
       # distros (Ubuntu 22.04, Mint 21, Debian 12). Fail if one needs newer.
       - name: Check the glibc the binaries need
         run: |
           max=2.35
-          for f in target/release/aurora target/release/steamhost target/release/libVkLayer_aurora_overlay.so target/release/libaurora_htmlsurface.so target/release/aurora-html-helper "$RUNNER_TEMP/libSDL3.so.0"; do
+          for f in target/release/altess target/release/steamhost target/release/libVkLayer_altess_overlay.so target/release/libaltess_htmlsurface.so target/release/altess-html-helper "$RUNNER_TEMP/libSDL3.so.0"; do
             need=$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1)
             echo "$f needs glibc $need"
             if [ "$(printf '%s\n%s\n' "$need" "$max" | sort -V | tail -n1)" != "$max" ]; then
@@ -132,12 +132,12 @@ jobs:
 
       - name: Package
         run: |
-          name=Aurora-Linux-x86_64
+          name=Altess-Linux-x86_64
           mkdir -p dist/$name
-          cp target/release/aurora target/release/steamhost target/release/libVkLayer_aurora_overlay.so \
-             target/release/libaurora_htmlsurface.so target/release/aurora-html-helper \
+          cp target/release/altess target/release/steamhost target/release/libVkLayer_altess_overlay.so \
+             target/release/libaltess_htmlsurface.so target/release/altess-html-helper \
              "$RUNNER_TEMP/libSDL3.so.0" "$RUNNER_TEMP/SDL3-LICENSE.txt" \
-             README.md LICENSE assets/icon-256.png dist/$name/
+             README.md LICENSE LICENSE-MIT assets/icon-256.png assets/brand/altess-icon.svg dist/$name/
           tar -C dist -czf dist/$name.tar.gz $name
           (cd dist && sha256sum $name.tar.gz > $name.tar.gz.sha256)
 
@@ -178,7 +178,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: SDL3 (reads PlayStation/Switch controllers for games)
         shell: pwsh
@@ -224,7 +224,7 @@ jobs:
       # (see client::launch): put this commit's into the Linux archive.
       - name: Add the steamclient DLLs to the Linux archive
         run: |
-          name=Aurora-Linux-x86_64
+          name=Altess-Linux-x86_64
           mkdir -p work && tar -C work -xzf dist/$name.tar.gz
           unzip -j -o dist/*-portable.zip steamclient.dll steamclient32.dll -d dlls
           cp dlls/steamclient.dll work/$name/steamclient64.dll
@@ -249,7 +249,7 @@ jobs:
           else
             pkgver=${VERSION//-/}
           fi
-          name=Aurora-Linux-x86_64
+          name=Altess-Linux-x86_64
           mkdir -p arch
           cp repo/packaging/arch/PKGBUILD arch/
           cp "dist/$name.tar.gz" "arch/$name-${TAG#v}.tar.gz"
@@ -257,13 +257,13 @@ jobs:
           sed -i -e "s/^pkgver=.*/pkgver=$pkgver/" -e "s/^pkgrel=.*/pkgrel=$pkgrel/" -e "s/^_tag=.*/_tag=$TAG/" -e "s/^sha256sums=.*/sha256sums=('$sum')/" arch/PKGBUILD
           docker run --rm -v "$PWD/arch:/pkg" archlinux:base-devel bash -c \
             'useradd -m build && chown -R build /pkg && cd /pkg && su build -c "makepkg --nodeps --noconfirm"'
-          pkg="aurora-bin-$pkgver-$pkgrel-x86_64.pkg.tar.zst"
+          pkg="altess-bin-$pkgver-$pkgrel-x86_64.pkg.tar.zst"
           cp "arch/$pkg" dist/
           cp arch/PKGBUILD dist/PKGBUILD
           echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
 
       # A Debian/Ubuntu package of the same files (Ubuntu 22.04+, Mint,
-      # Pop!_OS…): built from the Ubuntu 22.04 binaries. Not called "aurora":
+      # Pop!_OS…): built from the Ubuntu 22.04 binaries. Not called "altess":
       # Ubuntu has another package of that name with a higher version, and apt
       # "upgraded" ours to it (#218).
       - name: Debian package
@@ -271,48 +271,45 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          name=Aurora-Linux-x86_64
+          name=Altess-Linux-x86_64
           src=work-deb/$name
-          package=aurora-steam-client
+          package=altess
           root=deb/$package
           # Debian sorts X.Y.Z-rcN above X.Y.Z, but X.Y.Z~rcN below it. A numeric
           # suffix is a later revision and stays as it is.
           deb_version=$VERSION
           if [[ ! "$VERSION" =~ -[0-9]+$ ]]; then deb_version=${VERSION/-/\~}; fi
           rm -rf work-deb deb && mkdir -p work-deb && tar -C work-deb -xzf dist/$name.tar.gz
-          install -d $root/DEBIAN $root/opt/aurora $root/usr/bin $root/usr/share/applications \
+          install -d $root/DEBIAN $root/opt/altess $root/usr/bin $root/usr/share/applications \
             $root/usr/share/icons/hicolor/256x256/apps $root/usr/share/doc/$package
-          install -m755 $src/aurora $src/steamhost $src/libVkLayer_aurora_overlay.so $src/libaurora_htmlsurface.so $src/aurora-html-helper $root/opt/aurora/
-          if [ -f $src/libSDL3.so.0 ]; then install -m755 $src/libSDL3.so.0 $root/opt/aurora/; fi
+          install -m755 $src/altess $src/steamhost $src/libVkLayer_altess_overlay.so $src/libaltess_htmlsurface.so $src/altess-html-helper $root/opt/altess/
+          if [ -f $src/libSDL3.so.0 ]; then install -m755 $src/libSDL3.so.0 $root/opt/altess/; fi
           if [ -f $src/SDL3-LICENSE.txt ]; then install -m644 $src/SDL3-LICENSE.txt $root/usr/share/doc/$package/SDL3-LICENSE.txt; fi
           for dll in steamclient64.dll steamclient32.dll; do
-            if [ -f $src/$dll ]; then install -m644 $src/$dll $root/opt/aurora/; fi
+            if [ -f $src/$dll ]; then install -m644 $src/$dll $root/opt/altess/; fi
           done
-          ln -s /opt/aurora/aurora $root/usr/bin/aurora
-          if [ -f $src/icon-256.png ]; then install -m644 $src/icon-256.png $root/usr/share/icons/hicolor/256x256/apps/aurora.png; fi
-          install -m644 $src/LICENSE $root/usr/share/doc/$package/copyright
+          ln -s /opt/altess/altess $root/usr/bin/altess
+          if [ -f $src/icon-256.png ]; then install -m644 $src/icon-256.png $root/usr/share/icons/hicolor/256x256/apps/altess.png; fi
+          if [ -f $src/altess-icon.svg ]; then install -Dm644 $src/altess-icon.svg $root/usr/share/icons/hicolor/scalable/apps/altess.svg; fi
+          cat $src/LICENSE-MIT $src/LICENSE > $root/usr/share/doc/$package/copyright
           # StartupWMClass: the window's app id, which still names the settings folder.
-          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Aurora' 'GenericName=Steam client' \
-            'Comment=Unofficial Steam client written in Rust' 'Exec=aurora' 'Icon=aurora' 'Terminal=false' \
-            'Categories=Game;' 'StartupWMClass=SteamInRust' > $root/usr/share/applications/aurora.desktop
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Altess' 'GenericName=Steam client' \
+            'Comment=Unofficial Steam client written in Rust' 'Exec=altess' 'Icon=altess' 'Terminal=false' \
+            'Categories=Game;' 'StartupWMClass=Altess' > $root/usr/share/applications/altess.desktop
           {
             echo "Package: $package"
             echo "Version: $deb_version"
             echo "Architecture: amd64"
-            echo "Maintainer: Aurora <mollie2999@users.noreply.github.com>"
+            echo "Maintainer: Altess <MotherSphere@users.noreply.github.com>"
             echo "Installed-Size: $(du -sk $root | cut -f1)"
             echo "Depends: libc6 (>= 2.35), libgcc-s1, libssl3, libudev1, libdbus-1-3, libgl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0"
-            echo "Recommends: ffmpeg, libpulse0"
+            echo "Recommends: ffmpeg, libpulse0, libwebkit2gtk-4.1-0"
             echo "Suggests: steam-installer | steam"
-            # Both packages called "aurora" own /usr/bin/aurora, so neither can stay.
-            # Only ours is replaced: its last version was 1.0.0-rc7, Ubuntu's is 1.9.4.
-            echo "Conflicts: aurora"
-            echo "Replaces: aurora (<< 1.0.1~)"
             echo "Section: games"
             echo "Priority: optional"
-            echo "Homepage: https://github.com/mollie2999/Aurora"
+            echo "Homepage: https://github.com/Project-Colony/Altess"
             echo "Description: Unofficial Steam client written in Rust"
-            echo " Aurora is a native Steam client: store, library, downloads, friends"
+            echo " Altess is a native Steam client: store, library, downloads, friends"
             echo " and chat, and games launched with Steam features (Proton on Linux)."
           } > $root/DEBIAN/control
           deb=${package}_${VERSION}_amd64.deb
@@ -326,17 +323,17 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p rpm/SOURCES
-          cp dist/Aurora-Linux-x86_64.tar.gz rpm/SOURCES/
-          cp repo/packaging/fedora/aurora.spec rpm/
+          cp dist/Altess-Linux-x86_64.tar.gz rpm/SOURCES/
+          cp repo/packaging/fedora/altess.spec rpm/
           # RPM sorts a tilde prerelease below the final version.
           rpm_version=${VERSION/-/\~}
-          docker run --rm -v "$PWD/rpm:/pkg" -e "AURORA_VERSION=$rpm_version" fedora:latest bash -ec '
+          docker run --rm -v "$PWD/rpm:/pkg" -e "ALTESS_VERSION=$rpm_version" fedora:latest bash -ec '
             dnf -y install rpm-build
-            rpmbuild -bb --define "_topdir /pkg" --define "aurora_version $AURORA_VERSION" /pkg/aurora.spec
+            rpmbuild -bb --define "_topdir /pkg" --define "altess_version $ALTESS_VERSION" /pkg/altess.spec
             rpm -qpl /pkg/RPMS/x86_64/*.rpm
           '
-          pkg="aurora-$VERSION-1.x86_64.rpm"
-          cp "rpm/RPMS/x86_64/aurora-$rpm_version-1.x86_64.rpm" "dist/$pkg"
+          pkg="altess-$VERSION-1.x86_64.rpm"
+          cp "rpm/RPMS/x86_64/altess-$rpm_version-1.x86_64.rpm" "dist/$pkg"
           echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
 
       - name: AppImage
@@ -351,10 +348,10 @@ jobs:
             "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum -c -
           chmod +x "$tool"
-          pkg="Aurora-$VERSION-x86_64.AppImage"
+          pkg="Altess-$VERSION-x86_64.AppImage"
           mkdir -p appimage-dist
           APPIMAGETOOL="$tool" bash repo/packaging/appimage/build-appimage.sh \
-            dist/Aurora-Linux-x86_64.tar.gz "appimage-dist/$pkg" "$VERSION"
+            dist/Altess-Linux-x86_64.tar.gz "appimage-dist/$pkg" "$VERSION"
           (cd appimage-dist && sha256sum "$pkg" > "$pkg.sha256")
           mv "appimage-dist/$pkg" "appimage-dist/$pkg.zsync" "appimage-dist/$pkg.sha256" dist/
           echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
@@ -368,9 +365,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends flatpak
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive flathub org.freedesktop.Platform/x86_64/25.08
-          pkg="Aurora-$VERSION-x86_64.flatpak"
+          pkg="Altess-$VERSION-x86_64.flatpak"
           mkdir -p flatpak-dist
-          bash repo/packaging/flatpak/build-bundle.sh dist/Aurora-Linux-x86_64.tar.gz "flatpak-dist/$pkg"
+          bash repo/packaging/flatpak/build-bundle.sh dist/Altess-Linux-x86_64.tar.gz "flatpak-dist/$pkg"
           (cd flatpak-dist && sha256sum "$pkg" > "$pkg.sha256")
           mv "flatpak-dist/$pkg" "flatpak-dist/$pkg.sha256" dist/
           echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
@@ -384,8 +381,8 @@ jobs:
           APPIMAGE_PKG: ${{ steps.appimage.outputs.pkg }}
           FLATPAK_PKG: ${{ steps.flatpak.outputs.pkg }}
         run: |
-          for file in "Aurora-Setup-$VERSION.exe" "Aurora-$VERSION-portable.zip" SHA256SUMS.txt \
-                      Aurora-Linux-x86_64.tar.gz Aurora-Linux-x86_64.tar.gz.sha256 \
+          for file in "Altess-Setup-$VERSION.exe" "Altess-$VERSION-portable.zip" SHA256SUMS.txt \
+                      Altess-Linux-x86_64.tar.gz Altess-Linux-x86_64.tar.gz.sha256 \
                       "$ARCH_PKG" PKGBUILD "$DEB_PKG" "$RPM_PKG" \
                       "$APPIMAGE_PKG" "$APPIMAGE_PKG.zsync" "$APPIMAGE_PKG.sha256" \
                       "$FLATPAK_PKG" "$FLATPAK_PKG.sha256"; do
@@ -409,7 +406,7 @@ jobs:
         run: |
           asset="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
           {
-            echo "## Aurora $VERSION"
+            echo "## Altess $VERSION"
             echo
             if [ "$PRERELEASE" = "true" ]; then
               echo "> **Test build** from \`$BRANCH\` ($GITHUB_SHA). Not offered to installed copies as an update."
@@ -425,13 +422,13 @@ jobs:
             echo
             echo '| Platform / Build | Download | Notes |'
             echo '| --- | --- | --- |'
-            echo "| Windows x86-64 | [Installer]($asset/Aurora-Setup-$VERSION.exe) · [Portable ZIP]($asset/Aurora-$VERSION-portable.zip) · [SHA-256]($asset/SHA256SUMS.txt) | Run the installer or extract the ZIP |"
+            echo "| Windows x86-64 | [Installer]($asset/Altess-Setup-$VERSION.exe) · [Portable ZIP]($asset/Altess-$VERSION-portable.zip) · [SHA-256]($asset/SHA256SUMS.txt) | Run the installer or extract the ZIP |"
             echo "| Linux x86-64 (AppImage) | [.AppImage]($asset/$APPIMAGE_PKG) · [.zsync]($asset/$APPIMAGE_PKG.zsync) · [SHA-256]($asset/$APPIMAGE_PKG.sha256) | Portable for SteamOS / Bazzite / immutable distros; Gear Lever & AppImageUpdate compatible |"
             echo "| Debian / Ubuntu / Mint | [.deb]($asset/$DEB_PKG) | Install with apt |"
             echo "| Arch Linux | [.pkg.tar.zst]($asset/$ARCH_PKG) · [PKGBUILD]($asset/PKGBUILD) | Install with pacman -U |"
             echo "| Fedora | [.rpm]($asset/$RPM_PKG) | Install with dnf |"
             echo "| Linux x86-64 (experimental) | [.flatpak]($asset/$FLATPAK_PKG) · [SHA-256]($asset/$FLATPAK_PKG.sha256) | Install with flatpak install --user; use a native package or AppImage for Steam and Proton integration |"
-            echo "| Generic Linux x86-64 | [.tar.gz]($asset/Aurora-Linux-x86_64.tar.gz) · [SHA-256]($asset/Aurora-Linux-x86_64.tar.gz.sha256) | Extract and launch aurora |"
+            echo "| Generic Linux x86-64 | [.tar.gz]($asset/Altess-Linux-x86_64.tar.gz) · [SHA-256]($asset/Altess-Linux-x86_64.tar.gz.sha256) | Extract and launch altess |"
             echo
           } > notes.md
           ls -l dist
@@ -441,7 +438,7 @@ jobs:
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Aurora ${{ needs.version.outputs.version }}${{ needs.version.outputs.prerelease == 'true' && format(' (test {0})', github.run_number) || '' }}
+          name: Altess ${{ needs.version.outputs.version }}${{ needs.version.outputs.prerelease == 'true' && format(' (test {0})', github.run_number) || '' }}
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           make_latest: ${{ needs.version.outputs.prerelease == 'true' && 'false' || 'true' }}
           files: dist/*

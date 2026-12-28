@@ -18,10 +18,10 @@ fn main() {
         println!("cargo:rerun-if-changed=../../assets/icon.ico");
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../assets/icon.ico")
-            .set("ProductName", "Aurora")
-            .set("FileDescription", "Aurora Setup")
-            .set("CompanyName", "Aurora")
-            .set("LegalCopyright", "MIT License. Not affiliated with Valve.");
+            .set("ProductName", "Altess")
+            .set("FileDescription", "Altess Setup")
+            .set("CompanyName", "Altess")
+            .set("LegalCopyright", "GPL-3.0-or-later. Not affiliated with Valve.");
         // Per-user install: never ask for administrator rights.
         res.set_manifest(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">

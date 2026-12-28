@@ -1,7 +1,7 @@
 //! Generic `egui` renderer for declarative [`themes::Node`] UI trees.
 //!
 //! Renders any theme's `layout.shell` and `layout.library` trees using the
-//! CSS-like box model (`NodeStyle`) and Aurora's built-in interactive widgets.
+//! CSS-like box model (`NodeStyle`) and Altess's built-in interactive widgets.
 
 use crate::app::SteamApp;
 use client::Command;
@@ -333,7 +333,7 @@ fn interpolate_shell_text(app: &SteamApp, template: &str) -> String {
             .state
             .apps
             .as_ref()
-            .map(|a| a.values().filter(|o| !o.is_dlc()).count())
+            .map(|_| crate::builtin::listed(&app.state, &app.local).count())
             .unwrap_or(app.local.games.len());
         text = text.replace("{total_games}", &total.to_string());
     }

@@ -1,5 +1,5 @@
-//! Loopback TCP client for Aurora's in-game overlay protocol.
-//! Connects to `127.0.0.1:<AURORA_OVERLAY_PORT>` with `AURORA_OVERLAY_TOKEN`
+//! Loopback TCP client for Altess's in-game overlay protocol.
+//! Connects to `127.0.0.1:<ALTESS_OVERLAY_PORT>` with `ALTESS_OVERLAY_TOKEN`
 //! once the first game swapchain presents.
 
 use crate::wire::{FromGame, Input, MOD_SHIFT, Mesh, TexSet, ToGame};
@@ -39,7 +39,7 @@ struct TexState {
     resync: bool,
 }
 
-/// Latest overlay frame received from Aurora.
+/// Latest overlay frame received from Altess.
 pub struct Frame {
     pub pixels_per_point: f32,
     pub meshes: Vec<Mesh>,
@@ -58,14 +58,16 @@ pub struct Shared {
     shot_mods: AtomicU8,
     shot_vk: AtomicU32,
     out_tx: Mutex<Option<mpsc::Sender<FromGame>>>,
+    /// The live connection, so `shutdown` can wake its reader.
+    stream: Mutex<Option<TcpStream>>,
     started: AtomicBool,
     shutdown: AtomicBool,
 }
 
 impl Shared {
     fn new() -> Self {
-        let ov = parse_hotkey_env(std::env::var("AURORA_OVERLAY_HOTKEY").ok().as_deref(), (DEFAULT_OVERLAY_MODS, DEFAULT_OVERLAY_VK));
-        let sh = parse_hotkey_env(std::env::var("AURORA_SCREENSHOT_KEY").ok().as_deref(), (DEFAULT_SHOT_MODS, DEFAULT_SHOT_VK));
+        let ov = parse_hotkey_env(std::env::var("ALTESS_OVERLAY_HOTKEY").ok().as_deref(), (DEFAULT_OVERLAY_MODS, DEFAULT_OVERLAY_VK));
+        let sh = parse_hotkey_env(std::env::var("ALTESS_SCREENSHOT_KEY").ok().as_deref(), (DEFAULT_SHOT_MODS, DEFAULT_SHOT_VK));
         Self {
             open: AtomicBool::new(false),
             open_cv: (Mutex::new(false), Condvar::new()),
@@ -82,6 +84,7 @@ impl Shared {
             shot_mods: AtomicU8::new(sh.0),
             shot_vk: AtomicU32::new(sh.1),
             out_tx: Mutex::new(None),
+            stream: Mutex::new(None),
             started: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         }
@@ -105,7 +108,7 @@ impl Shared {
         }
     }
 
-    /// Notify Aurora that the user opened or closed the overlay.
+    /// Notify Altess that the user opened or closed the overlay.
     pub fn notify_opened(&self, open: bool) {
         self.set_open_local(open);
         self.send(FromGame::Opened(open));
@@ -328,6 +331,14 @@ impl Shared {
             st.resync = false;
         }
         *self.out_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(s) = self.stream.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// The game made a Vulkan instance again: connect again when it draws.
+    pub fn revive(&self) {
+        self.shutdown.store(false, Ordering::Release);
     }
 }
 
@@ -337,29 +348,29 @@ pub fn shared() -> &'static Shared {
     SHARED.get_or_init(Shared::new)
 }
 
-/// Returns true if the Aurora Vulkan overlay env vars are present and enabled.
+/// Returns true if the Altess Vulkan overlay env vars are present and enabled.
 /// Cached once per process so `vkQueuePresentKHR` avoids per-frame env lookups.
 pub fn is_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        if std::env::var_os("DISABLE_AURORA_OVERLAY").is_some_and(|v| v == "1") {
+        if std::env::var_os("DISABLE_ALTESS_OVERLAY").is_some_and(|v| v == "1") {
             return false;
         }
-        std::env::var_os("AURORA_VK_OVERLAY").is_some_and(|v| v == "1")
-            && std::env::var("AURORA_OVERLAY_PORT").ok().and_then(|s| s.parse::<u16>().ok()).is_some()
-            && std::env::var_os("AURORA_OVERLAY_TOKEN").is_some_and(|t| !t.is_empty())
+        std::env::var_os("ALTESS_VK_OVERLAY").is_some_and(|v| v == "1")
+            && std::env::var("ALTESS_OVERLAY_PORT").ok().and_then(|s| s.parse::<u16>().ok()).is_some()
+            && std::env::var_os("ALTESS_OVERLAY_TOKEN").is_some_and(|t| !t.is_empty())
     })
 }
 
 fn start_client() {
-    let Some(port) = std::env::var("AURORA_OVERLAY_PORT").ok().and_then(|s| s.parse::<u16>().ok()) else {
+    let Some(port) = std::env::var("ALTESS_OVERLAY_PORT").ok().and_then(|s| s.parse::<u16>().ok()) else {
         return;
     };
-    let Some(token) = std::env::var("AURORA_OVERLAY_TOKEN").ok().filter(|t| !t.is_empty()) else {
+    let Some(token) = std::env::var("ALTESS_OVERLAY_TOKEN").ok().filter(|t| !t.is_empty()) else {
         return;
     };
 
-    let _ = std::thread::Builder::new().name("aurora-vk-overlay-net".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("altess-vk-overlay-net".into()).spawn(move || {
         let addr: SocketAddr = ([127, 0, 0, 1], port).into();
         while !shared().is_shutdown() {
             let stream = match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
@@ -380,6 +391,7 @@ fn start_client() {
                     continue;
                 }
             };
+            *shared().stream.lock().unwrap_or_else(|e| e.into_inner()) = stream.try_clone().ok();
             let mut writer = stream;
 
             let (width, height) = *shared().size.lock().unwrap_or_else(|e| e.into_inner());
@@ -391,7 +403,7 @@ fn start_client() {
             }
             *shared().out_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
 
-            let tx_join = std::thread::Builder::new().name("aurora-vk-overlay-tx".into()).spawn(move || {
+            let tx_join = std::thread::Builder::new().name("altess-vk-overlay-tx".into()).spawn(move || {
                 while let Ok(msg) = rx.recv() {
                     if crate::wire::write_message(&mut writer, &msg.encode()).is_err() {
                         break;
@@ -441,5 +453,6 @@ fn start_client() {
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
+        shared().started.store(false, Ordering::SeqCst);
     });
 }

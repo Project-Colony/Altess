@@ -1,4 +1,4 @@
-//! The Shift+Tab overlay hosts Aurora pages and game tools in tabs. Game
+//! The Shift+Tab overlay hosts Altess pages and game tools in tabs. Game
 //! panels can be moved, resized and pinned. Pinned panels stay over the game
 //! when the overlay closes and let clicks through.
 //!
@@ -13,14 +13,15 @@
 use ui::widgets::EditMenu;
 use i18n::t;
 use crate::app::SteamApp;
+use crate::overlay_keys::OverlayKeys;
 use client::Command;
 use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use extensions::Action;
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use model::{AppId, Persona, PersonaState, SteamId, art};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 use ui::{Theme, icons, widgets as w};
 
@@ -97,7 +98,10 @@ pub struct Overlay {
     /// Keep the panels open while the standalone window is hidden on Alt+Tab.
     suspended: bool,
     manager: Option<GlobalHotKeyManager>,
+    /// Opens the overlay in a window of its own.
     hotkey: HotKey,
+    /// Its id, for the handler of the presses.
+    hotkey_id: Arc<AtomicU32>,
     registered: bool,
     /// The overlay is turned on for the running game.
     enabled: bool,
@@ -111,7 +115,6 @@ pub struct Overlay {
     chat_with: Option<crate::builtin::group_chat::ChatTarget>,
     group_ui: crate::builtin::group_chat::GroupUiState,
     input: String,
-    notes: String,
     search: String,
     show_offline: bool,
     wins: [WinState; 9],
@@ -138,7 +141,7 @@ pub struct Overlay {
     game_hypr_addr: Option<String>,
     /// Last known Hyprland `(workspace_id, workspace_name)` of the active game.
     game_hypr_ws: Option<(i64, String)>,
-    /// True once `"Aurora Overlay"` has been moved/focused onto `game_hypr_ws`.
+    /// True once `"Altess Overlay"` has been moved/focused onto `game_hypr_ws`.
     hypr_placed: bool,
     /// Shared Hyprland open/restore state between the UI thread and placement task.
     #[cfg(target_os = "linux")]
@@ -156,6 +159,8 @@ pub struct Overlay {
     preview: Option<String>,
     /// The running game draws the overlay itself.
     pub ingame: Option<crate::ingame::Session>,
+    /// Other connections of the running game, which only report the FPS.
+    standby: Vec<crate::ingame::Session>,
     /// Actions from in-game overlay frames, for the main window to apply.
     pending: Vec<Action>,
     /// Live FPS reported by the in-game hook.
@@ -167,24 +172,27 @@ pub struct Overlay {
     screenshot_saves: Vec<(AppId, tokio::sync::oneshot::Receiver<Result<std::path::PathBuf, String>>)>,
     /// Pending screenshot request from the overlay UI button.
     take_shot_requested: bool,
-    /// App ID whose notes are currently loaded, and debounce timestamp for saving.
-    notes_app: Option<AppId>,
-    notes_dirty: Option<Instant>,
-    /// Whether Aurora's live controller layout bridge is active for the running game.
+    /// Whether Altess's live controller layout bridge is active for the running game.
     controller_route_enabled: Option<bool>,
     /// Last layout source confirmed applied by the game bridge.
     controller_applied_source: Option<String>,
 }
 
 impl Overlay {
+    /// What was typed and picked on the community pages belongs to the account that is gone.
+    pub fn forget_account(&mut self) {
+        self.community.forget_account();
+        self.achievements.forget_account();
+    }
+
     pub fn new(ctx: &egui::Context) -> Self {
         let pressed = Arc::new(AtomicBool::new(false));
-        let hotkey = HotKey::new(Some(Modifiers::SHIFT), Code::Tab);
-        let hotkey_id = hotkey.id();
+        let hotkey = crate::overlay_keys::current().overlay.hotkey();
+        let hotkey_id = Arc::new(AtomicU32::new(hotkey.id()));
         let manager = GlobalHotKeyManager::new().map_err(|e| tracing::warn!("global hotkeys unavailable: {e}")).ok();
-        let (flag, repaint) = (pressed.clone(), ctx.clone());
+        let (flag, repaint, id) = (pressed.clone(), ctx.clone(), hotkey_id.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-            if e.id == hotkey_id && e.state == HotKeyState::Pressed {
+            if e.id == id.load(Ordering::Relaxed) && e.state == HotKeyState::Pressed {
                 flag.store(true, Ordering::Relaxed);
                 repaint.request_repaint_of(egui::ViewportId::ROOT);
                 repaint.request_repaint_of(overlay_viewport());
@@ -203,6 +211,7 @@ impl Overlay {
             suspended: false,
             manager,
             hotkey,
+            hotkey_id,
             registered: false,
             enabled: false,
             checked: None,
@@ -213,7 +222,6 @@ impl Overlay {
             chat_with: None,
             group_ui: Default::default(),
             input: String::new(),
-            notes: String::new(),
             search: String::new(),
             show_offline: false,
             wins,
@@ -241,16 +249,32 @@ impl Overlay {
             achievement_window_visible: false,
             preview: std::env::args().find_map(|a| a.strip_prefix("--overlay-open=").map(String::from)),
             ingame: None,
+            standby: Vec::new(),
             pending: Vec::new(),
             fps: None,
             screenshots: Vec::new(),
             screenshots_dirty: true,
             screenshot_saves: Vec::new(),
             take_shot_requested: false,
-            notes_app: None,
-            notes_dirty: None,
             controller_route_enabled: None,
             controller_applied_source: None,
+        }
+    }
+
+    /// Use the keys chosen in the settings, also in the game that runs.
+    pub fn set_keys(&mut self, keys: OverlayKeys) {
+        crate::overlay_keys::set(keys);
+        let hotkey = keys.overlay.hotkey();
+        if hotkey != self.hotkey {
+            // `sync_hotkey` takes the new one when the game is in front.
+            if let Some(m) = self.manager.as_ref().filter(|_| std::mem::take(&mut self.registered)) {
+                let _ = m.unregister(self.hotkey);
+            }
+            self.hotkey = hotkey;
+            self.hotkey_id.store(hotkey.id(), Ordering::Relaxed);
+        }
+        if let Some(game) = &self.ingame {
+            send_keys(game);
         }
     }
 
@@ -266,11 +290,10 @@ impl Overlay {
         }
     }
 
-    /// Shift+Tab is only grabbed while the game's own window is in front
+    /// The shortcut is only grabbed while the game's own window is in front
     /// (see `sync_hotkey`), so it keeps working normally everywhere else
     /// and the overlay never pops up over other apps.
     pub fn game_started(&mut self, app_id: AppId, enabled: bool) {
-        self.flush_notes();
         let same_app = self.game.is_some_and(|(id, _)| id == app_id);
         self.game = Some((app_id, Instant::now()));
         self.achievement_notifications.start(app_id);
@@ -291,17 +314,14 @@ impl Overlay {
         self.screenshots.clear();
         self.screenshots_dirty = true;
         self.take_shot_requested = false;
-        self.notes_app = Some(app_id);
-        self.notes_dirty = None;
-        self.notes = std::fs::read_to_string(notes_path(app_id)).unwrap_or_default();
         if !same_app {
             // Preserve a ControllerLayoutRoute event that arrived right before GameStarted.
             self.controller_applied_source = None;
         }
     }
 
-    /// Register Shift+Tab only while the game is the focused window (or the
-    /// overlay is open, so Shift+Tab can close it).
+    /// Register the shortcut only while the game is the focused window (or the
+    /// overlay is open, so the shortcut can close it).
     fn sync_hotkey(&mut self, game_dir: Option<&std::path::Path>, ctx: &egui::Context, rt: &tokio::runtime::Runtime) {
         let fallback = self.ingame.is_none() && self.game.is_some() && (self.enabled || self.any_pinned());
         if fallback {
@@ -353,7 +373,7 @@ impl Overlay {
         let want = fallback && self.enabled && ((self.open && !self.suspended) || self.game_front);
         let Some(m) = &self.manager else { return };
         if want && !self.registered {
-            self.registered = m.register(self.hotkey).map_err(|e| tracing::warn!("Shift+Tab: {e}")).is_ok();
+            self.registered = m.register(self.hotkey).map_err(|e| tracing::warn!("{}: {e}", self.hotkey)).is_ok();
         } else if !want && self.registered {
             let _ = m.unregister(self.hotkey);
             self.registered = false;
@@ -364,7 +384,6 @@ impl Overlay {
         if self.ingame.is_none() && (self.open || self.passthrough.is_some()) {
             repaint_fallback(ctx);
         }
-        self.flush_notes();
         self.achievement_notifications = Default::default();
         self.achievement_window_visible = false;
         self.game = None;
@@ -379,13 +398,13 @@ impl Overlay {
             st.cancel_placement();
         }
         self.ingame = None;
+        self.standby.clear();
         self.open = false;
         self.suspended = false;
         self.fps = None;
         self.screenshots.clear();
         self.screenshots_dirty = true;
         self.take_shot_requested = false;
-        self.notes_app = None;
         self.controller_route_enabled = None;
         self.controller_applied_source = None;
         for w in &mut self.wins {
@@ -405,18 +424,6 @@ impl Overlay {
 
     pub fn game_achievements_unlocked(&mut self, app_id: AppId, achievements: &[model::Achievement]) {
         self.achievement_notifications.enqueue_stored(app_id, achievements);
-    }
-
-    fn flush_notes(&mut self) {
-        if let Some(app_id) = self.notes_app {
-            if self.notes_dirty.take().is_some() {
-                let path = notes_path(app_id);
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(path, &self.notes);
-            }
-        }
     }
 
     pub fn toggle(&mut self) {
@@ -528,6 +535,12 @@ impl Overlay {
         self.tab = Some(id);
         self.raise_pages = true;
         self.show_panel(Win::Pages);
+    }
+
+    /// Whether this page of Altess is on screen here.
+    pub(crate) fn shows_page(&self, page: &str) -> bool {
+        let pages = self.win(Win::Pages);
+        pages.open && (self.open || pages.pinned) && self.pages.iter().any(|tab| Some(tab.id) == self.tab && tab.page == page)
     }
 
     pub(crate) fn desktop_navigation_changed(&mut self) {
@@ -788,7 +801,51 @@ mod linux_tests {
     fn finds_this_process_in_its_own_folder() {
         let exe = std::env::current_exe().unwrap();
         assert!(super::process_in(std::process::id(), exe.parent().unwrap()));
-        assert!(!super::process_in(std::process::id(), std::path::Path::new("/nonexistent-aurora-dir")));
+        assert!(!super::process_in(std::process::id(), std::path::Path::new("/nonexistent-altess-dir")));
+    }
+}
+
+/// Tell a game which keys open the overlay and take a screenshot.
+fn send_keys(game: &crate::ingame::Session) {
+    let OverlayKeys { overlay, screenshot } = crate::overlay_keys::current();
+    game.send_config(overlay.mods, overlay.vk, screenshot.mods, screenshot.vk);
+}
+
+/// Let `next` draw the overlay and take its keys; returns the one that did so far.
+fn make_current(current: &mut Option<crate::ingame::Session>, next: crate::ingame::Session, ctx: &egui::Context) -> Option<crate::ingame::Session> {
+    send_keys(&next);
+    let mut old = current.replace(next);
+    if let Some(old) = &mut old {
+        old.stand_by(ctx);
+    }
+    old
+}
+
+/// Read what the connections standing by sent: the frame rate, if any did.
+fn poll_standby(current: &mut Option<crate::ingame::Session>, standby: &mut Vec<crate::ingame::Session>) -> Option<u32> {
+    let mut fps = None;
+    standby.retain_mut(|s| {
+        let res = s.poll();
+        fps = res.fps.or(fps);
+        // Its key was pressed before it heard that it stands by.
+        s.set_open(false);
+        res.alive
+    });
+    if let (Some(_), Some(s)) = (fps, current) {
+        s.wake_now();
+    }
+    fps
+}
+
+/// Under Proton both our steamclient DLL and the Vulkan layer connect. The DLL
+/// draws: it also tells the game that the overlay is open (many pause then).
+/// The layer then only counts frames.
+fn prefer_dll(current: &mut Option<crate::ingame::Session>, standby: &mut Vec<crate::ingame::Session>, ctx: &egui::Context) {
+    if current.as_ref().is_some_and(|s| s.is_vulkan_layer())
+        && let Some(i) = standby.iter().position(|s| !s.is_vulkan_layer())
+    {
+        let dll = standby.remove(i);
+        standby.extend(make_current(current, dll, ctx));
     }
 }
 
@@ -829,14 +886,22 @@ fn poll_ingame(app: &mut SteamApp, ctx: &egui::Context) {
             let fonts = themes.manager.resolved.as_ref().and_then(|theme| theme.custom_fonts.as_ref());
             crate::ingame::Session::new(conn, ctx, &app._rt, &app.prefs.theme, fonts)
         };
-        // Shift+Tab to toggle overlay, F12 to take a screenshot.
-        session.send_config(client::ingame::wire::MOD_SHIFT, 0x09, 0, 0x7B);
-        app.overlay.ingame = Some(session);
-        // Let go of Shift+Tab now: the game handles it.
+        let app_id = session.conn.app_id;
+        app.overlay.standby.retain(|s| s.conn.app_id == app_id);
+        if let Some(old) = make_current(&mut app.overlay.ingame, session, ctx).filter(|s| s.conn.app_id == app_id) {
+            app.overlay.standby.push(old);
+        }
+        // Let go of the shortcut now: the game handles it.
         app.overlay.checked = None;
         // A game can request a Steam page before its renderer connects.
         app.overlay.game_window = 0;
         app.overlay.suspended = false;
+    }
+    if let Some(fps) = poll_standby(&mut app.overlay.ingame, &mut app.overlay.standby) {
+        app.overlay.fps = Some(fps);
+    }
+    if !app.overlay.open {
+        prefer_dll(&mut app.overlay.ingame, &mut app.overlay.standby, ctx);
     }
     let enabled = app.overlay.enabled && app.prefs.overlay_enabled;
     let Some(s) = app.overlay.ingame.as_mut() else { return };
@@ -844,6 +909,9 @@ fn poll_ingame(app: &mut SteamApp, ctx: &egui::Context) {
     if !res.alive {
         tracing::info!("in-game overlay connection closed");
         app.overlay.ingame = None;
+        if let Some(next) = app.overlay.standby.pop() {
+            make_current(&mut app.overlay.ingame, next, ctx);
+        }
         app.overlay.open = false;
         app.overlay.fps = None;
         app.overlay.checked = None;
@@ -913,6 +981,7 @@ fn ingame_frame(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Actio
     }
     let t = app.prefs.theme.clone();
     s.theme(&t);
+    crate::steam::effects::hold(&s.ctx, app.prefs.still_room_effects);
     // Opened or closed here (tray, a game's dialog request): tell the game.
     s.set_open(app.overlay.open);
     let active = app.overlay.open;
@@ -951,7 +1020,7 @@ impl AppPtr {
 
 /// The window overlay's own viewport.
 fn overlay_viewport() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("aurora-overlay")
+    egui::ViewportId::from_hash_of("altess-overlay")
 }
 
 fn keep_ticking(app: &mut SteamApp, ctx: &egui::Context) {
@@ -1153,7 +1222,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
                 return;
             }
             let was_open = app.overlay.open;
-            // Shift+Tab while the overlay is in front closes it right here.
+            // The shortcut closes the overlay right here while that is in front.
             if was_open && app.overlay.pressed.swap(false, Ordering::Relaxed) && app.overlay.registered {
                 app.overlay.toggle();
             }
@@ -1320,13 +1389,10 @@ fn content(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
     if active && ctx.embed_viewports() {
         software_cursor(&ctx);
     }
-    if app.overlay.notes_dirty.is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(1)) {
-        app.overlay.flush_notes();
-    }
     let mut links = Vec::new();
     ctx.output_mut(|out| out.commands.retain(|command| {
         if let egui::OutputCommand::OpenUrl(url) = command
-            && crate::links::is_aurora_link(&url.url)
+            && crate::links::is_altess_link(&url.url)
         {
             links.push(url.url.clone());
             return false;
@@ -1448,7 +1514,7 @@ fn top_strip(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
     // Clock and close on the right.
     let right = Rect::from_min_max(pos2(strip.right() - 420.0, strip.top()), pos2(strip.right() - 24.0, strip.bottom()));
     let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
-    if w::icon_button(&mut r, t, icons::X, t!("Close (Shift+Tab)"), false, 0).clicked() {
+    if w::icon_button(&mut r, t, icons::X, &t!("Close ({keys})", keys = crate::overlay_keys::current().overlay.label()), false, 0).clicked() {
         app.overlay.close();
     }
     r.add_space(10.0);
@@ -1457,7 +1523,11 @@ fn top_strip(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(14.0);
             ui.label(w::text_bold(clock(), 22.0, t.text));
-            let hint = if app.overlay.game.is_some() { t!("Shift+Tab or Esc to return to the game") } else { t!("Esc to close") };
+            let hint = if app.overlay.game.is_some() {
+                t!("{keys} or Esc to return to the game", keys = crate::overlay_keys::current().overlay.label())
+            } else {
+                t!("Esc to close").to_owned()
+            };
             ui.label(w::text(hint, 11.5, t.text_faint));
         });
     });
@@ -1493,7 +1563,7 @@ fn steam_pages_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme, action
             ctx.move_to_top(ui.layer_id());
         }
         steam_pages_tabs(app, ui, t, actions);
-        aurora_page(app, ui, t, actions);
+        altess_page(app, ui, t, actions);
     });
 }
 
@@ -1558,7 +1628,7 @@ fn steam_pages_tabs(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Ve
                 }).inner;
                 if submit {
                     let raw = app.overlay.steam_link.trim();
-                    if crate::links::is_aurora_link(raw) {
+                    if crate::links::is_altess_link(raw) {
                         app.overlay.pending_steam_links.push(raw.to_owned());
                         app.overlay.steam_link.clear();
                         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
@@ -1570,7 +1640,7 @@ fn steam_pages_tabs(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Ve
         });
 }
 
-fn aurora_page(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>) {
+fn altess_page(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>) {
     let Some(id) = app.overlay.tab else { return };
     let Some(target) = app.overlay.pages.iter_mut().find(|tab| tab.id == id) else { return };
     if app.overlay.registry_page != Some(id) {
@@ -1946,6 +2016,14 @@ fn friend_row(app: &mut SteamApp, ui: &mut Ui, t: &Theme, id: model::SteamId, ac
             open_chat(app, p.steam_id, actions);
             ui.close();
         }
+        // In the same game, in a lobby or a match: the running game gets the join.
+        let here = app.overlay.game.is_some_and(|(id, _)| p.game_app_id == Some(id) && app.state.hears_joins(id));
+        if let Some((app_id, (friend, connect))) = p.game_app_id.filter(|_| here).zip(p.join()) {
+            if ui.button(format!("{}  {}", icons::PLAY, t!("Join game"))).on_hover_text(&connect).clicked() {
+                app.client.send(Command::JoinRunningGame { app_id, friend, connect });
+                ui.close();
+            }
+        }
         for (option, label) in &options {
             if ui.button(format!("{}  {}", icons::USER_PLUS, label)).clicked() {
                 invite = Some(option.clone());
@@ -1958,7 +2036,7 @@ fn friend_row(app: &mut SteamApp, ui: &mut Ui, t: &Theme, id: model::SteamId, ac
         }
     });
     if let Some(invite) = invite {
-        crate::shell::send_invite(app, p, invite, actions);
+        crate::shell::send_invite(&app.state, &app.client, p, invite, actions);
     }
 }
 
@@ -2050,19 +2128,21 @@ fn software_cursor(ctx: &egui::Context) {
     painter.line_segment([pts[2], pts[3]], Stroke::new(1.6, Color32::WHITE));
 }
 
-fn notes_path(app_id: AppId) -> std::path::PathBuf {
-    client::store::config_dir().join("notes").join(format!("{app_id}.txt"))
-}
-
 fn notes_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
+    let Some((id, _)) = app.overlay.game else { return };
     let screen = ctx.content_rect();
     let pos = pos2(520.0, (screen.bottom() - 460.0).max(STRIP + 80.0));
     ov_window(app, ctx, t, Win::Notes, &t!("Notes"), pos, vec2(360.0, 420.0), |app, ui| {
         ui.label(w::text(t!("Jot things down while you play. Saved automatically for this game."), 12.0, t.text_dim));
         ui.add_space(6.0);
         let size = ui.available_size();
-        if ui.add_sized(size, egui::TextEdit::multiline(&mut app.overlay.notes).font(w::font(14.0))).with_edit_menu().changed() {
-            app.overlay.notes_dirty = Some(Instant::now());
+        let mut notes = app.notes.lock().unwrap();
+        if let Some(why) = notes.locked(id) {
+            ui.add(egui::Label::new(w::text(why, 13.0, t.danger)).wrap());
+            return;
+        }
+        if ui.add_sized(size, egui::TextEdit::multiline(notes.text(id)).font(w::font(14.0))).with_edit_menu().changed() {
+            notes.changed(id, ui.ctx());
         }
     });
 }
@@ -2079,7 +2159,7 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
     let mut delete_path: Option<std::path::PathBuf> = None;
     ov_window(app, ctx, t, Win::Screenshots, &t!("Screenshots"), pos, vec2(520.0, (screen.height() - STRIP - 140.0).clamp(320.0, 620.0)), |app, ui| {
         ui.horizontal_wrapped(|ui| {
-            if w::button(ui, t, Some(icons::CAMERA), t!("Take screenshot (F12)"), w::Kind::Primary, w::Size::Sm).clicked() {
+            if w::button(ui, t, Some(icons::CAMERA), &t!("Take screenshot ({keys})", keys = crate::overlay_keys::current().screenshot.label()), w::Kind::Primary, w::Size::Sm).clicked() {
                 app.overlay.take_shot_requested = true;
                 // Close overlay so the screenshot captures the game itself.
                 if app.overlay.ingame.is_none() {
@@ -2100,7 +2180,7 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         });
         ui.add_space(8.0);
         if app.overlay.screenshots.is_empty() {
-            ui.label(w::text(t!("No screenshots for this game yet. Press F12 while playing to capture one."), 13.0, t.text_faint));
+            ui.label(w::text(t!("No screenshots for this game yet. Press {keys} while playing to capture one.", keys = crate::overlay_keys::current().screenshot.label()), 13.0, t.text_faint));
             return;
         }
         egui::ScrollArea::vertical().id_salt("ov-screenshots").auto_shrink([false, false]).show(ui, |ui| {
@@ -2131,8 +2211,11 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         });
     });
     if let Some(path) = delete_path {
-        if client::ingame::delete_screenshot(&path).is_ok() {
+        if let Ok(uploaded) = client::screenshots::delete_picture(&app.local.steam_root, app.state.steam_id, &path) {
             app.overlay.screenshots_dirty = true;
+            if uploaded {
+                app.toast(ctx.input(|i| i.time), t!("Screenshot deleted"), t!("Its copy on your Steam profile is still there."));
+            }
         }
     }
 }
@@ -2179,7 +2262,7 @@ fn controller_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme, actions
             if live_route == Some(false) {
                 ui.add(
                     egui::Label::new(w::text(
-                        t!("This launch is managed outside Aurora's Steam Input bridge. Changes will be saved for future Aurora-managed launches."),
+                        t!("This launch is managed outside Altess's Steam Input bridge. Changes will be saved for future Altess-managed launches."),
                         12.0,
                         t.text_dim,
                     ))
@@ -2300,6 +2383,85 @@ fn fps_hud(app: &SteamApp, ctx: &egui::Context, t: &Theme) {
                     );
                 });
         });
+}
+
+#[cfg(all(test, not(windows)))]
+mod standby_tests {
+    use super::{make_current, poll_standby, prefer_dll};
+    use crate::ingame::Session;
+    use client::ingame::wire::{FromGame, ToGame, read_message, write_message};
+    use std::net::TcpStream;
+
+    fn next(game: &mut TcpStream) -> ToGame {
+        ToGame::decode(&read_message(game).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn dll_draws_while_the_vulkan_layer_counts_frames() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let addr = listener.local_addr().unwrap();
+        rt.spawn(client::ingame::accept_tcp(listener, |_| Some(620)));
+        let main = egui::Context::default();
+        let connect = |pid| {
+            let mut game = TcpStream::connect(addr).unwrap();
+            game.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            write_message(&mut game, &FromGame::Hello { token: "t".into(), pid, width: 640, height: 480 }.encode()).unwrap();
+            let conn = loop {
+                if let Some(c) = client::ingame::take_new().pop() {
+                    break c;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            (game, Session::new(conn, &main, &rt, &ui::Theme::default(), None))
+        };
+        let (mut current, mut standby) = (None, Vec::new());
+        let (mut dll, session) = connect(1);
+        assert!(make_current(&mut current, session, &main).is_none());
+        let (mut layer, session) = connect(2);
+        standby.extend(make_current(&mut current, session, &main));
+
+        // The layer connected last and draws, until its frame rate tells what it is.
+        prefer_dll(&mut current, &mut standby, &main);
+        assert_eq!(current.as_ref().unwrap().conn.pid, 2);
+        write_message(&mut layer, &FromGame::Fps(60).encode()).unwrap();
+        while current.as_mut().unwrap().poll().fps.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        prefer_dll(&mut current, &mut standby, &main);
+        assert_eq!((current.as_ref().unwrap().conn.pid, standby.len()), (1, 1));
+
+        // Both stay connected, and the frame rate still arrives.
+        write_message(&mut layer, &FromGame::Fps(75).encode()).unwrap();
+        let fps = loop {
+            if let Some(n) = poll_standby(&mut current, &mut standby) {
+                break n;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!((fps, standby.len()), (75, 1));
+
+        // Hotkeys: on, off (standing by), on again for the DLL; on, off for the layer.
+        let keys = |game: &mut TcpStream| loop {
+            if let ToGame::Config { overlay_vk, .. } = next(game) {
+                break overlay_vk;
+            }
+        };
+        assert_eq!([keys(&mut dll), keys(&mut dll), keys(&mut dll)], [0x09, 0xFF, 0x09]);
+        assert_eq!([keys(&mut layer), keys(&mut layer)], [0x09, 0xFF]);
+
+        // Other keys chosen while the game runs: only the one that draws hears of them.
+        let mut overlay = super::Overlay::new(&main);
+        (overlay.ingame, overlay.standby) = (current, standby);
+        let usual = crate::overlay_keys::OverlayKeys::default();
+        let own = crate::overlay_keys::Chord { mods: client::ingame::wire::MOD_CTRL, vk: 0x4F };
+        overlay.set_keys(crate::overlay_keys::OverlayKeys { overlay: own, ..usual });
+        assert_eq!((overlay.hotkey, overlay.hotkey_id.load(super::Ordering::Relaxed)), (own.hotkey(), own.hotkey().id()));
+        let sent = ToGame::Config { overlay_mods: own.mods, overlay_vk: own.vk, shot_mods: 0, shot_vk: 0x7B };
+        while next(&mut dll) != sent {}
+        overlay.set_keys(usual);
+        assert_eq!(keys(&mut dll), 0x09);
+    }
 }
 
 #[cfg(test)]

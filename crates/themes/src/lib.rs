@@ -1,4 +1,4 @@
-//! # Aurora Declarative Theme Engine
+//! # Altess Declarative Theme Engine
 //!
 //! Manages theme packages (`<config_dir>/themes/<id>/`), CSS-like box-model
 //! declarative UI trees (`layout.toml`), per-theme user option overrides
@@ -128,8 +128,8 @@ impl ThemeManager {
         }
     }
 
-    /// Ensure built-in themes bundled with Aurora are installed in `themes_dir`
-    /// and upgraded when Aurora ships newer versions.
+    /// Ensure built-in themes bundled with Altess are installed in `themes_dir`
+    /// and upgraded when Altess ships newer versions.
     pub fn sync_bundled_themes(&self) -> Result<BundledSyncReport, Error> {
         bundled::sync_bundled_themes(&self.themes_dir, &self.data_dir)
     }
@@ -230,7 +230,7 @@ impl ThemeManager {
         }
     }
 
-    /// Activate a theme by id, or pass `None` to return to Aurora's default UI.
+    /// Activate a theme by id, or pass `None` to return to Altess's default UI.
     pub fn activate(&mut self, id: Option<&str>) -> Result<(), Error> {
         match id {
             None => {
@@ -619,14 +619,14 @@ fn load_custom_fonts(dir: &Path, cfg: &FontsConfig) -> Option<ui::CustomFonts> {
         let p = safe_rel_path(dir, rel.as_deref()?)?;
         read_bounded_bytes(dir, &p, MAX_FONT_BYTES).ok()
     };
-    let regular = load(&cfg.regular);
-    let bold = load(&cfg.bold);
-    let mono = load(&cfg.mono);
-    if regular.is_none() && bold.is_none() && mono.is_none() {
-        None
-    } else {
-        Some(ui::CustomFonts { regular, bold, mono })
-    }
+    let fonts = ui::CustomFonts {
+        light: load(&cfg.light),
+        regular: load(&cfg.regular),
+        medium: load(&cfg.medium),
+        bold: load(&cfg.bold),
+        mono: load(&cfg.mono),
+    };
+    [&fonts.light, &fonts.regular, &fonts.medium, &fonts.bold, &fonts.mono].iter().any(|f| f.is_some()).then_some(fonts)
 }
 
 fn theme_dir_mtime(dir: &Path, layout_file: Option<&str>) -> Option<SystemTime> {
@@ -658,6 +658,42 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn steam_desktop_sets_the_widget_style_and_brings_four_weights() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ThemeManager::new(dir.path().join("themes"), dir.path().join("theme-data"));
+        mgr.sync_bundled_themes().unwrap();
+        mgr.scan();
+        mgr.activate(Some("steam-desktop")).unwrap();
+        let res = mgr.resolved.as_ref().unwrap();
+        assert!(ui::steam(&res.theme));
+        assert!(res.layout.shell.is_empty() && res.layout.library.is_empty());
+        let fonts = res.custom_fonts.as_ref().unwrap();
+        assert!([&fonts.light, &fonts.regular, &fonts.medium, &fonts.bold].iter().all(|f| f.is_some()));
+
+        // The faces reach egui under their own family names.
+        let ctx = egui::Context::default();
+        ui::install_fonts_for_theme(&ctx, false, res.theme.weight_preset, Some(fonts));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.fonts(|f| {
+                let first = |family| f.definitions().families[&family][0].clone();
+                assert_eq!(first(ui::theme::light()), "custom-light");
+                assert_eq!(first(egui::FontFamily::Proportional), "custom-regular");
+                assert_eq!(first(ui::theme::medium()), "custom-medium");
+                assert_eq!(first(ui::theme::bold()), "custom-bold");
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn saved_preferences_never_hold_the_widget_style() {
+        let theme = ui::Theme { widget_style: ui::WidgetStyle::Steam, ..Default::default() };
+        let saved = toml::to_string(&theme).unwrap();
+        assert!(!saved.contains("widget_style"), "{saved}");
+        assert_eq!(toml::from_str::<ui::Theme>(&saved).unwrap().widget_style, ui::WidgetStyle::Altess);
+    }
 
     #[test]
     fn native_adwaita_light_manifest_uses_adwaita_window_palette() {
@@ -721,7 +757,7 @@ mod tests {
         assert!(resolved.custom_fonts.is_some());
         assert!(resolved.layout.shell.iter().any(|node| matches!(node, Node::Panel { side: PanelSide::Top, size: Some(44.0), .. })), "Adwaita should provide its compact header");
         assert!(resolved.layout.shell.iter().any(|node| matches!(node, Node::Panel { side: PanelSide::Bottom, size: Some(28.0), .. })), "Adwaita should provide its compact footer");
-        assert!(resolved.layout.library.is_empty(), "Adwaita should retain Aurora's default library");
+        assert!(resolved.layout.library.is_empty(), "Adwaita should retain Altess's default library");
         assert!(manager.set_native_appearance(native::NativeAppearance { dark: Some(true), ..Default::default() }));
         assert!(manager.resolved.as_ref().unwrap().theme.dark);
         assert!(!manager.set_native_appearance(native::NativeAppearance { dark: Some(true), ..Default::default() }));
@@ -779,7 +815,7 @@ mod tests {
     fn temp_dir(label: &str) -> PathBuf {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "aurora-declarative-themes-test-{}-{}-{n}",
+            "altess-declarative-themes-test-{}-{}-{n}",
             std::process::id(),
             label
         ));
@@ -1100,7 +1136,7 @@ style = { bg = "$chrome", border_right = { width = 1, color = "$border" }, paddi
 
       [[shell.children.children.children]]
       type = "text"
-      value = "Aurora"
+      value = "Altess"
       style = { font_size = 16, font_weight = "bold", color = "$text" }
 
     [[shell.children.children]]
@@ -1265,16 +1301,16 @@ fn paint_background(w, h, time, theme) {
         symlink(root.join("var").join("home"), &sym_home_root).unwrap();
 
         let sym_user = sym_home_root.join("user");
-        let themes_dir = sym_user.join(".config").join("steaminrust").join("themes");
-        let data_dir = sym_user.join(".config").join("steaminrust").join("theme-data");
+        let themes_dir = sym_user.join(".config").join("altess").join("themes");
+        let data_dir = sym_user.join(".config").join("altess").join("theme-data");
 
         // 1. Bundled themes sync, scan, and activate cleanly through symlinked ancestor.
         let mut mgr = ThemeManager::new(themes_dir.clone(), data_dir.clone());
         let report = mgr.sync_bundled_themes().expect("sync bundled themes via symlinked home");
-        assert_eq!(report.installed, vec!["adwaita", "steam-replica", "metro", "square"]);
+        assert_eq!(report.installed, vec!["adwaita", "steam-replica", "metro", "square", "steam-desktop"]);
         mgr.scan();
         assert!(mgr.broken.is_empty(), "expected no broken themes, got: {:?}", mgr.broken);
-        assert_eq!(mgr.installed.len(), 4);
+        assert_eq!(mgr.installed.len(), 5);
 
         mgr.activate(Some("adwaita")).expect("activate adwaita via symlinked home");
         assert!(mgr.resolved.as_ref().unwrap().custom_fonts.is_some());
@@ -1331,8 +1367,8 @@ fn paint_background(w, h, time, theme) {
         symlink(root.join("var").join("home"), &sym_home_root).unwrap();
 
         let sym_user = sym_home_root.join("user");
-        let themes_dir = sym_user.join(".config").join("steaminrust").join("themes");
-        let data_dir = sym_user.join(".config").join("steaminrust").join("theme-data");
+        let themes_dir = sym_user.join(".config").join("altess").join("themes");
+        let data_dir = sym_user.join(".config").join("altess").join("theme-data");
         fs::create_dir_all(&themes_dir).unwrap();
 
         // Secret file outside themes_dir.
