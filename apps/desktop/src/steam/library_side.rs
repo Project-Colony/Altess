@@ -103,7 +103,7 @@ impl Default for Kept {
     }
 }
 
-/// Without the types that only a later version of Aurora has. If it listed
+/// Without the types that only a later version of Altess has. If it listed
 /// nothing else, those of the start are listed.
 fn known_kinds<'de, D: serde::Deserializer<'de>>(from: D) -> Result<BTreeSet<Kind>, D::Error> {
     let saved = Vec::<serde_json::Value>::deserialize(from)?;

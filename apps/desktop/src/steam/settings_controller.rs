@@ -1,6 +1,6 @@
 //! The controller page of the settings. A child module of
 //! `builtin::settings_controller`. The test of the inputs and the editor of
-//! the layouts have no page in Steam's settings: they are Aurora's own.
+//! the layouts have no page in Steam's settings: they are Altess's own.
 
 use super::*;
 use ui::steam_style as s;
@@ -23,7 +23,7 @@ impl ControllerPage {
         s::group_title(ui, t!("External Gamepad Settings"));
         let families = &mut cfg.families;
         for (label, help, on) in [
-            (t!("Enable Steam Input for Xbox controllers|steam"), t!("Use Aurora's Steam Input action mapping for Xbox controllers when a game uses Steam Input."), &mut families.xbox),
+            (t!("Enable Steam Input for Xbox controllers|steam"), t!("Use Altess's Steam Input action mapping for Xbox controllers when a game uses Steam Input."), &mut families.xbox),
             (t!("Enable Steam Input for PlayStation controllers"), t!("Read DualShock and DualSense controllers (including gyro) and expose them to games."), &mut families.playstation),
             (t!("Enable Steam Input for Switch Pro controllers|steam"), t!("Read Nintendo Switch Pro and Joy-Con controllers and expose them to games."), &mut families.switch_pro),
             (t!("Enable Steam Input for generic controllers|steam"), t!("Read DirectInput and third-party gamepads as Xbox-style controllers."), &mut families.generic),
@@ -80,7 +80,7 @@ impl ControllerPage {
     }
 }
 
-/// Part of Aurora's own page: it counts on the space between widgets that a
+/// Part of Altess's own page: it counts on the space between widgets that a
 /// page of cards has not.
 fn own_spacing(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.scope(|ui| {

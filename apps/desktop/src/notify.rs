@@ -90,7 +90,7 @@ mod imp {
             let (tx, rx) = unbounded_channel();
             let _ = tx.send(notice);
             let (clicks, ctx) = (self.clicks.clone(), self.ctx.clone());
-            let spawned = std::thread::Builder::new().name("aurora-notify".into()).spawn(move || {
+            let spawned = std::thread::Builder::new().name("altess-notify".into()).spawn(move || {
                 let run = tokio::runtime::Builder::new_current_thread().enable_all().build().map(|rt| rt.block_on(serve(rx, clicks, ctx)));
                 match run {
                     Ok(Ok(())) => {}
@@ -218,10 +218,10 @@ pub(crate) fn on_a_private_bus(test: &str) -> bool {
     use std::io::BufRead as _;
     use std::process::{Command, Stdio};
 
-    if std::env::var_os("AURORA_PRIVATE_BUS").is_some() {
+    if std::env::var_os("ALTESS_PRIVATE_BUS").is_some() {
         return true;
     }
-    let dir = std::env::temp_dir().join(format!("aurora-bus-{}-{}", std::process::id(), test.len()));
+    let dir = std::env::temp_dir().join(format!("altess-bus-{}-{}", std::process::id(), test.len()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("bus.conf");
     let rules = r#"<policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>"#;
@@ -235,7 +235,7 @@ pub(crate) fn on_a_private_bus(test: &str) -> bool {
     std::io::BufReader::new(bus.stdout.take().unwrap()).read_line(&mut address).unwrap();
     let run = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
-        .env("AURORA_PRIVATE_BUS", "1")
+        .env("ALTESS_PRIVATE_BUS", "1")
         .env("DBUS_SESSION_BUS_ADDRESS", address.trim())
         .output()
         .unwrap();
@@ -338,7 +338,7 @@ mod tests {
         let mut send = |body: &str, about| notifier.send(Notice { title: "Ferris".into(), body: body.into(), open: TrayCmd::Friends, about });
         let (chat, state) = (Some(About::Chat(8)), Some(About::Friend(8)));
 
-        // Aurora starts before the service.
+        // Altess starts before the service.
         send("nobody is there", None);
         pause();
         let (service, seen) = start(10);

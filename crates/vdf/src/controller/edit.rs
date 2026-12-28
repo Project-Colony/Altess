@@ -246,11 +246,11 @@ impl LayoutDocument {
         }
     }
 
-    /// Write the single bindings of an older Aurora and Steam's first format as the groups of today, and give an
+    /// Write the single bindings of an older Altess and Steam's first format as the groups of today, and give an
     /// empty layout what a gamepad does. The groups of such a layout can be changed only after this.
     pub fn modernize(&mut self) {
         let older: Vec<_> = self.overrides().collect();
-        self.mappings_mut().put("aurora_bindings", None);
+        self.mappings_mut().put("altess_bindings", None);
         self.first_format();
         if objects(self.mappings(), "preset").next().is_none() {
             self.add_set("Default", None);
@@ -370,7 +370,7 @@ impl LayoutDocument {
         }
     }
 
-    /// Replace what an input does. Activators that the player switched off or that Aurora does not know stay in the file.
+    /// Replace what an input does. Activators that the player switched off or that Altess does not know stay in the file.
     pub fn set_activators(&mut self, group: &str, input: &str, activators: &[Activator]) {
         let Some(group) = self.group_mut(group) else { return };
         let inputs = group.child("inputs");
@@ -518,7 +518,7 @@ mod tests {
         doc.set_binding(Control::RightStick, &Output::MouseMove);
         let doc = read(&doc);
         let text = doc.write();
-        assert!(text.contains("\"key_press SPACE, , , \"") && !text.contains("aurora_bindings"), "{text}");
+        assert!(text.contains("\"key_press SPACE, , , \"") && !text.contains("altess_bindings"), "{text}");
         let simple = doc.simple();
         assert_eq!(simple[&Control::A], [Output::Key(0x20)]);
         assert_eq!(simple[&Control::B], [Output::Pad(Control::B)]);
@@ -528,8 +528,8 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_of_an_older_aurora_is_carried_over_with_the_next_change() {
-        let older = r#""controller_mappings" { "version" "3" "aurora_bindings" { "Gyroscope" "pad Right stick" "LS ↑" "key_press W" } }"#;
+    fn the_layout_of_an_older_altess_is_carried_over_with_the_next_change() {
+        let older = r#""controller_mappings" { "version" "3" "altess_bindings" { "Gyroscope" "pad Right stick" "LS ↑" "key_press W" } }"#;
         let mut doc = LayoutDocument::parse(older).unwrap();
         doc.set_binding(Control::Y, &Output::MouseButton(1));
         let doc = read(&doc);

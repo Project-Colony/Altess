@@ -181,7 +181,7 @@ fn step(px: f32) -> Option<u32> {
 /// decoded at that size instead of in full: `<url>#sir-fit=<cover|contain>,<w>x<h>`.
 /// Animations, unknown formats and very large draws keep the plain URL. A
 /// picture of this computer (`file://`) goes the same way: its loader only
-/// opens files that Aurora itself found.
+/// opens files that Altess itself found.
 pub fn sized_url(url: &str, px: Vec2, cover: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url).as_bytes();
     let still = [b".jpg".as_slice(), b".jpeg", b".png", b".webp"].iter().any(|extension| {
@@ -1732,7 +1732,7 @@ pub fn progress(ui: &mut Ui, t: &Theme, value: f32, width: f32) {
     ui.painter().rect_filled(fill, CornerRadius::same(3), t.accent);
 }
 
-/// The Aurora mark, tinted with the theme's text color.
+/// The Altess mark, tinted with the theme's text color.
 pub fn logo(ui: &mut Ui, t: &Theme, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     egui::Image::from_bytes(crate::brand::LOGO_URI, crate::brand::LOGO_SVG).tint(t.text).paint_at(ui, rect);
@@ -1928,7 +1928,7 @@ mod markup_tests {
     fn search_leaves_the_cursor_after_its_box() {
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
-        let theme = crate::Theme::aurora();
+        let theme = crate::Theme::altess();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             ui.horizontal(|ui| {
                 for mut value in [String::new(), "portal".to_string()] {
@@ -1945,7 +1945,7 @@ mod markup_tests {
     fn the_button_with_the_keyboard_is_marked_when_asked() {
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
-        let theme = crate::Theme::aurora();
+        let theme = crate::Theme::altess();
         let rings = |on: bool| {
             super::show_focus(&ctx, on);
             let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -1988,7 +1988,7 @@ mod markup_tests {
         crate::install_fonts(&ctx);
         let server = std::sync::Arc::new(Server::default());
         ctx.add_image_loader(server.clone());
-        let theme = crate::Theme::aurora();
+        let theme = crate::Theme::altess();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
         // How long the window sleeps after some passes.
         let sleeps = |draw: &dyn Fn(&egui::Ui)| {

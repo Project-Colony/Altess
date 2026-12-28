@@ -1,4 +1,4 @@
-//! Filled glyphs of the Steam interface, drawn for Aurora: the Phosphor font
+//! Filled glyphs of the Steam interface, drawn for Altess: the Phosphor font
 //! has outlines only. All are white on a square of 16 units and take the color
 //! they are painted with.
 

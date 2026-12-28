@@ -1,7 +1,7 @@
 //! The editor of a controller layout: the pages for the parts of a
 //! controller, the settings of a part and of a command, and the list of
 //! commands. The order of the pages, the settings of each kind and their ranges
-//! are those of Steam's editor, as far as Aurora's engine acts on them.
+//! are those of Steam's editor, as far as Altess's engine acts on them.
 
 use super::*;
 use client::controller::engine::{chord_bit, complete, gyro_bit};
@@ -243,7 +243,7 @@ const KEYS: &[(u16, &str)] = &[
     (0x26, "Up Arrow Key"), (0x27, "Right Arrow Key"), (0x28, "Down Arrow Key"), (0x2c, "Print Screen Key"), (0x2d, "Insert Key"),
     (0x2e, "Delete Key"), (0x5b, "Windows Key"), (0x5c, "Right Windows Key"), (0x90, "Num Lock Key"), (0x91, "Scroll Lock Key"), (0xa0, "Shift Key"),
     (0xa1, "Right Shift Key"), (0xa2, "Control Key"), (0xa3, "Right Control Key"), (0xa4, "Alt Key"), (0xa5, "Right Alt Key"), (0xad, "Mute Key"),
-    // Without a side, as Aurora's own templates have them.
+    // Without a side, as Altess's own templates have them.
     (0x10, "Shift Key"), (0x11, "Control Key"), (0x12, "Alt Key"),
     (0xae, "Volume Down Key"), (0xaf, "Volume Up Key"), (0xb0, "Next Key"), (0xb1, "Prev Key"), (0xb2, "Stop Key"), (0xb3, "Play Key"),
 ];
@@ -982,7 +982,7 @@ impl Open {
                         let functions = |vk: u16| (0x70..=0x87).contains(&vk);
                         let numpad = |vk: u16| (0x60..=0x6f).contains(&vk) || vk == 0x90;
                         let media = |vk: u16| (0xad..=0xb3).contains(&vk);
-                        // The three without a side are what an older Aurora wrote.
+                        // The three without a side are what an older Altess wrote.
                         let rest = |vk: u16| !(letters(vk) || digits(vk) || functions(vk) || numpad(vk) || media(vk) || (0x10..=0x12).contains(&vk));
                         for (title, list) in [("", of(&letters)), ("", of(&digits)), ("", of(&rest)), ("", of(&functions)), (t!("Numpad|layout"), of(&numpad)), (t!("Media|layout"), of(&media))] {
                             if !title.is_empty() {

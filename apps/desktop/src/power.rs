@@ -80,7 +80,7 @@ mod imp {
     fn answer<T: Send + 'static>(ctx: &egui::Context, work: impl Future<Output = T> + Send + 'static) -> mpsc::Receiver<T> {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("aurora-power".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("altess-power".into()).spawn(move || {
             match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => _ = tx.send(rt.block_on(work)),
                 Err(e) => tracing::warn!("the system can't be asked: {e}"),

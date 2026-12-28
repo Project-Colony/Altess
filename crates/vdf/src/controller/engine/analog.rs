@@ -6,7 +6,7 @@
 //! the mix of both axes) or hundredths (gyro sensitivity, the slow gyro
 //! speeds, the power of a curve). Where Steam gives no number at all (pixels
 //! for a full stick or a swipe, the shape of a named curve) the constant here
-//! is Aurora's own and says so.
+//! is Altess's own and says so.
 
 use super::super::layout::{Mode, Settings, Source};
 use super::activator::Reading;
@@ -19,9 +19,9 @@ pub(super) const FULL_PULL: f32 = 0.85;
 pub(super) const SOFT_PULL: f32 = 0.18;
 /// Pixels for a full turn of the camera, until the player sets it for a game.
 pub(super) const DOTS_PER_360: f32 = 4000.0;
-/// Pixels a second of a stick that is pushed over, at 100 %. Aurora's own.
+/// Pixels a second of a stick that is pushed over, at 100 %. Altess's own.
 const STICK_SPEED: f32 = 1500.0;
-/// Pixels for a finger that crosses half a trackpad, at 100 %. Aurora's own.
+/// Pixels for a finger that crosses half a trackpad, at 100 %. Altess's own.
 const PAD_SPEED: f32 = 500.0;
 /// Radii as Steam's editor starts with them.
 const DPAD_REST: f32 = 0.3;
@@ -30,7 +30,7 @@ const OUTER_RING: f32 = 25000.0 / 32767.0;
 const TOUCH: f32 = 0.3;
 /// A flick turns the camera over this time.
 const FLICK: Duration = Duration::from_millis(100);
-/// Trackpad widths a second, and degrees a second, that push the stick of `mouse_joystick` all the way. Aurora's own.
+/// Trackpad widths a second, and degrees a second, that push the stick of `mouse_joystick` all the way. Altess's own.
 const PAD_FULL: f32 = 6.0;
 const GYRO_FULL: f32 = 180.0;
 
@@ -432,7 +432,7 @@ impl State {
     fn gyro(&mut self, mode: &Mode, settings: &Settings, dt: f32, pad: &Pad) {
         let down = mask_down(settings, pad).or_else(|| match settings.or("gyro_button", 0.0) as u32 {
             0 => None,
-            // A button that Aurora does not know is never down: a gyro that is always on would turn the camera.
+            // A button that Altess does not know is never down: a gyro that is always on would turn the camera.
             n => Some(gyro_bit(n).is_some_and(|n| bit(n, pad))),
         });
         let was = self.gyro_on;

@@ -361,13 +361,13 @@ fn dead_zones_curves_and_the_other_stick() {
     assert_eq!(right.step(ms(0), &Pad { right: [1.0, 0.0], ..Pad::default() }).pad.right, [1.0, 0.0], "each stick moves its own");
 }
 
-/// A worn stick stays quiet although the layout says nothing of it, in a layout of Steam and in one of an older Aurora.
+/// A worn stick stays quiet although the layout says nothing of it, in a layout of Steam and in one of an older Altess.
 #[test]
 fn a_layout_that_names_no_dead_zone_leaves_it_to_the_player() {
     let sticks = r#""group" { "id" "0" "mode" "joystick_move" } "group" { "id" "1" "mode" "joystick_move" "settings" { "output_joystick" "1" } }
         "group" { "id" "2" "mode" "trigger" "settings" { "output_trigger" "1" } } "group" { "id" "3" "mode" "trigger" "settings" { "output_trigger" "2" } }
         "preset" { "id" "0" "name" "Default" "group_source_bindings" { "0" "joystick active" "1" "right_joystick active" "2" "left_trigger active" "3" "right_trigger active" } }"#;
-    for text in [sticks, r#""aurora_bindings" { "A" "pad B" }"#] {
+    for text in [sticks, r#""altess_bindings" { "A" "pad B" }"#] {
         let doc = LayoutDocument::parse(&format!("\"controller_mappings\" {{ {text} }}")).unwrap();
         let mut e = Engine::new(Arc::new(Layout::read(&doc)), Rest { left: 0.25, right: 0.1, trigger: 0.2 });
         let worn = e.step(ms(0), &Pad { left: [0.2, 0.0], right: [0.0, -0.05], triggers: [0.15, 0.2], ..Pad::default() }).pad;
@@ -697,8 +697,8 @@ fn the_game_chooses_its_sets_and_the_rest_of_the_controller_passes() {
 }
 
 #[test]
-fn single_bindings_of_an_older_aurora_leave_the_rest_of_the_pad() {
-    let mut e = engine(r#""aurora_bindings" { "A" "pad B" "B" "pad A" "LT" "pad RT" "X" "unassigned" "LS ↑" "key_press W" }"#);
+fn single_bindings_of_an_older_altess_leave_the_rest_of_the_pad() {
+    let mut e = engine(r#""altess_bindings" { "A" "pad B" "B" "pad A" "LT" "pad RT" "X" "unassigned" "LS ↑" "key_press W" }"#);
     e.rest = Rest { left: 0.0, right: 0.0, trigger: 0.0 };
     let frame = e.step(ms(0), &Pad { buttons: A | 0x8000 | X | button::GUIDE, triggers: [0.8, 0.0], left: [0.5, 0.9], ..Pad::default() });
     assert_eq!(frame.pad.buttons, 0xa400, "A is B, Y and the guide button stay, X does nothing");

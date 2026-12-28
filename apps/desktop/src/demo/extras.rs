@@ -55,7 +55,7 @@ pub fn agreement(req: &client::download::InstallRequest, agreed: &[String]) -> O
 }
 
 pub fn agreement_text(language: &str) -> client::agreements::Text {
-    let mut content = "[b]End user license agreement[/b]\n\nThis agreement exists only in the demo of Aurora. It has the length and the markup of a real one.\n\n".to_owned();
+    let mut content = "[b]End user license agreement[/b]\n\nThis agreement exists only in the demo of Altess. It has the length and the markup of a real one.\n\n".to_owned();
     for i in 1..=24 {
         content += &format!("[b]{i}. Terms[/b]\n\nYou may plant, water and harvest. You may not sell the cat. Whoever leaves the farm for more than a season finds the fences in the state in which the storms left them. See [url=https://example.com/{i}]article {i}[/url].\n\n");
     }

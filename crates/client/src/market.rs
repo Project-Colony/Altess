@@ -213,7 +213,7 @@ fn new_session_id() -> String {
 }
 
 /// A page of someone else's inventory, from the address Steam's own inventory
-/// page reads. The connection has a service for it (`Econ`), but SteamInRust
+/// page reads. The connection has a service for it (`Econ`), but Altess
 /// reports that it refuses every account except your own, public or not.
 /// A public inventory can be read without a session too.
 pub async fn others_inventory(web: Option<&Web>, steam_id: SteamId, app_id: AppId, context_id: u64, language: &str, start: Option<u64>) -> Result<CEconGetInventoryItemsWithDescriptionsResponse, String> {

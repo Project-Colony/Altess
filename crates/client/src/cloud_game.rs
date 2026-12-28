@@ -16,12 +16,12 @@
 //! | The game closed, or crashed | 5. `GetAppFileChangelist` | None: Steam is told nothing. 5 to 7 are for the next connection. |
 //! | | 6. `BeginAppUploadBatch`, the files, `CompleteAppUploadBatchBlocking` | Only saves that nobody else changed since the last sync. |
 //! | | 7. `SignalAppExitSyncDone` | `uploads_required`: there was something to send. `uploads_completed`: nothing of it is left here. A save that couldn't be fetched is neither. |
-//! | | 8. a batch without saves of the player | Only for the names that older versions of Aurora gave, see [`cloud::tidy`]. |
+//! | | 8. a batch without saves of the player | Only for the names that older versions of Altess gave, see [`cloud::tidy`]. |
 //! | Play, not connected | 4 only | 5 to 7 are for the next connection. |
-//! | Aurora ended before the game | nothing | 5 to 7 at the next sign-in, once the game has closed. |
+//! | Altess ended before the game | nothing | 5 to 7 at the next sign-in, once the game has closed. |
 //!
 //! Who does this depends on the way a game starts. In the official client all
-//! of it is Steam's own work, its questions included, and Aurora says nothing.
+//! of it is Steam's own work, its questions included, and Altess says nothing.
 //! On the windowless host nobody else does it: the engine has the job for
 //! these steps, but only steamui, which the host doesn't load, asks for it.
 //!
@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Steam's number for a PC (`EGamingDeviceType`).
 const DEVICE_PC: i32 = 1;
 
-/// The number by which Steam Cloud knows this copy of Aurora. It stays the
+/// The number by which Steam Cloud knows this copy of Altess. It stays the
 /// same between starts. Steam's own client has one too, a different one: the
 /// two keep separate records of what they have sent.
 pub(crate) fn client_id() -> u64 {
@@ -68,7 +68,7 @@ pub fn machine_name() -> String {
         .or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok())
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "Aurora".into())
+        .unwrap_or_else(|| "Altess".into())
 }
 
 /// Steps 1 to 3 for a game that is about to start. With `mode`
@@ -178,8 +178,8 @@ async fn launch_intent(conn: &Connection, app_id: AppId, play_anyway: bool) -> (
     }
 }
 
-/// Whether an operation is of this computer, by another client than Aurora.
-// shortcut: two PCs with the same name aren't told apart; compare Steam's own client id once Aurora can read it.
+/// Whether an operation is of this computer, by another client than Altess.
+// shortcut: two PCs with the same name aren't told apart; compare Steam's own client id once Altess can read it.
 fn on_this_computer(o: &CCloudPendingRemoteOperation) -> bool {
     o.device_type() == DEVICE_PC && o.machine_name().eq_ignore_ascii_case(&machine_name())
 }

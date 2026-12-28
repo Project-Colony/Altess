@@ -148,7 +148,7 @@ impl Extension for Plugins {
         Manifest {
             id: "plugins",
             name: "Plugin host",
-            author: "Aurora",
+            author: "Altess",
             description: "Runs sandboxed user plugins from your plugins folder",
             core: true,
             ..Manifest::DEFAULT

@@ -119,7 +119,7 @@ pub struct Shot {
 }
 
 impl Shot {
-    /// Its game when that is one of Steam's. The numbers that Steam and Aurora
+    /// Its game when that is one of Steam's. The numbers that Steam and Altess
     /// make up for other games have the highest bit set, or are longer. The
     /// overlay takes 0 when it doesn't know the game.
     pub fn app(&self) -> Option<AppId> {
@@ -356,7 +356,7 @@ mod tests {
 
     fn fake(list: Option<&str>) -> Fake {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!("aurora-shots-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let root = std::env::temp_dir().join(format!("altess-shots-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = fs::remove_dir_all(&root);
         let dir = folder(&root, ME).join("440/screenshots");
         fs::create_dir_all(dir.join("thumbnails")).unwrap();

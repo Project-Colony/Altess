@@ -193,7 +193,7 @@ fn part(name: &str, tag: &str, inside: Vec<Part>, nested: bool, out: &mut Vec<Pa
     let words = plain(&inside).trim().to_owned();
     let number = |key: &str| attr(tag, key).and_then(|v| v.trim().parse::<i64>().ok());
     let value = || attr(tag, tag.get(..name.len())?).filter(|v| !v.is_empty());
-    // Something with a card in Steam, which Aurora shows by its address.
+    // Something with a card in Steam, which Altess shows by its address.
     let address = || attr(tag, "url").filter(|u| words.is_empty() && u.starts_with("http")).map(|url| Part::Link { text: url.clone(), url });
     let part = match name {
         "emoticon" => emoticon_name(&words).map(|n| Part::Emoticon(n.to_owned())),

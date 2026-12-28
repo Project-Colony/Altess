@@ -1,7 +1,7 @@
 //! A game on another computer of the account: the arrow beside the main button
 //! with its list, what that button does there, and the questions before
 //! something is asked of that computer. Playing a game from there is not
-//! offered: Aurora can't show the picture of another computer.
+//! offered: Altess can't show the picture of another computer.
 
 use super::*;
 use crate::builtin::library::steam::dialogs::product;
@@ -16,7 +16,7 @@ const NAME: usize = 14;
 /// What this view remembers between frames.
 #[derive(Default)]
 pub(super) struct State {
-    /// The computer that was picked for a game, until Aurora ends.
+    /// The computer that was picked for a game, until Altess ends.
     chosen: HashMap<AppId, u64>,
     /// What waits for the player's yes. The game is named also when all
     /// downloads are meant.

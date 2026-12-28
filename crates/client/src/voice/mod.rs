@@ -32,7 +32,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const RING_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long somebody may be alone in a call without a word. Steam's client looks
 /// at the keyboard and the mouse instead of the others, for the same hour.
-/// shortcut: Aurora does not know when the player last did something in another
+/// shortcut: Altess does not know when the player last did something in another
 /// program. When it does, go by that, also with others in the call.
 const ALONE_TIMEOUT: Duration = Duration::from_secs(3600);
 /// Right after joining a channel, Steam names everybody who was there before.
@@ -447,7 +447,7 @@ impl Runner {
                     let offer = link.offer();
                     self.link = Some(link);
                     self.later(g, CONNECT_TIMEOUT, Input::ConnectTimeout);
-                    let req = CWebRtcClientInitiateWebRtcConnectionRequest { sdp: Some(offer), browser_name: Some("Aurora".to_string()), browser_version: Some(env!("CARGO_PKG_VERSION").to_string()) };
+                    let req = CWebRtcClientInitiateWebRtcConnectionRequest { sdp: Some(offer), browser_name: Some("Altess".to_string()), browser_version: Some(env!("CARGO_PKG_VERSION").to_string()) };
                     self.ask(g, "WebRTCClient.InitiateWebRTCConnection#1", req, |r: Result<CWebRtcClientInitiateWebRtcConnectionResponse, Refusal>| Reply::Offer(r.map(|a| a.remote_description().to_string())));
                 }
                 Action::StartEngine { answer } => {
@@ -486,7 +486,7 @@ impl Runner {
                         ip_webrtc_client: Some(s.client_ip),
                         port_webrtc_client: Some(s.client_port),
                         ssrc_my_sending_stream: Some(s.ssrc),
-                        user_agent: Some(concat!("Aurora/", env!("CARGO_PKG_VERSION")).to_string()),
+                        user_agent: Some(concat!("Altess/", env!("CARGO_PKG_VERSION")).to_string()),
                         has_audio_worklets_support: Some(false),
                         has_webrtc_data_channel: Some(false),
                         accepts_webrtc_video: Some(false),

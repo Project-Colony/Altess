@@ -9,8 +9,8 @@
 //! - `clips/<clip>/`: a stretch that somebody kept, with folders `video` and
 //!   `timelines` of its own and a `clip.pb` that says what belongs to it.
 //!
-//! Aurora only reads there, and deletes what the player asks to delete. The
-//! clips that Aurora makes have the same form in a folder of its own, because
+//! Altess only reads there, and deletes what the player asks to delete. The
+//! clips that Altess makes have the same form in a folder of its own, because
 //! Steam lists only those it made itself.
 //!
 //! Names that are written in one of these files are never followed out of the
@@ -753,7 +753,7 @@ fn timeline(text: &str) -> Result<(Timeline, Option<u64>, u64), String> {
 
 // ---------- the lists ----------
 
-/// The recordings in Steam's folder or in Aurora's own, the newest first.
+/// The recordings in Steam's folder or in Altess's own, the newest first.
 pub fn list(dir: &Path) -> Vec<Recording> {
     let mut out: Vec<Recording> = background(dir);
     out.extend(folders(&dir.join("clips")).into_iter().map(|(id, dir)| clip(&id, &dir)));
@@ -911,7 +911,7 @@ fn clip_session(dir: &Path, line: &CGameRecordingTimelineMetadata, skip: u64, un
 // ---------- new clips, and deleting ----------
 
 /// Keeps what lies between two times of the whole time line as a clip in
-/// `into`, a folder of Aurora. The pieces are copied as they are, so the first
+/// `into`, a folder of Altess. The pieces are copied as they are, so the first
 /// one can begin a little earlier; the clip knows where it starts. Returns its
 /// folder.
 pub fn save_clip(from: &Recording, start: u64, end: u64, into: &Path, name: &str, now: u64) -> Result<PathBuf, String> {
@@ -1097,7 +1097,7 @@ mod tests {
     impl Root {
         fn new() -> Self {
             static NEXT: AtomicU32 = AtomicU32::new(0);
-            let dir = std::env::temp_dir().join(format!("aurora-recordings-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let dir = std::env::temp_dir().join(format!("altess-recordings-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::create_dir_all(dir.join("timelines")).unwrap();
             Self(dir)
         }

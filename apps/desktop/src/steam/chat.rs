@@ -71,7 +71,7 @@ pub struct State {
     /// The chat in front is read, see [`State::reads`].
     read: bool,
     /// Who may write although they are no friends. Steam keeps it for a day.
-    /// shortcut: ours ends with Aurora; when that disturbs, save it with its time.
+    /// shortcut: ours ends with Altess; when that disturbs, save it with its time.
     allowed: HashSet<SteamId>,
     /// The dialog for a group chat that begins in the chat with a friend.
     start: GroupUiState,
@@ -81,7 +81,7 @@ pub struct State {
 impl State {
     /// Whether new messages of the chat in front are seen when they come: the
     /// window has the keyboard and the chat is scrolled to its end. Steam also
-    /// looks at how long the player has done nothing; Aurora does not know it.
+    /// looks at how long the player has done nothing; Altess does not know it.
     pub fn reads(&self, ctx: &egui::Context) -> bool {
         // A window that is covered draws no frame in which it could notice this.
         self.read && ctx.input(|i| i.raw.viewports.get(&window_id()).is_none_or(|v| v.focused != Some(false)))
@@ -992,7 +992,7 @@ impl<'a> Said<'a> {
         }
     }
 
-    /// Markup that Aurora does not draw leaves a message without anything.
+    /// Markup that Altess does not draw leaves a message without anything.
     fn is_empty(&self) -> bool {
         self.parts.is_empty() && self.media.is_empty() && self.invite.is_none() && self.group_invite.is_none() && !self.deleted
     }
@@ -1548,7 +1548,7 @@ fn group_header(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup
     if button(ui, "group-invite", tip, glyphs::ADD_PERSON, may_invite) {
         ui_state.modal = Some(GroupModal::invite(g.id, ui_state.chat_id));
     }
-    // Steam opens a page with the kinds of notifications. Aurora knows on and off.
+    // Steam opens a page with the kinds of notifications. Altess knows on and off.
     let tip = if g.unread_muted { t!("Unmute notifications") } else { t!("Mute notifications") };
     if button(ui, "group-notifications", tip, if g.unread_muted { glyphs::BELL_OFF } else { glyphs::BELL }, true) {
         client.send(Command::SetGroupNotificationPrefs { group_id: g.id, unread_muted: !g.unread_muted, desktop_level: Some(g.desktop_notification_level) });
@@ -1904,7 +1904,7 @@ mod tests {
         // Steam removed me from the group: the chat after it comes to the front.
         follow(&mut tabs, &mut front, false, |_| false);
         assert_eq!((&tabs[..], front), (&[Friend(1), Friend(2)][..], Some(Friend(2))));
-        // Chosen elsewhere, for instance in Aurora's own list before the theme
+        // Chosen elsewhere, for instance in Altess's own list before the theme
         // changed: it counts only while the list is open.
         front = Some(Friend(9));
         follow(&mut tabs, &mut front, false, |_| true);

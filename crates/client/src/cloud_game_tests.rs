@@ -295,7 +295,7 @@ impl Pc {
         (commands, events, session)
     }
 
-    /// Aurora ends, however the game is doing, and starts again.
+    /// Altess ends, however the game is doing, and starts again.
     async fn restart(&mut self) {
         self.session.abort();
         let _ = (&mut self.session).await;
@@ -517,12 +517,12 @@ async fn a_game_that_crashes_is_settled_like_one_that_ends() {
 }
 
 #[tokio::test]
-async fn a_game_that_outlives_aurora_is_settled_at_the_next_start() {
+async fn a_game_that_outlives_altess_is_settled_at_the_next_start() {
     let mut pc = Pc::new(3, true).await;
     pc.play(pc.launch(Default::default())).await;
     assert_eq!(pc.calls(), BEFORE);
     pc.restart().await;
-    // Aurora is back and has its library, but the game still runs.
+    // Altess is back and has its library, but the game still runs.
     pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
     pc.save("half");
     tokio::time::sleep(Duration::from_millis(5500)).await;
@@ -548,7 +548,7 @@ async fn without_a_connection_the_game_starts_and_steam_hears_of_it_later() {
 }
 
 #[tokio::test]
-async fn a_game_started_offline_that_outlives_aurora_is_settled_too() {
+async fn a_game_started_offline_that_outlives_altess_is_settled_too() {
     let mut pc = Pc::new(14, false).await;
     pc.play(pc.launch(Default::default())).await;
     pc.restart().await;
@@ -664,7 +664,7 @@ async fn a_start_waits_for_the_saves_of_the_last_run() {
     let again = [pc.launch(Default::default()), Command::LaunchWithoutCloud { app_id: pc.app, install_dir: pc.game.clone(), args: Default::default() }];
     for ((command, save), intent) in again.into_iter().zip(["one", "two"]).zip(intents) {
         pc.end(save, "");
-        // As when Aurora starts a game again through Steam's engine.
+        // As when Altess starts a game again through Steam's engine.
         pc.stopped().await;
         assert!(matches!(pc.play(command).await, Start::Runs));
         while !pc.steam.lock().unwrap().calls.iter().any(|c| c == intent) {
@@ -674,7 +674,7 @@ async fn a_start_waits_for_the_saves_of_the_last_run() {
         assert_eq!(calls[..6], UPLOADED, "the last run is settled first");
         assert_eq!(calls.last().unwrap(), intent);
         assert!(pc.cloud_has(save));
-        assert_eq!(offline::cloud_open(pc.me).len(), 1, "a crash of Aurora now doesn't lose the new run");
+        assert_eq!(offline::cloud_open(pc.me).len(), 1, "a crash of Altess now doesn't lose the new run");
     }
     pc.end("three", "");
 }
@@ -775,7 +775,7 @@ async fn a_conflict_closes_the_session_and_its_answer_opens_it_again() {
 
     assert_eq!(offline::cloud_pending(pc.me).len(), 1, "a save that Steam waits for is sent later in any case");
 
-    // While the question is open, the other computer sends yet another save. Aurora sees it when the page of the
+    // While the question is open, the other computer sends yet another save. Altess sees it when the page of the
     // game looks at the cloud, and when it tries the waiting upload again.
     pc.steam.lock().unwrap().put(b"newer");
     pc.commands.send(pc.sync(cloud::Mode::Check, None, None)).unwrap();
@@ -910,7 +910,7 @@ async fn a_game_that_runs_is_not_moved() {
     let (mut pc, _, to) = Pc::in_a_library(30).await;
     pc.play(pc.launch(Default::default())).await;
     assert_eq!(pc.moved(&to).await.unwrap_err(), RUNS);
-    // Aurora ends and starts again. The game doesn't.
+    // Altess ends and starts again. The game doesn't.
     pc.restart().await;
     pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
     assert_eq!(pc.moved(&to).await.unwrap_err(), RUNS);
@@ -1066,7 +1066,7 @@ fn this_computer_keeps_its_id() {
 
 /// A game whose saves are in a folder named after the account, with room for
 /// `most` files in the cloud. Returns the folder and the names of the two saves,
-/// each as Steam has it and as Aurora up to 1.0.0-rc8 sent it.
+/// each as Steam has it and as Altess up to 1.0.0-rc8 sent it.
 fn with_a_folder_per_account(pc: &Pc, most: u32) -> (cloud::Target, PathBuf, [String; 2], [String; 2]) {
     let rule = SaveRule { root: "GameInstall".into(), path: "saves/{64BitSteamID}".into(), pattern: "*.sav".into(), recursive: false };
     let config = CloudConfig { max_files: most, save_files: vec![rule], ..Default::default() };
@@ -1347,7 +1347,7 @@ async fn nobody_waits_for_second_copies() {
 }
 
 #[tokio::test]
-async fn the_record_of_an_older_aurora_counts() {
+async fn the_record_of_an_older_altess_counts() {
     // Only this PC has changed the save, or only the other one.
     for (number, here, there) in [(56, "two", "one"), (57, "one", "two")] {
         let pc = Pc::new(number, false).await;

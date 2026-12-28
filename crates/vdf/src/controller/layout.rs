@@ -107,8 +107,8 @@ modes! {
     GyroToMouse => "gyro_to_mouse",
     GyroToJoystick => "gyro_to_joystick",
     GyroToDeflection => "gyro_to_joystick_deflection",
-    // Single directions of a stick beside its own movement: the layouts of an older Aurora.
-    Directions => "aurora_directions",
+    // Single directions of a stick beside its own movement: the layouts of an older Altess.
+    Directions => "altess_directions",
 }
 
 impl Mode {
@@ -254,7 +254,7 @@ pub struct Layout {
     pub sets: Vec<ActionSet>,
     /// The game reads actions of its own. What the layout does not bind reaches it as it is.
     pub native: bool,
-    /// What the file holds and Aurora does not carry out, each name once.
+    /// What the file holds and Altess does not carry out, each name once.
     pub unknown: BTreeSet<String>,
 }
 
@@ -406,7 +406,7 @@ impl Layout {
         }
     }
 
-    /// The single bindings of an older Aurora: each takes the place of what the first set has on that part.
+    /// The single bindings of an older Altess: each takes the place of what the first set has on that part.
     fn overrides(&mut self, doc: &LayoutDocument) {
         use super::Control::{LeftStick, RightStick};
         for (control, output) in doc.overrides() {
@@ -420,7 +420,7 @@ impl Layout {
                 Some(at) => self.groups[self.sets[0].active[at].1].clone(),
                 None => Group { id: String::new(), mode: Mode::usual(source), settings: Settings::default(), inputs: Vec::new(), actions: Vec::new() },
             };
-            group.id = format!("aurora {}", source.name());
+            group.id = format!("altess {}", source.name());
             if input.is_empty() {
                 let stick = |right: bool| Settings(vec![("output_joystick".into(), u8::from(right).to_string())]);
                 (group.mode, group.settings) = match output {
@@ -451,9 +451,9 @@ impl Layout {
     }
 
     /// A layout of Steam says everything the game gets. Actions of the game's own and the single
-    /// bindings of an older Aurora leave the rest of the controller as it is.
+    /// bindings of an older Altess leave the rest of the controller as it is.
     pub fn says_all(&self) -> bool {
-        !self.native && self.sets.iter().any(|s| s.active.iter().any(|(_, g)| !self.groups[*g].id.starts_with("aurora ")))
+        !self.native && self.sets.iter().any(|s| s.active.iter().any(|(_, g)| !self.groups[*g].id.starts_with("altess ")))
     }
 
     /// The number of the action set or layer with this name.
@@ -542,8 +542,8 @@ mod tests {
     }
 
     #[test]
-    fn the_layouts_of_an_older_aurora_still_bind_their_parts() {
-        let l = layout(r#""aurora_bindings" { "A" "key_press VK_57" "Right stick" "mouse_move" "LS ↑" "key_press W" }"#);
+    fn the_layouts_of_an_older_altess_still_bind_their_parts() {
+        let l = layout(r#""altess_bindings" { "A" "key_press VK_57" "Right stick" "mouse_move" "LS ↑" "key_press W" }"#);
         assert_eq!(l.sets[0].active.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [Source::Diamond, Source::RightStick, Source::LeftStick]);
         assert_eq!(l.groups[1].mode, Mode::JoystickMouse);
         assert_eq!(l.groups[2].inputs[0].name, "dpad_north");

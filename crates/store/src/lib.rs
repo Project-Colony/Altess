@@ -160,7 +160,7 @@ pub enum System {
 }
 
 impl System {
-    /// The one Aurora runs on.
+    /// The one Altess runs on.
     pub const HERE: System = if cfg!(windows) {
         System::Windows
     } else if cfg!(target_os = "macos") {
@@ -201,7 +201,7 @@ impl StoreClient {
     pub fn new(country: &str, language: &str) -> Self {
         static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
             reqwest::Client::builder()
-                .user_agent(concat!("Aurora/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("Altess/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .expect("http client")
         });

@@ -3,7 +3,7 @@
 //! `controller_editor.rs`. A child module of the library.
 //!
 //! Files of Steam and of games are only read. The first change makes a copy in
-//! Aurora's own folder, and every change is written there at once, as Steam
+//! Altess's own folder, and every change is written there at once, as Steam
 //! saves what one edits.
 //!
 //! shortcut: one window, which goes over to the game that was asked for last,
@@ -398,7 +398,7 @@ impl Open {
                 View::Recommended => self.recommended_page(ui),
                 View::Mine => self.my_page(ui, ctx),
                 View::Templates => {
-                    s::note(ui, t!("Layouts created by Valve and Aurora"));
+                    s::note(ui, t!("Layouts created by Valve and Altess"));
                     self.list_of(ui, |o| *o == BindingOrigin::Template);
                 }
                 View::Community => self.community_page(ui, ctx),
@@ -487,7 +487,7 @@ impl Open {
                     ui.close();
                 }
                 s::menu_line(ui);
-                if line(ui, true, t!("Browse Aurora's layout folder")) {
+                if line(ui, true, t!("Browse Altess's layout folder")) {
                     let dir = client::managed_bindings_dir(account(ctx), self.app);
                     let _ = std::fs::create_dir_all(&dir);
                     local::open_folder(&dir);
@@ -512,7 +512,7 @@ impl Open {
 
     fn my_page(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
         let mine = |o: &BindingOrigin| matches!(o, BindingOrigin::Custom | BindingOrigin::UserFile | BindingOrigin::UserWorkshop(_) | BindingOrigin::CustomFile);
-        if s::setting(ui, t!("Layout from a file"), t!("A .vdf file that Steam or Aurora exported. It is read where it is."), |ui| s::card_button(ui, t!("Browse…"))).clicked()
+        if s::setting(ui, t!("Layout from a file"), t!("A .vdf file that Steam or Altess exported. It is read where it is."), |ui| s::card_button(ui, t!("Browse…"))).clicked()
             && let Some(path) = rfd::FileDialog::new().add_filter("Steam Input VDF", &["vdf"]).pick_file()
         {
             if client::read_layout(&path).is_ok() {
@@ -701,7 +701,7 @@ impl Open {
                     detail(ui, t!("Layout ID"), &id.unwrap_or_default());
                     detail(ui, t!("File|layout"), &path.unwrap_or_default());
                     let unknown = self.document().map(Compiled::read).unwrap_or_default().unknown;
-                    detail(ui, t!("Aurora does not carry out"), &unknown.into_iter().collect::<Vec<_>>().join(", "));
+                    detail(ui, t!("Altess does not carry out"), &unknown.into_iter().collect::<Vec<_>>().join(", "));
                 });
                 s::dialog_buttons(ui, &[(t!("Close"), Look::Grey, true)])
             });
@@ -722,7 +722,7 @@ fn detail(ui: &mut Ui, name: &str, value: &str) {
 fn readable(mut doc: LayoutDocument, choice: &BindingChoice) -> LayoutDocument {
     doc.modernize();
     doc.speak(i18n::language().steam_name());
-    // Aurora's own templates name themselves in English only.
+    // Altess's own templates name themselves in English only.
     if matches!(choice, BindingChoice::Template(client::TemplateChoice::BuiltIn(_))) && let Some(title) = doc.title().map(i18n::tr_dyn) {
         doc.set_title(&title);
     }

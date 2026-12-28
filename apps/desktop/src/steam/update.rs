@@ -1,5 +1,5 @@
 //! The banner over the bottom bar that a new version is ready, and the updates
-//! of Aurora in the settings. A child module of `updater`.
+//! of Altess in the settings. A child module of `updater`.
 
 use super::*;
 use crate::steam::shell;
@@ -7,7 +7,7 @@ use egui::{Color32, CornerRadius, Galley, Rect, Stroke, UiBuilder, Vec2, pos2, v
 use ui::steam_style::{self as s, hex};
 
 /// In place of `updater::window`: the main window has the banner. The sign-in
-/// window and Big Picture have no place for it and keep Aurora's notice.
+/// window and Big Picture have no place for it and keep Altess's notice.
 pub(super) fn window(app: &mut SteamApp, _ctx: &egui::Context) -> bool {
     app.state.phase == client::state::Phase::LoggedIn && !app.bigpicture.active
 }
@@ -37,20 +37,20 @@ fn describe(status: &Status) -> Option<Banner> {
     let later = (t!("Later"), Act::Close, true);
     let close = (t!("Close"), Act::Close, true);
     let say = |title: String, line: &str, buttons| Banner { title, line: line.into(), part: None, busy: false, wrong: false, buttons };
-    let named = |r: &Release| t!("Aurora {v} - <1>View patch notes</1>", v = r.version);
+    let named = |r: &Release| t!("Altess {v} - <1>View patch notes</1>", v = r.version);
     Some(match status {
         Status::Idle => return None,
         Status::Checking => Banner { busy: true, ..say(t!("Checking for updates…").into(), "", vec![close]) },
-        Status::UpToDate(false) => say(t!("Your Aurora client is already up to date ({v}).", v = env!("CARGO_PKG_VERSION")), "", vec![close]),
-        Status::UpToDate(true) => say(t!("Your Aurora is already up to date ({v}) - <1>View patch notes</1>", v = env!("CARGO_PKG_VERSION")), "", vec![close]),
-        Status::Available(r) => say(named(r), t!("An Aurora update is available. Would you like to download it?"), vec![(t!("Download"), Act::Download, true), later]),
+        Status::UpToDate(false) => say(t!("Your Altess client is already up to date ({v}).", v = env!("CARGO_PKG_VERSION")), "", vec![close]),
+        Status::UpToDate(true) => say(t!("Your Altess is already up to date ({v}) - <1>View patch notes</1>", v = env!("CARGO_PKG_VERSION")), "", vec![close]),
+        Status::Available(r) => say(named(r), t!("An Altess update is available. Would you like to download it?"), vec![(t!("Download"), Act::Download, true), later]),
         Status::Downloading(_, part) => {
-            Banner { part: Some(part.clamp(0.0, 1.0)), ..say(t!("Downloading the Aurora update").into(), "", vec![(t!("Apply and restart Aurora"), Act::Restart, false), later]) }
+            Banner { part: Some(part.clamp(0.0, 1.0)), ..say(t!("Downloading the Altess update").into(), "", vec![(t!("Apply and restart Altess"), Act::Restart, false), later]) }
         }
         Status::Ready(r, ..) => {
-            say(named(r), t!("An Aurora update has been downloaded. Would you like to restart Aurora now to apply the update?"), vec![(t!("Apply and restart Aurora"), Act::Restart, true), later])
+            say(named(r), t!("An Altess update has been downloaded. Would you like to restart Altess now to apply the update?"), vec![(t!("Apply and restart Altess"), Act::Restart, true), later])
         }
-        Status::Failed(e) => Banner { wrong: true, ..say(t!("Something went wrong with the Aurora update").into(), e, vec![(t!("Try again"), Act::Retry, true), close]) },
+        Status::Failed(e) => Banner { wrong: true, ..say(t!("Something went wrong with the Altess update").into(), e, vec![(t!("Try again"), Act::Retry, true), close]) },
     })
 }
 
@@ -226,7 +226,7 @@ fn notes_dialog(app: &SteamApp, ctx: &egui::Context, status: &Status) -> bool {
     };
     let modal = w::modal(ctx, egui::Id::unique("steam-update-notes")).show(ctx, |ui| {
         ui.set_width(s::dialog_width(ui.ctx(), 600.0));
-        s::dialog_title(ui, &t!("Aurora {v} is available", v = release.version), false);
+        s::dialog_title(ui, &t!("Altess {v} is available", v = release.version), false);
         s::dialog_text(ui, &t!("You have {v}", v = env!("CARGO_PKG_VERSION")));
         ui.add_space(8.0);
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| notes(ui, &app.prefs.theme, &release.notes));
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(acts(Status::Downloading(release(), 0.1)), [(Act::Restart, false), (Act::Close, true)]);
         assert_eq!(acts(Status::Ready(release(), PathBuf::new(), String::new())), [(Act::Restart, true), (Act::Close, true)]);
         assert_eq!(acts(Status::Failed("no".into())), [(Act::Retry, true), (Act::Close, true)]);
-        assert_eq!(parts("Aurora 2 - <1>notes</1>."), ("Aurora 2 - ", "notes", "."));
+        assert_eq!(parts("Altess 2 - <1>notes</1>."), ("Altess 2 - ", "notes", "."));
         assert_eq!(parts("Checking"), ("Checking", "", ""));
         // Without a release of this version there is no page to open.
         assert_eq!([true, false].map(|page| !parts(&describe(&Status::UpToDate(page)).unwrap().title).1.is_empty()), [true, false]);

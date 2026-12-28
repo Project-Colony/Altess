@@ -2,9 +2,9 @@
 //! `builtin::settings`. Pages that need the private state of another built-in
 //! page are child modules of that one: `settings_downloads.rs`,
 //! `settings_family.rs`, `settings_library.rs`, `settings_plugins.rs`,
-//! `settings_store.rs` and, for the updates of Aurora, `update.rs`.
+//! `settings_store.rs` and, for the updates of Altess, `update.rs`.
 //!
-//! Steam's pages come first, in its order. What only Aurora has stands after
+//! Steam's pages come first, in its order. What only Altess has stands after
 //! Steam's settings of a page, or on a page at the end of the list.
 
 use super::*;
@@ -88,7 +88,7 @@ impl Settings {
     /// `settings_window.rs`; the overlay in a game shows them without it.
     pub(crate) fn steam_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
         let list = entries();
-        if let Some(section) = window::list(ui, t!("Aurora Settings"), &list, self.section) {
+        if let Some(section) = window::list(ui, t!("Altess Settings"), &list, self.section) {
             self.section = section;
             self.acct.open(AccountView::Home);
         }
@@ -303,7 +303,7 @@ fn friends(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags) {
         let labels: Vec<(Option<model::PersonaState>, String)> =
             std::iter::once(None).chain(model::PersonaState::SELECTABLE.map(Some)).map(|state| (state, startup_status_label(state))).collect();
         let options: Vec<_> = labels.iter().map(|(state, label)| (*state, label.as_str())).collect();
-        s::setting(ui, t!("Status when Aurora starts"), t!("With Invisible, friends see you as offline, and you can still chat."), |ui| {
+        s::setting(ui, t!("Status when Altess starts"), t!("With Invisible, friends see you as offline, and you can still chat."), |ui| {
             s::choose(ui, &mut f.startup_status, &options)
         });
     });
@@ -363,7 +363,7 @@ fn security(ui: &mut Ui, ctx: &mut Ctx, pages: &mut AccountPages) {
 fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Option<bool>) {
     let mut language = i18n::language();
     let languages = i18n::Lang::ALL.map(|l| (l, l.native_name()));
-    if s::setting(ui, t!("Aurora Language"), t!("Select the language you want Aurora to use"), |ui| s::choose(ui, &mut language, &languages)) {
+    if s::setting(ui, t!("Altess Language"), t!("Select the language you want Altess to use"), |ui| s::choose(ui, &mut language, &languages)) {
         ctx.act(Action::SetLanguage(language.code().into()));
     }
     #[cfg(target_os = "linux")]
@@ -371,7 +371,7 @@ fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Opti
         use crate::desktop_entry::{autostart, set_autostart};
         let was = autostart();
         let (mut on, mut tray) = (was.is_some(), was.unwrap_or_default());
-        s::setting_switch(ui, t!("Run Aurora when my computer starts"), t!("Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting."), &mut on);
+        s::setting_switch(ui, t!("Run Altess when my computer starts"), t!("Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting."), &mut on);
         if on {
             s::setting_switch(ui, t!("Start in the tray"), t!("The window stays closed until you open it from the tray icon."), &mut tray);
         }
@@ -381,12 +381,12 @@ fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Opti
         }
     }
     edit(flags, |f| {
-        s::setting_switch(ui, t!("Start Aurora in Big Picture Mode"), "", &mut f.bigpicture_start);
-        s::setting_switch(ui, t!("Ask which account to use each time Aurora starts"), "", &mut f.ask_account);
-        s::setting_switch(ui, t!("Close to tray"), t!("Keep Aurora running in the system tray when you close the window."), &mut f.close_to_tray);
-        s::setting_switch(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
+        s::setting_switch(ui, t!("Start Altess in Big Picture Mode"), "", &mut f.bigpicture_start);
+        s::setting_switch(ui, t!("Ask which account to use each time Altess starts"), "", &mut f.ask_account);
+        s::setting_switch(ui, t!("Close to tray"), t!("Keep Altess running in the system tray when you close the window."), &mut f.close_to_tray);
+        s::setting_switch(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Altess's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
-        s::setting_switch(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        s::setting_switch(ui, t!("Open Steam's web pages in Altess"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
     });
     #[cfg(target_os = "linux")]
     let can_handle = crate::desktop_entry::supported();
@@ -408,8 +408,8 @@ fn cloud(ui: &mut Ui, flags: &SharedFlags) {
 fn in_game(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, ask: &mut Option<Ask>) {
     let usual = OverlayKeys::default();
     edit(flags, |f| {
-        s::group_title(ui, t!("Aurora Overlay"));
-        s::setting_switch(ui, t!("Enable the Aurora Overlay while in-game"), "", &mut f.overlay_enabled);
+        s::group_title(ui, t!("Altess Overlay"));
+        s::setting_switch(ui, t!("Enable the Altess Overlay while in-game"), "", &mut f.overlay_enabled);
         if key_button(ui, t!("Overlay shortcut key(s)"), f.overlay_keys.overlay) {
             *ask = Some(Ask::new(Which::Overlay, f.overlay_keys));
         }
@@ -487,10 +487,10 @@ fn accessibility(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags) {
 
 fn steam_links(ui: &mut Ui, ctx: &mut Ctx, handler: &mut Option<bool>) {
     let mut on = *handler.get_or_insert_with(crate::links::is_default_handler);
-    let help = t!("Store buttons, desktop shortcuts and links on web pages will open here. A link like steam://rungameid/570 starts the game without asking again. Aurora can't follow some of Steam's links, such as game invites, and says so. Turning it off gives them all back to the official Steam client.");
-    if s::setting_switch(ui, t!("Open steam:// links with Aurora"), help, &mut on) {
+    let help = t!("Store buttons, desktop shortcuts and links on web pages will open here. A link like steam://rungameid/570 starts the game without asking again. Altess can't follow some of Steam's links, such as game invites, and says so. Turning it off gives them all back to the official Steam client.");
+    if s::setting_switch(ui, t!("Open steam:// links with Altess"), help, &mut on) {
         match if on { crate::links::register() } else { crate::links::unregister() } {
-            Ok(()) => ctx.toast(if on { t!("steam:// links now open in Aurora") } else { t!("steam:// links handed back") }),
+            Ok(()) => ctx.toast(if on { t!("steam:// links now open in Altess") } else { t!("steam:// links handed back") }),
             Err(e) => ctx.toast(i18n::tr_dyn(&e)),
         }
         *handler = None;
@@ -520,7 +520,7 @@ fn appearance(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, themes_state: &crate::app::
     // The default look first, then the installed themes.
     let mut activate = None;
     let mut uninstall = None;
-    if theme_row(ui, t!("Default (Aurora)"), &[], t!("Aurora's built-in default interface and layout."), active.is_none(), |_| {}) {
+    if theme_row(ui, t!("Default (Altess)"), &[], t!("Altess's built-in default interface and layout."), active.is_none(), |_| {}) {
         activate = Some(None);
     }
     for theme in &installed {
@@ -568,8 +568,8 @@ fn appearance(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, themes_state: &crate::app::
     theme_options(ui, ctx, themes_state);
 
     s::group_title(ui, t!("Theme files"));
-    if button(ui, t!("Install a theme"), t!("A theme is a .zip or .aurora-theme file."), t!("Install Theme…"))
-        && let Some(file) = rfd::FileDialog::new().add_filter("Aurora Theme", &["zip", "aurora-theme"]).pick_file()
+    if button(ui, t!("Install a theme"), t!("A theme is a .zip or .altess-theme file."), t!("Install Theme…"))
+        && let Some(file) = rfd::FileDialog::new().add_filter("Altess Theme", &["zip", "altess-theme"]).pick_file()
     {
         match themes::install_zip(&file, &dir) {
             Ok(meta) => {
@@ -596,7 +596,7 @@ fn appearance(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, themes_state: &crate::app::
     if s::setting_switch(ui, t!("Reload the active theme when its files change"), "", &mut reload) {
         themes_state.lock().unwrap().hot_reload = reload;
     }
-    if missing && button(ui, t!("Built-in themes"), t!("Some themes that come with Aurora were removed."), t!("Restore|themes")) {
+    if missing && button(ui, t!("Built-in themes"), t!("Some themes that come with Altess were removed."), t!("Restore|themes")) {
         let done = themes_state.lock().unwrap().manager.restore_bundled_themes();
         match done {
             Ok(_) => ctx.act(Action::ReloadThemes),
@@ -682,7 +682,7 @@ fn theme_options(ui: &mut Ui, ctx: &mut Ctx, themes_state: &crate::app::SharedTh
 // ---------- about ----------
 
 fn about(ui: &mut Ui) {
-    s::setting(ui, &format!("Aurora {}", env!("CARGO_PKG_VERSION")), t!("A native Steam client written in Rust."), |_| {});
+    s::setting(ui, &format!("Altess {}", env!("CARGO_PKG_VERSION")), t!("A native Steam client written in Rust."), |_| {});
     crate::updater::steam_settings(ui);
     let dir = client::store::config_dir();
     if button(ui, t!("Data folder"), &dir.display().to_string(), t!("Open")) {
@@ -716,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_has_the_order_of_steam_and_then_auroras_own_pages() {
+    fn the_list_has_the_order_of_steam_and_then_altess_own_pages() {
         let steam = "Account, Friends & Chat, Family, Security, -, Notifications, Interface, Store, Library, Downloads, Storage, Cloud, In Game";
         let compatibility = if cfg!(windows) { "" } else { ", Compatibility" };
         assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, Voice, Remote Play, Music, -, Appearance, Plugins, About"));
@@ -744,7 +744,7 @@ mod tests {
             ui::install_fonts(&egui);
             let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
             theme.apply(&egui);
-            let none = std::path::PathBuf::from("/nonexistent/aurora");
+            let none = std::path::PathBuf::from("/nonexistent/altess");
             let manager = themes::ThemeManager::new(none.clone(), none);
             let themes = std::sync::Arc::new(std::sync::Mutex::new(crate::app::ThemeState { manager, hot_reload: false, last_error: None, dirty: false, revision: 0 }));
             let flags = SharedFlags::default();

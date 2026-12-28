@@ -220,13 +220,13 @@ pub fn update_custom_layout(account: u32, app_id: AppId, id: &LayoutId, doc: &La
     store_layout(account, app_id, "custom", &format!("{}.vdf", id.0), doc)
 }
 
-/// Delete a layout from Aurora's own folder: one of the player, or a copy from the community.
+/// Delete a layout from Altess's own folder: one of the player, or a copy from the community.
 /// Files of Steam and of games are never touched.
 pub fn delete_layout(account: u32, app_id: AppId, choice: &BindingChoice) -> Result<(), String> {
     let (kind, name) = match choice {
         BindingChoice::Custom(id) => ("custom", format!("{}.vdf", id.0)),
         BindingChoice::Community(id) => ("community", format!("{id}.vdf")),
-        _ => return Err("this layout is not Aurora's to delete".into()),
+        _ => return Err("this layout is not Altess's to delete".into()),
     };
     managed(account, app_id, kind, false).and_then(|dir| dir.remove(&name)).map_err(|err| err.to_string())
 }
@@ -238,13 +238,13 @@ pub fn layout_address(choice: &BindingChoice) -> String {
         BindingChoice::LocalFile(path) => path.display().to_string(),
         BindingChoice::Workshop(id) | BindingChoice::Community(id) => format!("workshop://{id}"),
         BindingChoice::Template(TemplateChoice::Installed(name)) => format!("template://{}", name.0),
-        BindingChoice::Template(TemplateChoice::BuiltIn(template)) => format!("template://aurora/{template:?}"),
+        BindingChoice::Template(TemplateChoice::BuiltIn(template)) => format!("template://altess/{template:?}"),
     }
 }
 
-/// The layout behind [`layout_address`]. An address that Aurora did not write leads nowhere.
+/// The layout behind [`layout_address`]. An address that Altess did not write leads nowhere.
 pub fn layout_at(account: u32, app_id: AppId, address: &str) -> Option<BindingChoice> {
-    if let Some(name) = address.strip_prefix("template://aurora/") {
+    if let Some(name) = address.strip_prefix("template://altess/") {
         return BuiltInTemplate::ALL.into_iter().find(|t| format!("{t:?}") == name).map(|t| BindingChoice::Template(TemplateChoice::BuiltIn(t)));
     }
     if let Some(name) = address.strip_prefix("template://") {

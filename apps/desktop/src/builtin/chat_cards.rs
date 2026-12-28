@@ -231,7 +231,7 @@ fn glow(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
 /// The blurred picture of a page behind the left part of its card, which fades to
 /// the right.
 /// shortcut: Steam also makes its colors twice as strong; the blurred copies of
-/// Aurora have the colors of the picture.
+/// Altess have the colors of the picture.
 fn behind(ui: &Ui, card: Rect, image: &str) {
     let place = Rect::from_min_size(card.min - vec2(64.0, 0.0), vec2(card.width() * 0.7, card.height()));
     let Some(texture) = w::blurred_texture(ui, image, place.size()) else { return };
@@ -476,7 +476,7 @@ fn foot_row(ui: &Ui, t: &Theme, look: &Look, foot: Rect, known: Option<&Details>
 
 /// The screenshots at the right: a large one, and three small ones that take its
 /// place while the pointer is on them.
-/// shortcut: Steam plays the trailer there first; the store's answer that Aurora
+/// shortcut: Steam plays the trailer there first; the store's answer that Altess
 /// reads has no trailers. When it gets them, put the first one in front.
 #[allow(clippy::too_many_arguments)]
 fn pictures(ui: &Ui, t: &Theme, id: Id, place: Rect, high: f32, with_small: bool, known: &Details, open: &mut bool) {
@@ -582,7 +582,7 @@ fn page(ui: &mut Ui, t: &Theme, card: &Card) -> Response {
 }
 
 /// A file of the community: its picture as wide as the card, title and words.
-/// shortcut: Steam also shows the votes there and takes one. Aurora has them on
+/// shortcut: Steam also shows the votes there and takes one. Altess has them on
 /// the page of the file, which the card opens.
 fn file(ui: &mut Ui, t: &Theme, card: &Card) -> Response {
     let look = look(t);

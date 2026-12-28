@@ -28,7 +28,7 @@ pub enum LayoutError {
     MissingMappings,
     #[error("controller layout exceeds its size or binding limits")]
     Limit,
-    #[error("invalid Aurora controller binding")]
+    #[error("invalid Altess controller binding")]
     InvalidBinding,
 }
 
@@ -249,7 +249,7 @@ impl LayoutDocument {
     }
 
     pub fn overrides(&self) -> impl Iterator<Item = (Control, Output)> + '_ {
-        self.mappings().obj("aurora_bindings").into_iter().flat_map(Obj::iter).filter_map(|(name, value)| {
+        self.mappings().obj("altess_bindings").into_iter().flat_map(Obj::iter).filter_map(|(name, value)| {
             Some((Control::named(name)?, Output::parse(value.as_str()?)?))
         })
     }
@@ -377,7 +377,7 @@ pub enum Output {
     /// Look down by the first angle, wait the milliseconds, look up by the second.
     Horizon(i32, u32, i32),
     Screenshot,
-    /// A command that Aurora does not carry out, as the file has it.
+    /// A command that Altess does not carry out, as the file has it.
     Other(String),
 }
 
@@ -445,7 +445,7 @@ impl Output {
         })
     }
 
-    /// Any command: one that Aurora does not know stays as it is written.
+    /// Any command: one that Altess does not know stays as it is written.
     pub fn read(command: &str) -> Self {
         Self::parse(command).unwrap_or_else(|| Self::Other(command.trim().into()))
     }
@@ -508,7 +508,7 @@ mod tests {
             assert_eq!(Output::parse(command).map(|o| o.encode()).as_deref(), Some(command));
         }
         assert_eq!(Output::parse("xinput_button select"), Some(Output::Pad(Control::Back)), "Steam writes both cases");
-        assert_eq!(Output::parse("mouse_button 4"), Output::parse("mouse_button BACK"), "an older Aurora counted them");
+        assert_eq!(Output::parse("mouse_button 4"), Output::parse("mouse_button BACK"), "an older Altess counted them");
         assert_eq!(Output::read("controller_action set_led 1 2 3, , "), Output::Other("controller_action set_led 1 2 3, ,".into()));
         assert_eq!(Output::parse("controller_action CHANGE_PRESET 999999"), None);
     }

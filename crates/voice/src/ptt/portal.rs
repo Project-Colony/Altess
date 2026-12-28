@@ -53,15 +53,15 @@ async fn run(symbol: &str, state: &KeyState) -> zbus::Result<()> {
     let portal = Proxy::new(&conn, PORTAL, PATH, SHORTCUTS).await?;
     let mut signals = portal.receive_all_signals().await?;
 
-    let options = Options::from([("handle_token", "aurora_session".into()), ("session_handle_token", "aurora_voice".into())]);
-    let answer = ask(&conn, &portal, "aurora_session", "CreateSession", &(options,)).await?;
+    let options = Options::from([("handle_token", "altess_session".into()), ("session_handle_token", "altess_voice".into())]);
+    let answer = ask(&conn, &portal, "altess_session", "CreateSession", &(options,)).await?;
     // It is a string by mistake of the interface, and has to stay one.
     let session = answer.get("session_handle").and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
     let session = ObjectPath::try_from(session)?;
 
     let key = Options::from([("description", i18n::t!("Microphone in voice chat").into()), ("preferred_trigger", symbol.into())]);
-    let options = Options::from([("handle_token", "aurora_bind".into())]);
-    ask(&conn, &portal, "aurora_bind", "BindShortcuts", &(&session, vec![(SHORTCUT, key)], "", options)).await?;
+    let options = Options::from([("handle_token", "altess_bind".into())]);
+    ask(&conn, &portal, "altess_bind", "BindShortcuts", &(&session, vec![(SHORTCUT, key)], "", options)).await?;
 
     while let Some(signal) = signals.next().await {
         let down = match signal.header().member().map(|m| m.as_str()) {

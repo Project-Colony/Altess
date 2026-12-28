@@ -81,7 +81,7 @@ pub fn target(app: AppId, tab: HubTab) -> View {
     }
 }
 
-/// Draw a view in Steam's form. `false`: Steam has no such page, and Aurora's
+/// Draw a view in Steam's form. `false`: Steam has no such page, and Altess's
 /// own is drawn.
 pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, view: &View) -> bool {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;

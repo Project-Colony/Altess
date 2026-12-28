@@ -80,7 +80,7 @@ struct Shown {
     icon: Option<String>,
     installed: Option<InstalledGame>,
     owned: Option<model::OwnedApp>,
-    /// A non-Steam game, `id` is Aurora's own for it.
+    /// A non-Steam game, `id` is Altess's own for it.
     custom: Option<CustomGame>,
 }
 
@@ -786,7 +786,7 @@ impl Library {
         }
     }
 
-    /// Steam takes a non-Steam game off the list at once. Aurora forgets the
+    /// Steam takes a non-Steam game off the list at once. Altess forgets the
     /// player's pictures and Proton version with it, and asks when there are any.
     pub(crate) fn steam_remove_custom(&mut self, index: usize) {
         let id = self.custom[index].id;
@@ -1180,7 +1180,7 @@ impl Library {
         let half = (last - 8.0 - left - 8.0) / 2.0;
         let store = if game.custom.is_some() { None } else { self.steam_store(game.id) };
         let text = match (&game.custom, &store) {
-            (Some(g), _) => t!("Some detailed information on {name} is unavailable because it is a non-Steam game or mod. Aurora still starts it for you.", name = g.name),
+            (Some(g), _) => t!("Some detailed information on {name} is unavailable because it is a non-Steam game or mod. Altess still starts it for you.", name = g.name),
             (None, Some(d)) => d.short_description.clone(),
             _ => String::new(),
         };
@@ -1229,7 +1229,7 @@ impl Library {
         (end + 6.0).round()
     }
 
-    /// Developer, publisher and release date, then what Aurora's own page of a
+    /// Developer, publisher and release date, then what Altess's own page of a
     /// game shows: people playing, build, versions. What is too much for the
     /// height of `place` goes on in a column beside it.
     fn steam_facts(&mut self, ui: &Ui, game: &Shown, store: Option<&store::Details>, place: Rect, ctx: &mut Ctx) -> f32 {
@@ -1396,7 +1396,7 @@ impl Library {
         ui.add_space(10.0);
         let id = game.id;
         let dlc = self.steam_store(id).is_some_and(|d| !d.dlc.is_empty());
-        // Steam knows which games sell items; Aurora sees it in the inventory.
+        // Steam knows which games sell items; Altess sees it in the inventory.
         let market = matches!(ctx.state.inventory_apps.get(&ctx.state.steam_id), Some(Ok(apps)) if apps.iter().any(|a| a.app_id == id));
         let game_arg = || Some(id.to_string());
         let links: Vec<(&str, &str, Option<String>)> = [
@@ -1409,7 +1409,7 @@ impl Library {
             (game.category(&[30]), t!("Workshop|steam"), "workshop", game_arg()),
             (market, t!("Market|steam"), "market", None),
             (true, t!("Support|steam"), "support", Some(format!("game:{id}"))),
-            // Aurora's own.
+            // Altess's own.
             (true, t!("Reviews"), "reviews", None),
         ]
         .into_iter()

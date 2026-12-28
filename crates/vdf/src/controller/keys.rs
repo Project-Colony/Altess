@@ -28,13 +28,13 @@ const KEYS: &[(&str, u16, u16)] = &[
     ("KEYPAD_PLUS", 0x6b, 78), ("KEYPAD_DASH", 0x6d, 74), ("KEYPAD_PERIOD", 0x6e, 83), ("KEYPAD_FORWARD_SLASH", 0x6f, 98), ("KEYPAD_ENTER", 0x0d, 96),
     ("LEFT_SHIFT", 0xa0, 42), ("RIGHT_SHIFT", 0xa1, 54), ("LEFT_CONTROL", 0xa2, 29), ("RIGHT_CONTROL", 0xa3, 97), ("LEFT_ALT", 0xa4, 56),
     ("RIGHT_ALT", 0xa5, 100), ("LEFT_WINDOWS", 0x5b, 125), ("RIGHT_WINDOWS", 0x5c, 126),
-    // What Aurora wrote before it knew the keys by side.
+    // What Altess wrote before it knew the keys by side.
     ("SHIFT", 0x10, 42), ("LSHIFT", 0x10, 42), ("CTRL", 0x11, 29), ("LCTRL", 0x11, 29), ("CONTROL", 0x11, 29), ("ALT", 0x12, 56), ("LALT", 0x12, 56),
     ("MUTE", 0xad, 113), ("VOLUME_DOWN", 0xae, 114), ("VOLUME_UP", 0xaf, 115), ("NEXT_TRACK", 0xb0, 163), ("PREV_TRACK", 0xb1, 165),
     ("STOP", 0xb2, 166), ("PLAY", 0xb3, 164),
 ];
 
-/// The virtual key of a name in a layout. `VK_41` is Aurora's older form.
+/// The virtual key of a name in a layout. `VK_41` is Altess's older form.
 pub fn key_code(name: &str) -> Option<u16> {
     let name = name.to_ascii_uppercase();
     let name = name.trim_start_matches("KEY_");

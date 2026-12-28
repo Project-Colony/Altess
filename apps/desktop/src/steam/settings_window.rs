@@ -92,7 +92,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
     if !app.steam.settings.open || app.bigpicture.active {
         return;
     }
-    let title = t!("Aurora Settings");
+    let title = t!("Altess Settings");
     if std::mem::take(&mut app.steam.settings.asked) && app.steam.settings.seen && raise(ctx, app.tray.wayland(), window_id(), title) {
         return;
     }
@@ -573,7 +573,7 @@ mod tests {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
         let mut picked = None;
         let mut out = ctx.run_ui(RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
-            picked = list(ui, "Aurora", &PAGES, current).or(picked);
+            picked = list(ui, "Altess", &PAGES, current).or(picked);
             page(ui, "Account", None, |ui| s::setting(ui, "A setting", "", |_| {}));
         });
         out.textures_delta.clear();
@@ -609,7 +609,7 @@ mod tests {
         let ctx = steam();
         let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(850.0, 722.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
-            list(ui, "Aurora", &[Entry::Page(1, "Current layout of all buttons of the controller", None), Entry::Page(2, "Short", None)], 1);
+            list(ui, "Altess", &[Entry::Page(1, "Current layout of all buttons of the controller", None), Entry::Page(2, "Short", None)], 1);
         });
         out.textures_delta.clear();
         let entry = find(&rects(&out.shapes), s::MENU)[0];

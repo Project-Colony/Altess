@@ -1,6 +1,6 @@
 //! The radial and touch menus of a controller layout, over the game.
 //!
-//! shortcut: they show where Aurora draws inside the game. The window that
+//! shortcut: they show where Altess draws inside the game. The window that
 //! stands in for that elsewhere would take the keyboard from the game each
 //! time a finger touches the pad.
 
@@ -11,11 +11,11 @@ use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 use ui::steam_style::{BLUE, hex};
 use ui::widgets as w;
 
-/// Half the size of a menu at 100 %, as a part of the height of the screen. Aurora's own.
+/// Half the size of a menu at 100 %, as a part of the height of the screen. Altess's own.
 const HALF: f32 = 0.16;
 
 /// The menus that are open: those of the layout in the game, or those of the
-/// layout that Aurora runs beside it.
+/// layout that Altess runs beside it.
 pub fn open(app: &SteamApp, game: Option<&crate::ingame::Session>) -> Vec<Menu> {
     let inside = game.into_iter().chain(&app.overlay.standby).find(|s| !s.menus.is_empty());
     inside.map(|s| s.menus.clone()).unwrap_or_else(|| {

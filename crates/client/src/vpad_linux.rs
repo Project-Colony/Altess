@@ -76,8 +76,8 @@ impl VirtualXboxPad {
     fn open_device(slot_label: &str) -> io::Result<Self> {
         let file = open()?;
         let fd = file.as_raw_fd();
-        // Readers can exclude Aurora outputs without excluding real Microsoft pads.
-        let phys = std::ffi::CString::new(format!("aurora-vpad/{slot_label}"))?;
+        // Readers can exclude Altess outputs without excluding real Microsoft pads.
+        let phys = std::ffi::CString::new(format!("altess-vpad/{slot_label}"))?;
         checked(unsafe { libc::ioctl(fd, _IOW::<*const libc::c_char>(U, 108), phys.as_ptr()) })?;
         let enable = |nr, bit: u16| {
             checked(unsafe { libc::ioctl(fd, _IOW::<i32>(U, nr), libc::c_int::from(bit)) })
@@ -236,7 +236,7 @@ impl VirtualKeys {
     fn open_device() -> io::Result<Self> {
         let file = open()?;
         let fd = file.as_raw_fd();
-        checked(unsafe { libc::ioctl(fd, _IOW::<*const libc::c_char>(U, 108), c"aurora-vpad/keys".as_ptr()) })?;
+        checked(unsafe { libc::ioctl(fd, _IOW::<*const libc::c_char>(U, 108), c"altess-vpad/keys".as_ptr()) })?;
         let enable = |nr, bit: u16| checked(unsafe { libc::ioctl(fd, _IOW::<i32>(U, nr), libc::c_int::from(bit)) });
         for kind in [EV_KEY, EV_REL] {
             enable(100, kind)?;
@@ -249,7 +249,7 @@ impl VirtualKeys {
         }
         let mut dev: uinput_user_dev = unsafe { std::mem::zeroed() };
         dev.id = libc::input_id { bustype: 6, vendor: 0, product: 0, version: 1 }; // BUS_VIRTUAL
-        for (dst, src) in dev.name.iter_mut().zip(b"Aurora controller keys") {
+        for (dst, src) in dev.name.iter_mut().zip(b"Altess controller keys") {
             *dst = *src as _;
         }
         write_records(&file, std::slice::from_ref(&dev))?;

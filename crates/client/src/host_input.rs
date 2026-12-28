@@ -71,7 +71,7 @@ pub(crate) fn plays(app: AppId) -> bool {
 pub(crate) fn set_layout(app: AppId, text: &str) -> bool {
     let layout = LayoutDocument::parse(text).ok().map(|doc| Layout::read(&doc)).filter(|l| !l.native && !l.sets.is_empty());
     for name in layout.iter().flat_map(|l| &l.unknown) {
-        tracing::info!(app, "the controller layout has something Aurora does not carry out: {name}");
+        tracing::info!(app, "the controller layout has something Altess does not carry out: {name}");
     }
     let runs = layout.is_some();
     if let Some(game) = game().as_mut().filter(|g| g.app == app) {

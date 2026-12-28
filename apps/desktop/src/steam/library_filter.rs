@@ -116,7 +116,7 @@ pub(crate) fn languages() -> [(&'static str, &'static str); 31] {
 }
 
 impl Choice {
-    /// Its words where Aurora has them by itself: tags and friends have names of their own.
+    /// Its words where Altess has them by itself: tags and friends have names of their own.
     fn label(self) -> &'static str {
         match self {
             SinglePlayer => t!("Single player"),
@@ -209,7 +209,7 @@ impl Choice {
             Achievements => t!("Include games that award Steam achievements."),
             PlayTogether => t!("Include games that support Remote Play Together."),
             FamilySharing => t!("Include games that support Steam Family Library Sharing"),
-            // Steam's text for the first one also names streaming, which Aurora does not have.
+            // Steam's text for the first one also names streaming, which Altess does not have.
             Ready | Installed => t!("Include games that are installed on this computer."),
             Played => t!("Include games that you have already played."),
             Unplayed => t!("Include games that you have not yet played."),
@@ -219,7 +219,7 @@ impl Choice {
             Other(2, 24) => t!("Include games that have been tested to support SteamOS"),
             Other(2, 25) => t!("Include games that have been tested to support SteamOS, plus games that haven't yet been tested for SteamOS compatibility"),
             Other(1, 5) => t!("Show only games that run on Linux"),
-            Other(..) => t!("Aurora can't tell which games meet this filter, so it finds none."),
+            Other(..) => t!("Altess can't tell which games meet this filter, so it finds none."),
             Tag(_) | Friend(_) | Language(_) | Eased(_) => "",
         }
     }
@@ -301,7 +301,7 @@ impl Choice {
         }
     }
 
-    /// Whether Aurora can tell which games meet it.
+    /// Whether Altess can tell which games meet it.
     fn followed(self) -> bool {
         !matches!(self, Other(..)) || !self.categories().is_empty() || matches!(self, Other(1, 5) | Other(2, 24 | 25))
     }
@@ -403,10 +403,10 @@ impl Rules {
     /// Why a collection with the filter `spec` may hold more in Steam than here, if so.
     pub(super) fn gap(spec: &Value, state: &client::State) -> Option<&'static str> {
         let Some(rules) = Self::read(spec) else {
-            return Some(t!("This filter is of a newer version of Steam. Aurora keeps it as it is and shows only the games you added."));
+            return Some(t!("This filter is of a newer version of Steam. Altess keeps it as it is and shows only the games you added."));
         };
         if !rules.choices().all(Choice::followed) {
-            return Some(t!("Aurora can't tell which games meet this filter, so it finds none."));
+            return Some(t!("Altess can't tell which games meet this filter, so it finds none."));
         }
         let answered = state.apps.is_some() && rules.choices().all(|c| c.answered(state));
         (!answered).then(|| t!("Steam hasn't sent everything this filter needs yet."))
@@ -1361,7 +1361,7 @@ mod tests {
         bench.with(|library, ctx| library.tick(ctx));
         let saved = bench.library.save().unwrap();
         let file: Value = serde_json::from_str(&saved).unwrap();
-        assert_eq!(file["collections"], json!([]), "an older Aurora would write it to Steam without its filter");
+        assert_eq!(file["collections"], json!([]), "an older Altess would write it to Steam without its filter");
         bench.library = Library { account: Some(1), ..Default::default() };
         bench.library.load(&saved);
         assert_eq!(bench.library.collections_local()["uc-dyn"], theirs);

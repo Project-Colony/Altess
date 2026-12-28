@@ -57,18 +57,18 @@ fn fallback_config_dir() -> PathBuf {
     {
         // SAFETY: `getuid()` has no preconditions and never fails.
         let uid = unsafe { libc::getuid() };
-        PathBuf::from(format!("/tmp/steaminrust-{uid}"))
+        PathBuf::from(format!("/tmp/altess-{uid}"))
     }
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA")
             .filter(|v| !v.is_empty())
-            .map(|base| PathBuf::from(base).join("SteamInRust"))
-            .unwrap_or_else(|| std::env::temp_dir().join("SteamInRust"))
+            .map(|base| PathBuf::from(base).join("Altess"))
+            .unwrap_or_else(|| std::env::temp_dir().join("Altess"))
     }
     #[cfg(not(any(unix, windows)))]
     {
-        std::env::temp_dir().join("SteamInRust")
+        std::env::temp_dir().join("Altess")
     }
 }
 
@@ -86,16 +86,16 @@ pub fn config_dir() -> PathBuf {
     if let Some(dir) = TEST_DIR.get() {
         return resolve_config_dir(Some(dir.clone()));
     }
-    // What a test saves never gets into the folder of an installed Aurora.
+    // What a test saves never gets into the folder of an installed Altess.
     #[cfg(test)]
-    let dir = Some(std::env::temp_dir().join(format!("aurora-client-tests-{}", std::process::id())));
+    let dir = Some(std::env::temp_dir().join(format!("altess-client-tests-{}", std::process::id())));
     #[cfg(not(test))]
-    let dir = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust").map(|d| d.config_dir().to_path_buf());
+    let dir = directories::ProjectDirs::from("dev", "Altess", "Altess").map(|d| d.config_dir().to_path_buf());
     resolve_config_dir(dir)
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
-    let base = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")
+    let base = directories::ProjectDirs::from("dev", "Altess", "Altess")
         .map(|d| d.config_dir().to_path_buf())
         .unwrap_or_else(fallback_config_dir);
     ensure_private_dir_at(dir, Some(&base))
@@ -441,7 +441,7 @@ trait SecretBackend {
 mod secrets {
     use super::SecretBackend;
 
-    const SERVICE: &str = "dev.SteamInRust.SteamInRust";
+    const SERVICE: &str = "dev.Altess.Altess";
 
     pub struct OsKeyring;
 
@@ -663,10 +663,10 @@ mod tests {
         crate::offline::write(&off, &vec![1u32, 2, 3]);
         assert_eq!(std::fs::metadata(&off).unwrap().permissions().mode() & 0o777, 0o600);
 
-        // Verify config_dir fallback never returns "." and enforces 0700 `/tmp/steaminrust-<uid>`!
+        // Verify config_dir fallback never returns "." and enforces 0700 `/tmp/altess-<uid>`!
         let fb = resolve_config_dir(None);
         let uid = unsafe { libc::getuid() };
-        assert_eq!(fb, PathBuf::from(format!("/tmp/steaminrust-{uid}")));
+        assert_eq!(fb, PathBuf::from(format!("/tmp/altess-{uid}")));
         assert_eq!(std::fs::metadata(&fb).unwrap().permissions().mode() & 0o777, 0o700);
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -46,7 +46,7 @@ impl Extension for Community {
         Manifest {
             id: "community",
             name: "Community",
-            author: "Aurora",
+            author: "Altess",
             description: "Friends and chat",
             core: true,
             ..Manifest::DEFAULT

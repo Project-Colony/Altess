@@ -1,12 +1,12 @@
 # Steam parity
 
-How much of the official Steam desktop client Aurora covers, area by
+How much of the official Steam desktop client Altess covers, area by
 area. Last checked against the code on 8 November 2026 (v0.3.0).
 
 Scores: **0** not started · **0.25** started · **0.5** usable, big parts
 missing · **0.75** mostly there · **1** complete. Anything marked "opens
 Steam's website" still works; it just isn't native yet. On Linux with
-WebKitGTK those pages open in a signed-in window of Aurora, the cart and
+WebKitGTK those pages open in a signed-in window of Altess, the cart and
 adding funds included.
 
 | Area | Score | Main gaps |
@@ -25,7 +25,7 @@ adding funds included.
 | Notifications and tray | 1 | |
 | Settings, languages, updates | 0.75 | English and Russian only; Windows only |
 | Big Picture | 0.75 | Fullscreen controller and keyboard navigation for library, store, downloads, friends, chat, and settings |
-| Remote Play | 0.25 | Playing on another screen needs Valve's Steam or Steam Link, which Aurora only opens. Steam Input for games is under "Steam features inside games" |
+| Remote Play | 0.25 | Playing on another screen needs Valve's Steam or Steam Link, which Altess only opens. Steam Input for games is under "Steam features inside games" |
 
 ---
 
@@ -54,7 +54,7 @@ adding funds included.
 | Downloads pause while offline and resume after reconnecting | Done |
 | Playtime while offline | Recorded and sent with `Player.RecordDisconnectedPlaytime`, the call Steam uses. Steam accepted it in a test, but the profile's playtime didn't change, so it's unconfirmed |
 | Anti-cheat games offline | The official client is started in its own offline mode. Not tested live |
-| Proxy | `STEAMINRUST_PROXY=http://host:port` for the Steam connection, `HTTPS_PROXY` for the rest |
+| Proxy | `ALTESS_PROXY=http://host:port` for the Steam connection, `HTTPS_PROXY` for the rest |
 
 ## Library
 
@@ -78,7 +78,7 @@ adding funds included.
 
 | | |
 | --- | --- |
-| Aurora's own depot downloader (manifests, chunks, decryption, decompression) | Done |
+| Altess's own depot downloader (manifests, chunks, decryption, decompression) | Done |
 | Queue, pause, resume, cancel; the download survives a restart and resumes | Done |
 | Separate network and disk speeds, and what it's doing (downloading, writing to disk, verifying) | Done |
 | Every Steam download region and partner CDNs, sorted by measured speed | Done |
@@ -88,7 +88,7 @@ adding funds included.
 | Start a queued download at once, pause all, clear finished ones, start a game when its download is done | Done under the Steam theme |
 | Install from another PC | Under the Steam theme, a button in the install window hands the game to the official client. Not tried with a second PC |
 | Install, update, pause and uninstall games on another computer of the account | Done under the Steam theme; not tried with a second computer yet |
-| Library folders: name, default, repair, removal, and space by kind of content | Done under the Steam theme. The default folder counts for Aurora only; names and the list are shared with Steam |
+| Library folders: name, default, repair, removal, and space by kind of content | Done under the Steam theme. The default folder counts for Altess only; names and the list are shared with Steam |
 | Reorder the queue by dragging, taskbar progress | Done |
 | Workshop items | Downloaded when you subscribe (installed games) and before each launch, like Steam; legacy single-file items too |
 
@@ -108,7 +108,7 @@ All native, no web view.
 | Cart (the same cart as the website), product keys, wallet balance | Done |
 | Gifts, including games you already own, with a check that Steam will deliver to the friend's region | Done |
 | Price history | Through IsThereAnyDeal, with your own free key |
-| Checkout | Opens Steam's website, on Linux in Aurora's own window. That window also shows the page of PayPal or a bank, with the name of their host, until Steam has it back |
+| Checkout | Opens Steam's website, on Linux in Altess's own window. That window also shows the page of PayPal or a bank, with the name of their host, until Steam has it back |
 | Points Shop: browse, buy with points, take the free item of a sale, use what was bought | Browsing is done. The rest is in the Steam Desktop theme and wasn't tried with Steam's servers yet |
 | Discovery queue, writing reviews, microtrailers on hover | Not yet |
 
@@ -133,7 +133,7 @@ All native, no web view.
 | Profiles: background, also one that moves, avatar frame, level, badges, showcases, comments (read and post) | Done. A moving background needs ffmpeg on Linux and plays when its video is H.264, which most are |
 | Someone's games, inventory, wishlist, screenshots, artwork, videos, Workshop items and guides | Done |
 | Your own screenshots, on this computer and on your profile: share with a caption, spoiler tag and visibility, save, send to a chat, delete | Done, with the profile's list in the Steam Desktop theme. Uploading and deleting there weren't tried with a real account. Not for games that aren't from Steam |
-| Game recordings that Steam made on this computer: list, play with the timeline and its marks, cut clips, export to MP4 as they are or with another size, frame rate, bitrate and codec | Done in the Steam Desktop theme. Steam does the recording, for games that start through the official client. New clips stay in Aurora: Steam doesn't list them. H.265 and AV1 recordings can be cut and exported but not played. Not tried yet with a recording of Steam's own |
+| Game recordings that Steam made on this computer: list, play with the timeline and its marks, cut clips, export to MP4 as they are or with another size, frame rate, bitrate and codec | Done in the Steam Desktop theme. Steam does the recording, for games that start through the official client. New clips stay in Altess: Steam doesn't list them. H.265 and AV1 recordings can be cut and exported but not played. Not tried yet with a recording of Steam's own |
 | Recordings: set marks on the timeline, share a clip by link, send it to a chat, a phone or another PC, copy it as a file | Not yet |
 | Community hub per game: screenshots, artwork, videos, news | Done |
 | Workshop item pages: media, description, required items, change notes, comments; subscribe, rate, favorite | Done. Rating and favoriting weren't tested on a real account |
@@ -161,7 +161,7 @@ All native, no web view.
 | Per-game toggle, sync before launch and after quit, usage | Done |
 | Conflicts, with a backup of the saves that are replaced here or in the cloud | Done |
 | Saves changed offline upload by themselves once online | Done |
-| Exiting waits up to a minute for saves that are on their way, and asks while a game runs whose saves Aurora sends | Done |
+| Exiting waits up to a minute for saves that are on their way, and asks while a game runs whose saves Altess sends | Done |
 | Question before a game starts while another computer still has saves to upload | Done |
 | Deleting cloud files | Not yet |
 
@@ -171,16 +171,16 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 
 | | |
 | --- | --- |
-| Games can use Aurora's 64-bit or 32-bit `steamclient` as a fallback | Done |
+| Games can use Altess's 64-bit or 32-bit `steamclient` as a fallback | Done |
 | Games with VAC, Easy Anti-Cheat or BattlEye start through the official client, silently | Done. Our DLL is never used for them |
 | User, apps, achievements, stats, cloud, friends, auth tickets, encrypted app tickets | Done |
 | Lobbies (`ISteamMatchmaking`) through Steam's matchmaking service | Done |
-| P2P (`ISteamNetworking`) between Aurora players | Done, with UDP hole punching |
+| P2P (`ISteamNetworking`) between Altess players | Done, with UDP hole punching |
 | P2P (`ISteamNetworking`) with players on the official client | Done: Valve's libjingle protocol, direct or through Valve's relays. Tested joining an official player's Human Fall Flat lobby |
 | Leaderboards, global achievement percentages, avatars, `ISteamHTTP` | Done |
 | Exact interface layouts for SDK 1.3x–1.6x (91 versions, both bitnesses) | Done |
 | `ISteamNetworkingSockets` / `ISteamNetworkingMessages` with players on the official client | Partly: Valve's protocol (Steam-signed certificates, rendezvous, encrypted SNP) over direct ICE connections, which official players allow for friends. No Steam Datagram Relay, which the official client uses for strangers. Not yet tested against an official player |
-| `ISteamNetworkingSockets`, `ISteamNetworkingMessages` between Aurora players | Done, on Valve's protocol over ICE (P2P; connecting by IP to dedicated servers isn't possible) |
+| `ISteamNetworkingSockets`, `ISteamNetworkingMessages` between Altess players | Done, on Valve's protocol over ICE (P2P; connecting by IP to dedicated servers isn't possible) |
 | Workshop (`ISteamUGC`): queries, subscriptions, votes, favorites, downloads, publishing/updating | Done (publishing supports create, metadata/tags/visibility, preview & single-file cloud content, delete; multi-file depot uploads not yet supported) |
 | Inventory (`ISteamInventory`): items, drops, promos, crafting, properties, item definitions | Done (item definitions load via CM / Web API with local digest cache; no purchases) |
 | Server browser (`ISteamMatchmakingServers`): internet and LAN lists, ping, players, rules | Done |
@@ -193,7 +193,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | | |
 | --- | --- |
 | Opens over the running game with Shift+Tab, or other keys chosen in Settings > In game, only while the game's window is in front | Done |
-| Drawn inside the game, like Steam's, so it works in exclusive full screen and the game keeps focus | Done for D3D11, D3D12, D3D9/D3D9Ex, OpenGL, and IAT-linked Vulkan games Aurora starts with its steamclient (32- and 64-bit, Windows and Proton). Vulkan games that load `vulkan-1.dll` strictly via `GetProcAddress` (without a registered implicit Vulkan layer JSON) and any other unhooked games automatically fall back to the window overlay |
+| Drawn inside the game, like Steam's, so it works in exclusive full screen and the game keeps focus | Done for D3D11, D3D12, D3D9/D3D9Ex, OpenGL, and IAT-linked Vulkan games Altess starts with its steamclient (32- and 64-bit, Windows and Proton). Vulkan games that load `vulkan-1.dll` strictly via `GetProcAddress` (without a registered implicit Vulkan layer JSON) and any other unhooked games automatically fall back to the window overlay |
 | Mouse and keyboard go to the overlay while it's open; the cursor shows and the game gets `GameOverlayActivated_t` | Done |
 | Game overview, achievements, friends, chat, notes, guides, discussions, hub, store page | Done, in floating windows |
 | Pin windows over the game with adjustable opacity | Done |

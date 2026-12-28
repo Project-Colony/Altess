@@ -3,7 +3,7 @@
 //! XInput can't see, which the app reads with SDL3: see pads.rs); which
 //! button does which action comes from the game's Steam Input bindings (a controller_mappings VDF:
 //! the player's configuration, the one the game ships, or the game's
-//! official one), which Aurora finds like Steam's client does. layout.rs
+//! official one), which Altess finds like Steam's client does. layout.rs
 //! runs it: activators, layers, mode shifts and every mode work the same for
 //! a game's own actions and for a layout of keys.
 //!
@@ -311,7 +311,7 @@ pub(crate) fn load() {
                     }
                     Some(Reply::Ok) => {}
                     _ if known_revision.is_none() => {
-                        // Older Aurora builds only answer the legacy request.
+                        // Older Altess builds only answer the legacy request.
                         match crate::ipc::request(Request::InputConfig) {
                             Some(Reply::InputConfig { bindings, source }) => {
                                 let has = replace(&bindings, &source);
@@ -362,7 +362,7 @@ fn replace(text: &str, source: &str) -> bool {
     if let Some(layout) = layout.as_ref().filter(|_| !source.is_empty()) {
         crate::log!("input: loaded controller layout from {source}: {} group(s), {} set(s) and layer(s)", layout.groups.len(), layout.sets.len());
         for name in &layout.unknown {
-            crate::log!("input: the layout has something Aurora does not carry out: {name}");
+            crate::log!("input: the layout has something Altess does not carry out: {name}");
         }
     }
     let mut state = st();
@@ -757,7 +757,7 @@ mod tests {
 
     #[test]
     fn manifest_path_loads_adjacent_xbox_bindings() {
-        let dir = std::env::temp_dir().join(format!("aurora-input-manifest-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-input-manifest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let xbox_vdf = dir.join("xbox.vdf");

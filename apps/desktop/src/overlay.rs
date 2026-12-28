@@ -1,4 +1,4 @@
-//! The Shift+Tab overlay hosts Aurora pages and game tools in tabs. Game
+//! The Shift+Tab overlay hosts Altess pages and game tools in tabs. Game
 //! panels can be moved, resized and pinned. Pinned panels stay over the game
 //! when the overlay closes and let clicks through.
 //!
@@ -142,7 +142,7 @@ pub struct Overlay {
     game_hypr_addr: Option<String>,
     /// Last known Hyprland `(workspace_id, workspace_name)` of the active game.
     game_hypr_ws: Option<(i64, String)>,
-    /// True once `"Aurora Overlay"` has been moved/focused onto `game_hypr_ws`.
+    /// True once `"Altess Overlay"` has been moved/focused onto `game_hypr_ws`.
     hypr_placed: bool,
     /// Shared Hyprland open/restore state between the UI thread and placement task.
     #[cfg(target_os = "linux")]
@@ -173,7 +173,7 @@ pub struct Overlay {
     screenshot_saves: Vec<(AppId, tokio::sync::oneshot::Receiver<Result<std::path::PathBuf, String>>)>,
     /// Pending screenshot request from the overlay UI button.
     take_shot_requested: bool,
-    /// Whether Aurora's live controller layout bridge is active for the running game.
+    /// Whether Altess's live controller layout bridge is active for the running game.
     controller_route_enabled: Option<bool>,
     /// Last layout source confirmed applied by the game bridge.
     controller_applied_source: Option<String>,
@@ -538,7 +538,7 @@ impl Overlay {
         self.show_panel(Win::Pages);
     }
 
-    /// Whether this page of Aurora is on screen here.
+    /// Whether this page of Altess is on screen here.
     pub(crate) fn shows_page(&self, page: &str) -> bool {
         let pages = self.win(Win::Pages);
         pages.open && (self.open || pages.pinned) && self.pages.iter().any(|tab| Some(tab.id) == self.tab && tab.page == page)
@@ -813,7 +813,7 @@ mod linux_tests {
     fn finds_this_process_in_its_own_folder() {
         let exe = std::env::current_exe().unwrap();
         assert!(super::process_in(std::process::id(), exe.parent().unwrap()));
-        assert!(!super::process_in(std::process::id(), std::path::Path::new("/nonexistent-aurora-dir")));
+        assert!(!super::process_in(std::process::id(), std::path::Path::new("/nonexistent-altess-dir")));
     }
 }
 
@@ -1037,7 +1037,7 @@ impl AppPtr {
 
 /// The window overlay's own viewport.
 fn overlay_viewport() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("aurora-overlay")
+    egui::ViewportId::from_hash_of("altess-overlay")
 }
 
 fn keep_ticking(app: &mut SteamApp, ctx: &egui::Context) {
@@ -1409,7 +1409,7 @@ fn content(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
     let mut links = Vec::new();
     ctx.output_mut(|out| out.commands.retain(|command| {
         if let egui::OutputCommand::OpenUrl(url) = command
-            && crate::links::is_aurora_link(&url.url)
+            && crate::links::is_altess_link(&url.url)
         {
             links.push(url.url.clone());
             return false;
@@ -1580,7 +1580,7 @@ fn steam_pages_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme, action
             ctx.move_to_top(ui.layer_id());
         }
         steam_pages_tabs(app, ui, t, actions);
-        aurora_page(app, ui, t, actions);
+        altess_page(app, ui, t, actions);
     });
 }
 
@@ -1645,7 +1645,7 @@ fn steam_pages_tabs(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Ve
                 }).inner;
                 if submit {
                     let raw = app.overlay.steam_link.trim();
-                    if crate::links::is_aurora_link(raw) {
+                    if crate::links::is_altess_link(raw) {
                         app.overlay.pending_steam_links.push(raw.to_owned());
                         app.overlay.steam_link.clear();
                         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
@@ -1657,7 +1657,7 @@ fn steam_pages_tabs(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Ve
         });
 }
 
-fn aurora_page(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>) {
+fn altess_page(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>) {
     let Some(id) = app.overlay.tab else { return };
     let Some(target) = app.overlay.pages.iter_mut().find(|tab| tab.id == id) else { return };
     if app.overlay.registry_page != Some(id) {
@@ -2279,7 +2279,7 @@ fn controller_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme, actions
             if live_route == Some(false) {
                 ui.add(
                     egui::Label::new(w::text(
-                        t!("This launch is managed outside Aurora's Steam Input bridge. Changes will be saved for future Aurora-managed launches."),
+                        t!("This launch is managed outside Altess's Steam Input bridge. Changes will be saved for future Altess-managed launches."),
                         12.0,
                         t.text_dim,
                     ))

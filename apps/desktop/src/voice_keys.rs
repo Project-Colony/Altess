@@ -1,4 +1,4 @@
-//! The key for the microphone in Aurora's own windows. On Wayland nobody else
+//! The key for the microphone in Altess's own windows. On Wayland nobody else
 //! sees it there. Other programs are the business of `voice::ptt`.
 
 use client::voice::ptt;
@@ -18,7 +18,7 @@ pub fn button_name(button: PointerButton) -> Option<&'static str> {
     })
 }
 
-/// The name of a key for the microphone in the language of Aurora.
+/// The name of a key for the microphone in the language of Altess.
 pub fn key_name(key: &TalkKey) -> String {
     let side = |key: &str, right: bool| if right { t!("Right {key}", key = key) } else { t!("Left {key}", key = key) };
     match key.name.as_str() {
@@ -93,7 +93,7 @@ mod tests {
         };
         went(Some(ViewportId::ROOT));
         assert!(!went(Some(ViewportId::ROOT)));
-        assert!(went(Some(chat)) && !went(Some(chat)), "another window of Aurora");
+        assert!(went(Some(chat)) && !went(Some(chat)), "another window of Altess");
         assert!(went(None) && went(None), "another program");
         assert!(went(Some(chat)) && !went(Some(chat)));
     }
