@@ -354,8 +354,11 @@ fn route_in_all(url: &str) -> Option<View> {
                 let kind = match *what {
                     "images" => FileKind::Art,
                     "videos" => FileKind::Videos,
-                    "myworkshopfiles" if param("section").as_deref() == Some("guides") => FileKind::Guides,
-                    "myworkshopfiles" => FileKind::Items,
+                    "myworkshopfiles" => match param("section").as_deref() {
+                        Some("guides") => FileKind::Guides,
+                        Some("collections") => FileKind::Collections,
+                        _ => FileKind::Items,
+                    },
                     _ => FileKind::Screenshots,
                 };
                 Some(View::UserFiles { user: num(Some(id))?, kind })
@@ -925,6 +928,7 @@ mod tests {
         assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729"), Some(View::Page("profile".into(), Some("76561197960265729".into()))));
         assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/screenshots/"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Screenshots }));
         assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/myworkshopfiles/?section=guides"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Guides }));
+        assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/myworkshopfiles/?section=collections"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Collections }));
         assert_eq!(route("https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fstardewvalleywiki.com"), None);
         let group = |tab| Some(View::Group { key: "nightowls".into(), tab });
         assert_eq!(route("https://steamcommunity.com/groups/NightOwls"), group(GroupTab::Overview));

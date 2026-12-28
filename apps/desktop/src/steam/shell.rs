@@ -1153,7 +1153,7 @@ mod tests {
             ("guides", "620"), ("discussions", "620"), ("discussions", "620/tradingforum/"), ("discussions", "0/groups/nightowls/discussions/3/"),
             ("group", "nightowls"), ("group", "nightowls/members"), ("group", "103582791429521412/comments"), ("achievements", "620/76561197960265828"),
             ("thread", "https://steamcommunity.com/app/620/discussions/0/3001/"), ("user_files", "76561197960265828/artwork"),
-            ("user_files", "76561197960265828/guides"), ("user_files", "76561197960265828/workshop"), ("profile", "76561197960265828"),
+            ("user_files", "76561197960265828/guides"), ("user_files", "76561197960265828/workshop"), ("user_files", "76561197960265828/collections"), ("profile", "76561197960265828"),
             ("inventory", "76561197960265828"), ("hub", "620/reviews"), ("hub", "620/broadcasts"), ("market", "search/730/Red Line"),
             ("market", "search/753/?item_class=item_class_2"), ("market", "item/440/Mann Co. Key"), ("workshop", "620/collections"),
             ("workshop", "620/browse?searchtext=two+rooms&requiredtags%5B%5D=Co-op"),
