@@ -418,8 +418,8 @@ impl Drop for Kept {
 impl Views {
     /// Show `page` in the view behind `door`. It says itself when that fails later on.
     pub fn open(&self, web: &Web, door: &Door, page: &WebPage, sink: &Sink) {
-        let helper = crate::web_window::helper_bin().ok_or("altess-html-helper is missing");
-        if let Err(why) = helper.map_err(String::from).and_then(|helper| self.open_with(&helper, web, door, page, sink)) {
+        let Some(helper) = crate::web_window::helper_bin() else { return door.0.end(End::Unseen("altess-html-helper is missing".into())) };
+        if let Err(why) = self.open_with(&helper, web, door, page, sink) {
             door.fail(why);
         }
     }
@@ -465,6 +465,7 @@ impl Views {
         self.0.open.lock().unwrap().push(Kept(shared.clone()));
         let (shared, sink, session) = (shared.clone(), sink.clone(), Arc::downgrade(&self.0));
         std::thread::spawn(move || {
+            let mut heard = false;
             for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
                 match line.split_once(' ') {
                     Some(("LINK", url)) if url.strip_prefix("https://").is_some_and(|rest| rest.split(['/', '?', '#']).next() == Some(CHECKOUT)) => sink(Event::WebBeside(url.into())),
@@ -477,13 +478,15 @@ impl Views {
                     }
                     _ => {
                         if shared.seen.lock().unwrap().hear(&line) {
+                            heard = true;
                             (shared.wake)();
                         }
                     }
                 }
             }
             shared.pipe.lock().unwrap().input = None;
-            shared.end(End::Failed("the helper has ended".into()));
+            // Without WebKitGTK it ends before it has said anything about a page.
+            shared.end(if heard { End::Failed("the helper has ended".into()) } else { End::Unseen("the helper could not start".into()) });
             // The memory of the picture goes with the last one that has it.
             let ended = session.upgrade().and_then(|session| {
                 let mut open = session.open.lock().unwrap();
@@ -645,12 +648,14 @@ mod tests {
             until("the helper goes on after the sign-out", || dir.path().join("ended").exists());
             assert_eq!(page_of_view.seen().end, Some(End::Closed));
 
-            let dir = tempfile::tempdir().unwrap();
-            let (views, (lost, _woken)) = (Views::default(), view());
-            let helper = stand_in(dir.path(), "kill -ABRT $$");
-            views.open_with(&helper, &Web::anonymous(), &lost.door(), &page("https://steamcommunity.com/"), &sink).unwrap();
-            until("nobody says that the helper is lost", || lost.seen().end.is_some());
-            assert!(matches!(&lost.seen().end, Some(End::Failed(_))));
+            // One that never spoke of a page cannot do so on this computer.
+            for (says, spoke) in [("echo 'AT 1 0 0 1 https://steamcommunity.com/'\nkill -ABRT $$", true), ("kill -ABRT $$", false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let (views, (lost, _woken)) = (Views::default(), view());
+                views.open_with(&stand_in(dir.path(), says), &Web::anonymous(), &lost.door(), &page("https://steamcommunity.com/"), &sink).unwrap();
+                until("nobody says that the helper is lost", || lost.seen().end.is_some());
+                assert!(matches!((&lost.seen().end, spoke), (Some(End::Failed(_)), true) | (Some(End::Unseen(_)), false)), "{says}");
+            }
         }
     }
 }

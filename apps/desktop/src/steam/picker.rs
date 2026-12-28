@@ -278,7 +278,7 @@ fn shops(ui: &mut Ui, kind: Tab, c: &Colors) {
                 _ => continue,
             };
             if hand(ui.add(egui::Label::new(w::text(label, 13.0, c.front).italics()).sense(Sense::click()))).clicked() {
-                crate::links::open_http(&url);
+                crate::links::open_link(&url);
             }
         }
     });

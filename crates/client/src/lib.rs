@@ -569,6 +569,10 @@ pub enum Command {
     /// Something may have been paid in the web window: ask again for the cart, the
     /// wallet and the wishlist. A few seconds later, as such news comes in bursts.
     MaybePaid,
+    /// Pages of Steam's website were left: ask again for what the account may have
+    /// changed there and Altess shows as well. That is the cart, the wallet, the
+    /// wishlist, the followed games and `profile`. Steam tells about friends by itself.
+    WebPageLeft { profile: SteamId, language: String },
     LoadCart,
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
@@ -834,6 +838,7 @@ impl std::fmt::Debug for Command {
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
             Command::MaybePaid => f.write_str("MaybePaid"),
+            Command::WebPageLeft { profile, .. } => f.debug_struct("WebPageLeft").field("profile", profile).finish(),
             Command::LoadCart => f.write_str("LoadCart"),
             Command::CartAdd { article, gift, gift_to } => f.debug_struct("CartAdd").field("article", article).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
@@ -876,6 +881,8 @@ pub enum Event {
     WebPageWaits,
     /// Something may have been paid in the web window: the cart and the wallet can be old.
     MaybePaid,
+    /// The player has closed the web window.
+    WebWindowClosed,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
     ChatUpload { id: u64, state: ChatUpload },

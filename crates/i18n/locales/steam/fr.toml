@@ -27,6 +27,9 @@
 "{site} says" = "{site} dit"
 "We are unable to reach the server. Please check your internet connection." = "Impossible de joindre le serveur. Veuillez vérifier votre connexion Internet."
 "Close find bar" = "Fermer la barre de recherche"
+"Show Steam's page" = "Afficher la page de Steam"
+"Show Altess's page" = "Afficher la page d'Altess"
+"Opens Steam's page" = "Ouvre la page de Steam"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Afficher"
@@ -1221,6 +1224,16 @@
 "Play the games of another computer here, in Valve's Steam Link app. If it isn't installed, its page opens in your browser." = "Jouez ici aux jeux d'un autre ordinateur, dans l'application Steam Link de Valve. Si elle n'est pas installée, sa page s'ouvre dans votre navigateur."
 "Learn More about Remote Play" = "En savoir plus sur Remote Play"
 "View FAQ" = "Consulter la FAQ"
+"Steam's web pages" = "Pages web de Steam"
+"Altess's own pages first" = "D'abord les pages d'Altess"
+"Steam's pages" = "Les pages de Steam"
+"In a second window" = "Dans une deuxième fenêtre"
+"In the browser" = "Dans le navigateur"
+"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in the main window." = "Altess dessine elle-même le magasin, la communauté et les profils. Le reste du site de Steam s'ouvre dans la fenêtre principale."
+"The store, the community and profiles are the pages of Steam's website, as in Steam's client. While one is open Altess takes about 0.7 GB more memory." = "Le magasin, la communauté et les profils sont les pages du site de Steam, comme dans le client Steam. Tant qu'une de ces pages est ouverte, Altess utilise environ 0,7 Go de mémoire en plus."
+"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in a second window." = "Altess dessine elle-même le magasin, la communauté et les profils. Le reste du site de Steam s'ouvre dans une deuxième fenêtre."
+"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in your browser, which has a sign-in of its own." = "Altess dessine elle-même le magasin, la communauté et les profils. Le reste du site de Steam s'ouvre dans votre navigateur, où il faut vous connecter à part."
+"You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out." = "Vous payez dans une deuxième fenêtre, qui affiche le nom du site de PayPal ou de votre banque. Sans WebKitGTK, c'est le navigateur qui sert. Les réponses au sujet des cookies et de votre âge sont oubliées à la déconnexion."
 
 # --- Properties of a game ---
 "Backup software files" = "Sauvegarder les fichiers du logiciel"

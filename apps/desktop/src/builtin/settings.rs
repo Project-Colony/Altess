@@ -108,8 +108,8 @@ pub struct AppFlags {
     pub close_to_tray: bool,
     /// The system's title bar and borders instead of our own.
     pub system_title_bar: bool,
-    /// Steam's web pages open in Altess's own window.
-    pub web_window: bool,
+    /// Where the pages of Steam's website open.
+    pub web_pages: crate::links::WebPages,
     pub ask_account: bool,
     /// Big Picture opens by itself after the sign-in.
     pub bigpicture_start: bool,
@@ -1178,7 +1178,15 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
         row(ui, t!("Ask which account to use"), t!("Show the account picker at startup instead of signing in automatically."), &mut f.ask_account);
         row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Altess's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
-        row(ui, t!("Open Steam's web pages in Altess"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        {
+            use crate::links::WebPages;
+            // Without the Steam interface the main window has no place for them.
+            let mut inside = f.web_pages != WebPages::Browser;
+            row(ui, t!("Open Steam's web pages in Altess"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut inside);
+            if inside != (f.web_pages != WebPages::Browser) {
+                f.web_pages = if inside { WebPages::default() } else { WebPages::Browser };
+            }
+        }
         #[cfg(target_os = "linux")]
         if crate::desktop_entry::supported() {
             use crate::desktop_entry::{autostart, set_autostart};

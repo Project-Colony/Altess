@@ -69,6 +69,8 @@ pub struct WebPage {
     full: bool,
     /// Pages cannot be seen here, as was found out before.
     unfit: bool,
+    /// Pages were shown, and nothing was asked again since.
+    visited: bool,
 }
 
 /// The bar that looks for a text on the page.
@@ -120,6 +122,7 @@ impl Extension for WebPage {
         }
         self.hear(ui.ctx());
         let Some(view) = &self.view else { return };
+        self.visited = true;
         let seen = view.seen();
         let title = seen.full.then(|| seen.title.clone());
         drop(seen);
@@ -146,8 +149,15 @@ impl Extension for WebPage {
 
     /// The page pauses while another one is shown. The program that draws it
     /// ends by itself after some minutes, see [`Input::Show`].
-    fn tick(&mut self, _ctx: &mut Ctx) {
-        if std::mem::take(&mut self.drawn) || self.view.is_none() {
+    fn tick(&mut self, ctx: &mut Ctx) {
+        if std::mem::take(&mut self.drawn) {
+            return;
+        }
+        if std::mem::take(&mut self.visited) && ctx.state.steam_id != 0 {
+            // What was changed on the page shows on Altess's own ones as well.
+            ctx.send(client::Command::WebPageLeft { profile: self.whose(ctx.state), language: i18n::language().steam_name().into() });
+        }
+        if self.view.is_none() {
             return;
         }
         if !std::mem::replace(&mut self.away, true) {
@@ -163,13 +173,19 @@ impl Extension for WebPage {
     }
 }
 
-/// The page when it is the one on screen.
-pub fn with<R>(app: &mut SteamApp, f: impl FnOnce(&mut WebPage) -> R) -> Option<R> {
-    if app.prefs.page != PAGE {
-        return None;
-    }
+fn reach<R>(app: &mut SteamApp, f: impl FnOnce(&mut WebPage) -> R) -> Option<R> {
     let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut Vec::new() };
     app.registry.with_ext::<WebPage, _>(PAGE, env, |page, _| f(page))
+}
+
+/// The page when it is the one on screen.
+pub fn with<R>(app: &mut SteamApp, f: impl FnOnce(&mut WebPage) -> R) -> Option<R> {
+    if app.prefs.page == PAGE { reach(app, f) } else { None }
+}
+
+/// Whether pages of the website can be seen in the main window, as far as is known.
+pub fn can_show(app: &mut SteamApp) -> bool {
+    reach(app, |page| !page.unfit).unwrap_or(false)
 }
 
 /// One of the arrows has just led to this page. The click on it leaves the keyboard with the page.
@@ -184,8 +200,7 @@ pub fn under_pointer(app: &mut SteamApp) -> bool {
 
 /// End the program that draws the page. It takes several hundred megabytes.
 pub fn end(app: &mut SteamApp) {
-    let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut Vec::new() };
-    app.registry.with_ext::<WebPage, _>(PAGE, env, |page, _| {
+    reach(app, |page| {
         if page.view.is_some() {
             page.start_again();
         }
@@ -210,16 +225,19 @@ fn visit(back: &mut Places, forward: &mut Places, arg: &mut Option<String>, step
 /// Take over where the page went, and do what it asks of Altess. Call it after
 /// the page was drawn.
 pub fn follow(app: &mut SteamApp) {
-    let news = with(app, |page| (std::mem::take(&mut page.steps), page.place(), page.arrow.take(), page.is_over()));
-    let Some((steps, place, arrow, over)) = news else { return };
+    let news = with(app, |page| (std::mem::take(&mut page.steps), page.place(), page.arrow.take(), page.is_over(), page.asked.is_empty() && !page.unfit));
+    let Some((steps, place, arrow, over, fresh)) = news else { return };
     visit(&mut app.back, &mut app.forward, &mut app.current_arg, steps, place);
-    if over {
+    // Before the sign-in is over nobody knows yet whether the website can be shown.
+    if over && app.state.phase == client::state::Phase::LoggedIn {
         // What was visited before it would only open in the window as well.
         while app.back.last().is_some_and(|(page, _)| page == PAGE) {
             app.back.pop();
         }
         if app.back.is_empty() {
-            app.navigate("store".into(), None);
+            // Altess was closed on this page: the store that was chosen. After a
+            // page that could not be shown, its own.
+            if fresh { app.navigate("store".into(), None) } else { app.open_page("store".into(), None) }
             app.back.pop();
         } else {
             app.go_back();
@@ -253,6 +271,20 @@ impl WebPage {
         Some(url)
     }
 
+    /// The profile that is shown, or else that of the account.
+    fn whose(&self, state: &client::State) -> model::SteamId {
+        let arg = match crate::links::in_app(&self.bar().url) {
+            Some((page, Some(arg))) if page == "profile" => arg,
+            _ => String::new(),
+        };
+        let who = arg.split('/').next().unwrap_or_default();
+        match who.strip_prefix("id:") {
+            Some(name) => state.vanity_ids.get(&name.to_ascii_lowercase()).and_then(|id| id.as_ref().ok().copied()),
+            None => who.parse().ok(),
+        }
+        .unwrap_or(state.steam_id)
+    }
+
     /// There is nothing to show: Altess was closed on this page, the page has
     /// closed itself, or it opens in a window.
     fn is_over(&self) -> bool {
@@ -280,7 +312,7 @@ impl WebPage {
     /// Without the program that draws the page. Its address stays, for the next one.
     fn start_again(&mut self) {
         let url = self.wanted.take().or(Some(self.bar().url)).filter(|url| !url.is_empty());
-        *self = Self { wanted: url, unfit: self.unfit, ..Self::default() };
+        *self = Self { wanted: url, unfit: self.unfit, visited: self.visited, ..Self::default() };
     }
 
     /// The page does so by itself after Escape, but not one that hangs.
@@ -330,7 +362,10 @@ impl WebPage {
             let ctx = ctx.clone();
             match View::new(move || ctx.request_repaint_of(ViewportId::ROOT)) {
                 Ok(view) => self.view = Some(view),
-                Err(e) => return self.give_up(&e.to_string(), url.as_str()),
+                Err(e) => {
+                    self.unfit = true;
+                    return self.give_up(&e.to_string(), url.as_str());
+                }
             }
         }
         self.asked = url.to_string();
@@ -343,7 +378,7 @@ impl WebPage {
     /// The page goes to the window for Steam's pages, or to the browser.
     fn give_up(&mut self, why: &str, url: &str) {
         tracing::warn!("a page of Steam cannot be drawn in Altess's window: {why}");
-        crate::links::open_http(url);
+        crate::links::open_in_window(url);
         self.view = None;
     }
 
@@ -624,7 +659,7 @@ impl WebPage {
                 }
             } else if let Some(link) = &menu.link {
                 if entry(ui, t!("Open link in new tab"), true) {
-                    crate::links::open_http(link);
+                    crate::links::open_in_window(link);
                 }
                 if entry(ui, t!("Copy link address"), true) {
                     ctx.copy_text(link.clone());
@@ -1099,16 +1134,17 @@ mod tests {
         client: client::Client,
         asked: tokio::sync::mpsc::UnboundedReceiver<client::Command>,
         page: WebPage,
+        me: model::SteamId,
     }
 
     impl Altess {
         fn new() -> Self {
             let (tx, asked) = tokio::sync::mpsc::unbounded_channel();
-            Self { ctx: Stage::new().ctx, client: client::Client::from_sender(tx), asked, page: WebPage::default() }
+            Self { ctx: Stage::new().ctx, client: client::Client::from_sender(tx), asked, page: WebPage::default(), me: 0 }
         }
 
         fn frame(&mut self, shown: bool) {
-            let (state, local, theme) = (client::State::default(), local::LocalState::default(), ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() });
+            let (state, local, theme) = (client::State { steam_id: self.me, ..Default::default() }, local::LocalState::default(), ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() });
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
             let cx = &mut Ctx::new(&state, &local, &theme, 1.0, &self.client, &mut registry, &mut actions);
             let (screen, page) = (Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)), &mut self.page);
@@ -1210,6 +1246,29 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_page_may_have_changed_is_asked_for_once_it_is_left() {
+        let mut altess = Altess { me: 76561197960265729, ..Altess::new() };
+        let mut left = |altess: &mut Altess, shown: bool| {
+            altess.frame(shown);
+            std::iter::from_fn(|| altess.asked.try_recv().ok()).filter_map(|asked| if let client::Command::WebPageLeft { profile, .. } = asked { Some(profile) } else { None }).collect::<Vec<_>>()
+        };
+        assert!(left(&mut altess, false).is_empty(), "no page was shown yet");
+        altess.page.on_navigate(PAGE, Some(PORTAL));
+        for shown in [true, true] {
+            assert!(left(&mut altess, shown).is_empty());
+        }
+        assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![76561197960265729], vec![]]);
+        // The profile of somebody else, and its program ends with the window in the tray.
+        left(&mut altess, true);
+        altess.page.view.as_ref().unwrap().seen().url = "https://steamcommunity.com/profiles/76561197960287930/".into();
+        altess.frame(true);
+        assert_eq!(left(&mut altess, false), [76561197960287930]);
+        left(&mut altess, true);
+        altess.page.start_again();
+        assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![76561197960265729], vec![]]);
+    }
+
     #[test]
     fn the_arrows_lead_through_the_pages_that_were_visited() {
         let mut altess = Altess::new();

@@ -41,6 +41,12 @@ pub fn is_steam_page(url: &reqwest::Url) -> bool {
     HOSTS.contains(&url.host_str().unwrap_or_default()) && matches!(url.scheme(), "https" | "http") && url.port().is_none() && url.username().is_empty() && url.password().is_none()
 }
 
+/// Whether a payment begins on this page or below it.
+pub fn is_payment(url: &reqwest::Url) -> bool {
+    let page = format!("{}{}", url.host_str().unwrap_or_default(), url.path());
+    PAYING.iter().any(|first| page.strip_prefix(first).is_some_and(|more| more.is_empty() || more.starts_with('/')))
+}
+
 struct Helper {
     pid: u32,
     input: ChildStdin,
@@ -92,10 +98,12 @@ impl Window {
         let mut helper = Helper { pid, input, waiting: waiting.clone() };
         let (window, sink) = (Arc::downgrade(&self.0), sink.clone());
         std::thread::spawn(move || {
+            let mut used = false;
             for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
                 let (verb, about) = line.split_once(' ').unwrap_or((&line, ""));
                 match verb {
                     "SHOWN" | "FAILED" => {
+                        used |= verb == "SHOWN";
                         // A page takes the place of those asked for before it.
                         let mut waiting = waiting.lock().unwrap();
                         if let Some(last) = waiting.iter().rposition(|url| url == about) {
@@ -117,6 +125,9 @@ impl Window {
                     *slot = None;
                 }
                 waiting.lock().unwrap().drain(..).for_each(|url| sink(Event::WebPageFailed(url)));
+                if used {
+                    sink(Event::WebWindowClosed);
+                }
             }
             let _ = child.wait();
         });
@@ -177,6 +188,17 @@ pub(crate) mod tests {
             "https://login.steampowered.com/",
         ] {
             assert!(!shown(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_payment_begins_where_the_helper_says() {
+        let pays = |url: &str| is_payment(&url.parse().unwrap());
+        for page in ["https://store.steampowered.com/cart", "https://store.steampowered.com/cart/?snr=1", "https://store.steampowered.com/checkout/", "https://store.steampowered.com/steamaccount/addfunds#x", "https://checkout.steampowered.com/checkout/?purchasetype=self"] {
+            assert!(pays(page), "{page}");
+        }
+        for page in ["https://store.steampowered.com/", "https://store.steampowered.com/carts", "https://store.steampowered.com/account/", "https://steamcommunity.com/cart", "https://store.steampowered.com/app/620/cart"] {
+            assert!(!pays(page), "{page}");
         }
     }
 
@@ -242,7 +264,8 @@ pub(crate) mod tests {
         assert!(rx.try_recv().is_err(), "nothing has failed when Altess closes the window itself");
     }
 
-    /// The helper is told about three pages and says `says` before it dies.
+    /// The helper is told about three pages and says `says` before it dies. The pages
+    /// that failed, and "closed" when the window had shown one.
     #[cfg(unix)]
     fn failed_of_three(says: &str) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
@@ -256,8 +279,11 @@ pub(crate) mod tests {
         // The last sender goes with the thread that reads what the helper says.
         drop(sink);
         while let Ok(event) = rx.recv_timeout(WAIT) {
-            let Event::WebPageFailed(url) = event else { panic!("{event:?}") };
-            failed.push(url.trim_start_matches("https://steamcommunity.com/").to_string());
+            failed.push(match event {
+                Event::WebPageFailed(url) => url.trim_start_matches("https://steamcommunity.com/").to_string(),
+                Event::WebWindowClosed => "closed".into(),
+                event => panic!("{event:?}"),
+            });
         }
         failed
     }
@@ -268,8 +294,8 @@ pub(crate) mod tests {
         assert!(Window::default().open_with(Path::new("/nonexistent"), &Web::anonymous(), &page("https://steamcommunity.com/"), &sink().0).is_err());
         assert_eq!(failed_of_three("echo CLOSED"), ["1", "2", "3"], "WebKit is missing");
         assert_eq!(failed_of_three("kill -ABRT $$"), ["1", "2", "3"], "WebKit cannot start its processes");
-        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/2'\nkill -ABRT $$"), ["3"], "the second took the place of the first");
-        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/3'\nkill -ABRT $$"), [""; 0]);
+        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/2'\nkill -ABRT $$"), ["3", "closed"], "the second took the place of the first");
+        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/3'\nkill -ABRT $$"), ["closed"]);
         assert_eq!(failed_of_three("echo 'FAILED https://steamcommunity.com/3'\necho CLOSED"), ["3"]);
     }
 }

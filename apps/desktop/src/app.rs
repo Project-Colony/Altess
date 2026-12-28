@@ -1,6 +1,7 @@
 //! App root: owns the engine, the state snapshot, extensions, prefs and the overlay.
 
 use crate::builtin::group_chat::ChatTarget;
+use crate::links::{Web, WebPages};
 use crate::power::Power;
 use crate::tray::TrayCmd;
 use client::{Client, Command, Event, SavedAccount, State, state::Phase};
@@ -74,9 +75,12 @@ pub struct Prefs {
     /// The system's title bar and borders instead of our own (chrome.rs).
     #[serde(default)]
     pub system_title_bar: bool,
-    /// Steam's web pages open in Altess's own window instead of the browser (Linux).
-    #[serde(default = "yes")]
-    pub web_window: bool,
+    /// Where the pages of Steam's website open (Linux).
+    #[serde(default)]
+    pub web_pages: WebPages,
+    /// Only read: `false` stood for [`WebPages::Browser`] before.
+    #[serde(default = "yes", skip_serializing)]
+    web_window: bool,
     /// Show the account picker at startup instead of signing in automatically.
     pub ask_account: bool,
     #[serde(default = "yes")]
@@ -187,6 +191,16 @@ fn yes() -> bool {
     true
 }
 
+impl Prefs {
+    /// These settings with what an older Altess has saved in another form.
+    fn carried_over(mut self) -> Self {
+        if !std::mem::replace(&mut self.web_window, true) {
+            self.web_pages = WebPages::Browser;
+        }
+        self
+    }
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
@@ -207,6 +221,7 @@ impl Default for Prefs {
             language_asked: false,
             close_to_tray: true,
             system_title_bar: false,
+            web_pages: Default::default(),
             web_window: true,
             ask_account: false,
             auto_updates: true,
@@ -570,7 +585,7 @@ impl SteamApp {
         // screen). Other systems keep grayscale text: only Linux gets the
         // per-channel blending (see vendor/egui_glow).
         ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled(&Theme::default()));
-        let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        let mut prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).map(Prefs::carried_over).unwrap_or_default();
         prefs.overlay_keys = prefs.overlay_keys.checked();
         crate::overlay_keys::set(prefs.overlay_keys);
         let cfg_dir = client::store::config_dir();
@@ -664,7 +679,7 @@ impl SteamApp {
         let flags = std::sync::Arc::new(std::sync::Mutex::new(crate::builtin::settings::AppFlags {
             close_to_tray: prefs.close_to_tray,
             system_title_bar: prefs.system_title_bar,
-            web_window: prefs.web_window,
+            web_pages: prefs.web_pages,
             ask_account: prefs.ask_account,
             bigpicture_start: prefs.bigpicture_start,
             auto_updates: prefs.auto_updates,
@@ -1263,12 +1278,13 @@ impl SteamApp {
                         crate::links::open_in_browser(url);
                     }
                 }
-                Event::WebBeside(url) => _ = crate::links::open_http(url),
+                Event::WebBeside(url) => _ = crate::links::open_in_window(url),
                 Event::WebPageFailed(url) => {
                     crate::links::open_in_browser(url);
                     self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Altess could not show this page in its own window."));
                 }
                 Event::MaybePaid => self.client.send(Command::MaybePaid),
+                Event::WebWindowClosed => self.client.send(Command::WebPageLeft { profile: self.state.steam_id, language: i18n::language().steam_name().into() }),
                 Event::WebPageWaits => self.toast(now, i18n::t!("Opening Steam's website…"), i18n::t!("Altess is waiting for Steam to sign the page in.")),
                 Event::WebWindowToFront { pid, title } => {
                     #[cfg(target_os = "linux")]
@@ -1344,6 +1360,14 @@ impl SteamApp {
         if self.own_window(&page, arg.as_deref()) {
             return;
         }
+        match crate::links::instead(&page, arg.as_deref()) {
+            Some(url) => self.open_page(crate::steam::web_page::PAGE.into(), Some(url)),
+            None => self.open_page(page, arg),
+        }
+    }
+
+    /// Like [`Self::navigate`], but Altess's own page also for people who have chosen Steam's.
+    pub(crate) fn open_page(&mut self, page: String, arg: Option<String>) {
         if page != self.prefs.page || arg != self.current_arg {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.forward.clear();
@@ -1387,8 +1411,15 @@ impl SteamApp {
         self.go(page, arg);
     }
 
-    pub fn apply_actions(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
+    pub fn apply_actions(&mut self, ctx: &egui::Context, mut actions: Vec<Action>) {
         let now = ctx.input(|i| i.time);
+        let pages = crate::links::take_pages();
+        // Another window has asked for the page, or the tray.
+        if !pages.is_empty() && (self.hidden || ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().focused == Some(false))) {
+            self.steam.settings.to_main = true;
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        actions.extend(pages);
         for a in actions {
             match a {
                 Action::Navigate { page, arg } if !crate::parental::may_go(self, &page, arg.as_deref()) => {}
@@ -2000,6 +2031,7 @@ impl SteamApp {
             // Over a game the page opens in the overlay.
             Some(Link::Friends) if ui::steam(&self.prefs.theme) && !self.bigpicture.active && !self.overlay.is_visible() => crate::steam::friends::open(self),
             Some(Link::Friends) => actions.push(nav("community", None)),
+            Some(Link::Web(url)) => _ = crate::links::open_http(&url),
             Some(Link::Show) => {}
             Some(Link::Unsupported | Link::CdKeys(_)) => {
                 let link: String = raw.chars().take(100).collect();
@@ -2578,10 +2610,13 @@ impl eframe::App for SteamApp {
             self.prefs.close_to_tray = f.close_to_tray;
             self.prefs.system_title_bar = f.system_title_bar;
             crate::chrome::set_system_frame(&ctx, f.system_title_bar);
-            self.prefs.web_window = f.web_window;
+            self.prefs.web_pages = f.web_pages;
             let online = self.state.phase == Phase::LoggedIn && self.state.link == client::Link::Online;
-            crate::links::use_web_window(Some(&self.client).filter(|_| cfg!(target_os = "linux") && f.web_window && online));
-            crate::links::use_steam_pages(ui::steam(&self.prefs.theme));
+            crate::links::use_web_window(Some(&self.client).filter(|_| cfg!(target_os = "linux") && f.web_pages != WebPages::Browser && online));
+            let steam = ui::steam(&self.prefs.theme);
+            let main = steam && !self.bigpicture.active && !self.overlay.is_visible() && crate::steam::web_page::can_show(self);
+            crate::links::use_web(Web { choice: f.web_pages, main, me: self.state.steam_id });
+            crate::links::use_steam_pages(steam);
             self.prefs.ask_account = f.ask_account;
             if self.prefs.bigpicture_start != f.bigpicture_start {
                 self.prefs.bigpicture_start = f.bigpicture_start;
@@ -3374,6 +3409,19 @@ mod tests {
         let pos = clamp_position_to_monitor([500.0, 400.0], size, deck);
         assert!(pos[0] + size[0] <= deck[0]);
         assert!(pos[1] + size[1] <= safe[1]);
+    }
+
+    #[test]
+    fn the_switch_for_the_web_window_becomes_the_browser() {
+        use crate::links::WebPages;
+        let read = |saved: &str| serde_json::from_str::<Prefs>(saved).unwrap().carried_over();
+        for (saved, choice) in [("{}", WebPages::Own), (r#"{"web_window":true}"#, WebPages::Own), (r#"{"web_window":false}"#, WebPages::Browser), (r#"{"web_pages":"Steam"}"#, WebPages::Steam)] {
+            let prefs = read(saved);
+            assert_eq!(prefs.web_pages, choice, "{saved}");
+            // It is not said again, or a later choice would be lost.
+            let again = serde_json::to_string(&Prefs { web_pages: WebPages::Window, ..prefs }).unwrap();
+            assert_eq!(read(&again).web_pages, WebPages::Window);
+        }
     }
 
     #[test]

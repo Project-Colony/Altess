@@ -1181,6 +1181,7 @@ impl State {
             | Event::WebPageFailed(_)
             | Event::WebPageWaits
             | Event::MaybePaid
+            | Event::WebWindowClosed
             | Event::WebWindowToFront { .. } => {}
             Event::GameServerList { .. } | Event::LanServerList { .. } => {}
             Event::ServerPlayers { addr, result } => {

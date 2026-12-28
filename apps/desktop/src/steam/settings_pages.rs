@@ -397,7 +397,23 @@ fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Opti
         s::setting_switch(ui, t!("Close to tray"), t!("Keep Altess running in the system tray when you close the window."), &mut f.close_to_tray);
         s::setting_switch(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Altess's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
-        s::setting_switch(ui, t!("Open Steam's web pages in Altess"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        {
+            use crate::links::WebPages;
+            let options = [
+                (WebPages::Own, t!("Altess's own pages first")),
+                (WebPages::Steam, t!("Steam's pages")),
+                (WebPages::Window, t!("In a second window")),
+                (WebPages::Browser, t!("In the browser")),
+            ];
+            let rest = t!("You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out.");
+            let help = match f.web_pages {
+                WebPages::Own => format!("{} {rest}", t!("Altess draws the store, the community and profiles itself. The rest of Steam's website opens in the main window.")),
+                WebPages::Steam => format!("{} {rest}", t!("The store, the community and profiles are the pages of Steam's website, as in Steam's client. While one is open Altess takes about 0.7 GB more memory.")),
+                WebPages::Window => format!("{} {rest}", t!("Altess draws the store, the community and profiles itself. The rest of Steam's website opens in a second window.")),
+                WebPages::Browser => t!("Altess draws the store, the community and profiles itself. The rest of Steam's website opens in your browser, which has a sign-in of its own.").into(),
+            };
+            s::setting(ui, t!("Steam's web pages"), &help, |ui| s::choose(ui, &mut f.web_pages, &options));
+        }
     });
     #[cfg(target_os = "linux")]
     let can_handle = crate::desktop_entry::supported();
