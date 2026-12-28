@@ -464,8 +464,8 @@ pub fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>
 // ---------- fields ----------
 
 /// A text field 42 points high. `password` hides what is typed.
-pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32, password: bool) -> Response {
-    entry(ui, vec2(width, 42.0), value, hint, [10.0, 10.0], password).0
+pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32, masked: bool) -> Response {
+    entry(ui, vec2(width, 42.0), value, hint, [10.0, 10.0], masked).0
 }
 
 /// An [`input`] of this size, for a small bar.
@@ -474,7 +474,7 @@ pub fn field_sized(ui: &mut Ui, value: &mut String, size: Vec2) -> Response {
 }
 
 /// A field of `size` with its text `sides` points from the left and right edge, and where it is.
-fn entry(ui: &mut Ui, size: Vec2, value: &mut String, hint: &str, sides: [f32; 2], password: bool) -> (Response, Rect) {
+fn entry(ui: &mut Ui, size: Vec2, value: &mut String, hint: &str, sides: [f32; 2], masked: bool) -> (Response, Rect) {
     let (rect, spot) = ui.allocate_exact_size(size, Sense::hover());
     let ground = ui.painter().add(Shape::Noop);
     let id = spot.id.with("text");
@@ -487,7 +487,7 @@ fn entry(ui: &mut Ui, size: Vec2, value: &mut String, hint: &str, sides: [f32; 2
         inner,
         egui::TextEdit::singleline(value)
             .id(id)
-            .password(password)
+            .password(masked)
             .hint_text(hint)
             .font(font_light(14.0))
             .text_color(LABEL)
@@ -535,10 +535,10 @@ pub fn field_title(ui: &mut Ui, title: &str) {
 }
 
 /// [`field_title`] and an [`input`] of the full width.
-pub fn field(ui: &mut Ui, title: &str, value: &mut String, password: bool) -> Response {
+pub fn field(ui: &mut Ui, title: &str, value: &mut String, masked: bool) -> Response {
     field_title(ui, title);
     let width = ui.available_width();
-    input(ui, value, "", width, password)
+    input(ui, value, "", width, masked)
 }
 
 /// A field with a magnifier at the left and, once there is text, a cross that empties it.

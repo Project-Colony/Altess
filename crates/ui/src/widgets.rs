@@ -1492,15 +1492,15 @@ pub fn search_sized(ui: &mut Ui, t: &Theme, value: &mut String, hint: &str, widt
 }
 
 /// Labeled text input used on forms.
-pub fn field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, password: bool) -> Response {
+pub fn field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, masked: bool) -> Response {
     if steam(t) {
-        return steam_style::field(ui, label, value, password);
+        return steam_style::field(ui, label, value, masked);
     }
     ui.label(text_medium(label, 12.5, t.text_dim));
     ui.add_space(-2.0);
     let resp = ui.add(
         egui::TextEdit::singleline(value)
-            .password(password)
+            .password(masked)
             .font(font(15.0))
             .desired_width(f32::INFINITY)
             .margin(if t.widget_style == WidgetStyle::Adwaita { vec2(9.0, 7.0) } else { vec2(12.0, 10.0) }),

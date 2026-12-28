@@ -15,5 +15,5 @@ path = "src/main.rs"
 model.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-tao = "0.33"
-wry = "0.51"
+tao = "0.38"
+wry = "0.58"

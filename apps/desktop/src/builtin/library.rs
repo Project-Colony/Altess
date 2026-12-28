@@ -5393,11 +5393,11 @@ fn themed_shelf_header(ui: &mut Ui, t: &Theme, title: &str, line: bool, on_hide:
     delta
 }
 
-fn themed_shelf_scroll(ui: &Ui, salt: &str, delta: f32) -> egui::ScrollArea {
-    let mut scroll = egui::ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true])
+fn themed_shelf_scroll(ui: &Ui, place: &str, delta: f32) -> egui::ScrollArea {
+    let mut scroll = egui::ScrollArea::horizontal().id_salt(place).auto_shrink([false, true])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if delta != 0.0 {
-        let offset = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(salt))
+        let offset = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(place))
             .map(|s| s.clamped_offset().x).unwrap_or(0.0);
         scroll = scroll.horizontal_scroll_offset((offset + delta).max(0.0));
     }
