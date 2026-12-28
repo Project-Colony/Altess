@@ -948,9 +948,10 @@ unsafe extern "C" fn on_notify(_: Ptr, _: Ptr, page: &Page) {
 /// Any other new address is one that still loads, see [`Page::at`].
 unsafe extern "C" fn on_address(view: Ptr, _: Ptr, page: &Page) {
     /// A script has gone to a closed address without a load: back to the page before it.
+    /// Only after a click or a key. A page that does so by itself would load for ever.
     unsafe extern "C" fn closed(page: Ptr) -> c_int {
         let (api, page) = (api(), unsafe { &*page.cast::<Page>() });
-        if !page.closed.get() && unsafe { (api.webkit_web_view_is_loading)(page.view) } == 0 {
+        if !page.closed.get() && page.acted.get() && unsafe { (api.webkit_web_view_is_loading)(page.view) } == 0 {
             let there = uri_to_string(unsafe { (api.webkit_web_view_get_uri)(page.view) }).filter(|url| place_of(page, url) == Place::Closed);
             let at = CString::new(page.at.borrow().as_str());
             if let (Some(url), Ok(at)) = (there, at) {
