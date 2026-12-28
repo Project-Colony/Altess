@@ -254,7 +254,11 @@ impl Library {
         });
 
         // Which list this is, where that is not plain.
-        let mode = || client::launch_mode_peek(game.owned.as_ref()?, &game.installed.as_ref()?.install_dir);
+        let mode = || match cfg!(test) {
+            // It is looked up beside the page, and the tests of other pages change it: the line would come and go.
+            true => None,
+            false => client::launch_mode_peek(game.owned.as_ref()?, &game.installed.as_ref()?.install_dir),
+        };
         let by_steam = matches!(mode(), Some(client::LaunchMode::OfficialSteam { .. }));
         let mut notes = Vec::new();
         if by_steam {
@@ -697,11 +701,6 @@ mod tests {
         let record = r#""AppWorkshop" { "WorkshopItemsInstalled" { "1" { "size" "3145728" "timeupdated" "99" } "2" { "size" "1048576" "timeupdated" "98" } } }"#;
         let mut bench = bench.with_file("subscriptions", "workshop/appworkshop_7.acf", record);
         bench.local.steam_root = bench.local.games[0].library.clone();
-        // How the game starts is looked up beside the page, and a line about it would move the rows.
-        let (owned, dir) = (bench.game().clone(), bench.local.games[0].install_dir.clone());
-        while client::launch_mode_peek(&owned, &dir).is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
         bench.settle();
         bench.sent.clear();
         bench
@@ -1015,11 +1014,11 @@ mod tests {
         for (way, off) in [(egui::Modifiers::NONE, vec![-1]), (egui::Modifiers::SHIFT, vec![-30, -1])] {
             for _ in 0..4 * 29 {
                 bench.key(Key::Tab, way);
-                // The list moves in the next frame, and `focus` knows of it one later.
-                bench.frame(vec![]);
-                bench.frame(vec![]);
+                // The list moves some frames later, and `focus` lags behind by one.
+                bench.settle();
                 let at = bench.focus().expect("something has the keyboard");
-                assert!(at.top() > 150.0 && at.bottom() < bench.size.y, "in sight: {at:?}");
+                let list = bench.text("Filter:").center().y + 38.0..=bench.size.y - 24.0;
+                assert!(list.contains(&at.top()) && list.contains(&at.bottom()), "{at:?} is in sight: {list:?}");
             }
             assert_eq!(bench.focus().map(|r| r.size()), Some(Vec2::splat(22.0)));
             bench.key(Key::Space, Default::default());

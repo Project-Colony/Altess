@@ -1596,6 +1596,40 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn many_items_are_left_with_one_command_and_keep_their_files_until_steam_agrees() {
+        use egui::{Event, PointerButton, Pos2, RawInput, Rect};
+        let library_folder = std::env::temp_dir().join(format!("altess-leave-items-{}", std::process::id()));
+        let ws = library_folder.join("steamapps/workshop");
+        (1..=3).for_each(|id| std::fs::create_dir_all(ws.join(format!("content/7/{id}"))).unwrap());
+        std::fs::write(ws.join("appworkshop_7.acf"), r#""AppWorkshop" { "WorkshopItemsInstalled" { "1" { "size" "1" } "2" { "size" "1" } "3" { "size" "1" } } }"#).unwrap();
+        let game = InstalledGame {
+            app_id: 7, name: "Game".into(), install_dir: library_folder.join("steamapps/common/Game"), library: library_folder.clone(), size_on_disk: 1, last_updated: None,
+            last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+        };
+        let (egui, theme) = (egui::Context::default(), Theme::nevko());
+        ui::install_fonts(&egui);
+        theme.apply(&egui);
+        let (state, local) = (client::State::default(), local::LocalState::default());
+        let mut library = Library { props: Some(Props { app: 7, tab: PropTab::Workshop, ws_selecting: true, ws_selected: [1, 3].into(), ws_confirm: true, ..Default::default() }), ..Default::default() };
+        let mut draw = |events| {
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (client, mut registry, mut actions) = (client::Client::from_sender(sender), extensions::Registry::default(), Vec::new());
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))), events, ..Default::default() };
+            let mut out = egui.run_ui(input, |ui| library.tab_workshop(ui, &theme, &mut Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions), 7, Some(&game)));
+            out.textures_delta.clear();
+            (crate::steam::settings_window::texts(&out.shapes), std::iter::from_fn(|| sent.try_recv().ok()).map(|c| format!("{c:?}")).collect::<Vec<_>>())
+        };
+        draw(vec![]);
+        let words = draw(vec![]).0;
+        let at = words.iter().find(|t| t.0.ends_with("Unsubscribe")).unwrap_or_else(|| panic!("no button in {words:?}")).1.center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let sent: Vec<String> = [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)]].into_iter().flat_map(|events| draw(events).1).collect();
+        assert_eq!(sent, ["WorkshopChange { app_id: 7, change: Leave([1, 3]) }"]);
+        assert_eq!(std::fs::read_dir(ws.join("content/7")).unwrap().count(), 3);
+        std::fs::remove_dir_all(library_folder).unwrap();
+    }
 }
 
 #[cfg(test)]
