@@ -270,7 +270,7 @@ pub(super) fn titles(app: &mut SteamApp, ui: &mut Ui, head: Rect, actions: &mut 
     ui.min_rect().right()
 }
 
-/// Aurora's own mark, where Steam has its logo. The mark fills 7/9 of the
+/// Altess's own mark, where Steam has its logo. The mark fills 7/9 of the
 /// height of its picture; drawn 8/7 as large it is 16 points high, as Steam's.
 pub(super) fn mark(ui: &Ui, rect: Rect, color: Color32) {
     let rect = Rect::from_center_size(rect.center(), rect.size() * (8.0 / 7.0));
@@ -373,7 +373,7 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
     let bell = chip(ui, t!("View Notifications"), rect, glyphs::BELL, 14.0, tint, angle);
     crate::shell::notifications_popup(app, &bell.with_new_rect(raised(rect)), t, data, actions);
 
-    // Steam turns this one blue when there is news. Aurora does not ask for that.
+    // Steam turns this one blue when there is news. Altess does not ask for that.
     let tint = Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, Color32::WHITE] };
     let rect = ending(rect.left() - 8.0, 48.0);
     if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint, 0.0).clicked() {
@@ -611,7 +611,7 @@ fn tab_lists(app: &mut SteamApp, ui: &mut Ui, tabs: &[(String, Response)], plugi
 
 // ---------- address bar ----------
 
-/// The page on the web that a place in Aurora stands for. The store and the
+/// The page on the web that a place in Altess stands for. The store and the
 /// profiles tell theirs while they are drawn (`links::page_url_menu`), which
 /// is more exact. `None`: not a page of the web, so without an address bar.
 fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
@@ -694,7 +694,7 @@ enum Bar {
 
 /// The address of the page. A click copies it. The button before it loads the
 /// page again, and goes while that lasts. Only a page of Steam's website has it:
-/// Aurora's own keep what they have loaded and cannot be told to.
+/// Altess's own keep what they have loaded and cannot be told to.
 fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> Option<Bar> {
     let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
     let mut clicked = None;

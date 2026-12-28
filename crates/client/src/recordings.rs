@@ -1,7 +1,7 @@
 //! What Steam recorded of your games, and the clips that you make of it here.
 //!
 //! Steam's folder is only read. Steam lists the clips that it made itself, so
-//! those of Aurora go to a folder of Aurora and have the same form there. What
+//! those of Altess go to a folder of Altess and have the same form there. What
 //! is Steam's is deleted only while nothing of Steam runs: it keeps a list of
 //! its recordings and may be writing the next one.
 
@@ -16,7 +16,7 @@ pub enum Request {
     List { steam_root: PathBuf },
     /// Keep what lies between two times of `from`, in milliseconds.
     Save { from: Box<Recording>, start: u64, end: u64, name: String },
-    /// It can't be undone. `own` for a clip in Aurora's folder.
+    /// It can't be undone. `own` for a clip in Altess's folder.
     Delete { steam_root: PathBuf, recording: Box<Recording>, own: bool },
     /// Keep a picture out of a recording as a screenshot: three bytes for each point.
     Picture { steam_root: PathBuf, game: AppId, size: (u32, u32), rgb: Vec<u8> },
@@ -24,7 +24,7 @@ pub enum Request {
 
 #[derive(Debug, Clone)]
 pub enum Response {
-    /// The newest first: those in Steam's folder and those in Aurora's.
+    /// The newest first: those in Steam's folder and those in Altess's.
     List { steam: Vec<Recording>, own: Vec<Recording> },
     /// The folder of the new clip.
     Saved(Result<PathBuf, String>),
@@ -41,7 +41,7 @@ fn own_folder() -> PathBuf {
     #[cfg(test)]
     let dir: Option<PathBuf> = None;
     #[cfg(not(test))]
-    let dir = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust").map(|d| d.data_dir().to_path_buf());
+    let dir = directories::ProjectDirs::from("dev", "Altess", "Altess").map(|d| d.data_dir().to_path_buf());
     dir.unwrap_or_else(crate::store::config_dir).join("recordings")
 }
 
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn steams_files_are_only_deleted_while_it_is_closed() {
-        let root = std::env::temp_dir().join(format!("aurora-client-recordings-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("altess-client-recordings-{}", std::process::id()));
         let (steam, own) = (root.join("steam"), root.join("own"));
         invented::video(&steam.join("video/bg_620_20261227_071500"), 1..4, "avc1.640032");
         let ask = |request, closed: bool| answer(request, 0, Path::to_path_buf, &own, move || closed);

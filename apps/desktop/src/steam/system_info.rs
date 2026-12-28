@@ -101,8 +101,8 @@ fn contents(ui: &mut Ui, page: Page, text: &str) -> bool {
     s::page_title(&mut ui, page.title());
     ui.add_space(-16.0);
     let about = match page {
-        Page::System => t!("Aurora has detected the following hardware and software in your system:"),
-        Page::Report => t!("Aurora has gathered the end of its log and the following data for your system. Nothing is sent. Names, addresses and tokens are taken out as far as Aurora can recognize them: read it before you pass it on."),
+        Page::System => t!("Altess has detected the following hardware and software in your system:"),
+        Page::Report => t!("Altess has gathered the end of its log and the following data for your system. Nothing is sent. Names, addresses and tokens are taken out as far as Altess can recognize them: read it before you pass it on."),
     };
     s::text(&mut ui, about, 14.0, 20.0, s::TEXT_DIM);
     ui.add_space(16.0);

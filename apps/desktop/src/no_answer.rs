@@ -1,4 +1,4 @@
-//! The window of a start that finds an Aurora which runs but takes no link: it
+//! The window of a start that finds an Altess which runs but takes no link: it
 //! hangs, or nothing on this computer could be listened on.
 
 use crate::app::{Prefs, lcd_subpixel_enabled, use_language};
@@ -21,7 +21,7 @@ pub fn show() -> eframe::Result {
     };
     // The name of the app, for its settings. They are only read here, because
     // they belong to the copy that runs: nothing is saved, no memory either.
-    ui::native::run("SteamInRust", options, Box::new(|cc| Ok(Box::new(NoAnswer::new(cc)))))
+    ui::native::run("Altess", options, Box::new(|cc| Ok(Box::new(NoAnswer::new(cc)))))
 }
 
 struct NoAnswer {
@@ -61,10 +61,10 @@ impl eframe::App for NoAnswer {
 
 /// Whether the button was pressed.
 fn message(ui: &mut Ui, t: &Theme) -> bool {
-    ui.label(w::text_bold(t!("Aurora is not responding"), 19.0, t.text));
+    ui.label(w::text_bold(t!("Altess is not responding"), 19.0, t.text));
     ui.add_space(8.0);
     let seconds = crate::links::CLAIM_PATIENCE.as_secs();
-    let text = t!("Aurora is already running, but it has not answered for {seconds} seconds. End that process, then try again.", seconds = seconds);
+    let text = t!("Altess is already running, but it has not answered for {seconds} seconds. End that process, then try again.", seconds = seconds);
     ui.add(egui::Label::new(w::text(text, 14.0, t.text_dim)).wrap());
     ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
         let ok = w::button(ui, t, None, t!("OK"), w::Kind::Primary, w::Size::Md);

@@ -67,7 +67,7 @@ mod tests {
     fn make(what: &[&str]) -> Option<Vec<u8>> {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let file = std::env::temp_dir().join(format!("aurora-avif-{}-{count}.avif", std::process::id()));
+        let file = std::env::temp_dir().join(format!("altess-avif-{}-{count}.avif", std::process::id()));
         let mut make = Command::new("ffmpeg");
         make.args(["-v", "error", "-y", "-f", "lavfi"]).args(what);
         let made = make.args(["-frames:v", "1", "-c:v", "libaom-av1", "-still-picture", "1", "-cpu-used", "8", "-crf", "10"]).arg(&file).status();

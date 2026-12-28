@@ -1,6 +1,6 @@
 //! The store in the Steam interface: a child module of `builtin::store`, so
 //! that its views reach the state and the requests of the store. The pages of
-//! the discovery queue and of the Points Shop keep Aurora's own form.
+//! the discovery queue and of the Points Shop keep Altess's own form.
 
 use super::*;
 use crate::steam::glyphs;

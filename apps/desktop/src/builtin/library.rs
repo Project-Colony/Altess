@@ -145,15 +145,15 @@ fn is_steam_drm(mode: &client::LaunchMode) -> bool {
 /// why it is taken (see docs/steam-compatibility.md).
 fn steam_features(mode: &client::LaunchMode) -> (&'static str, String) {
     let (label, mut why) = match mode {
-        client::LaunchMode::Aurora => (t!("Aurora"), t!("Achievements, cloud saves and friends work through Aurora.").to_string()),
+        client::LaunchMode::Altess => (t!("Altess"), t!("Achievements, cloud saves and friends work through Altess.").to_string()),
         client::LaunchMode::OfficialSteam { anti_cheat } => (if anti_cheat == client::STEAM_DRM { t!("Runs through Steam (Steam DRM)") } else if cfg!(windows) && anti_cheat != "Steam" { t!("Runs through Steam (anti-cheat)") } else { t!("Runs through Steam") }, t!("Uses {name}: starts through the official Steam client, which opens in the background.", name = anti_cheat)),
         client::LaunchMode::HeadlessHost { .. } => (t!("Your Steam (no window)"), t!("Starts a limited, windowless instance of your own installed Steam in the background, with no store or friends. It signs in and closes when the game does.").to_string()),
         client::LaunchMode::NoSteam { reason } => (t!("Starts without Steam"), i18n::tr_dyn(reason)),
     };
     // These start on the host whenever it can run.
-    if client::steam_build_unknown() && (is_steam_drm(mode) || matches!(mode, client::LaunchMode::Aurora | client::LaunchMode::NoSteam { .. })) {
+    if client::steam_build_unknown() && (is_steam_drm(mode) || matches!(mode, client::LaunchMode::Altess | client::LaunchMode::NoSteam { .. })) {
         why.push_str("\n\n");
-        why.push_str(t!("Aurora doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself."));
+        why.push_str(t!("Altess doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself."));
     }
     (label, why)
 }
@@ -277,7 +277,7 @@ struct CustomGame {
     steam_app_id: Option<u32>,
     /// The folder it starts in, "" = the one of its program.
     start_dir: String,
-    /// Aurora's own id for it (see `custom_id`), for its Proton choice and
+    /// Altess's own id for it (see `custom_id`), for its Proton choice and
     /// custom art. It never changes; 0 until given.
     id: AppId,
 }
@@ -291,7 +291,7 @@ struct Saved {
     hidden: BTreeSet<AppId>,
     custom: Vec<CustomGame>,
     collections: Vec<Collection>,
-    /// The dynamic ones, apart from the others: an Aurora that does not know
+    /// The dynamic ones, apart from the others: an Altess that does not know
     /// them would write them to Steam as simple ones, without their filter.
     dynamic_collections: Vec<Collection>,
     /// Hides the collection groups, "+ Collection" and "Add to collection"
@@ -411,7 +411,7 @@ pub(crate) enum MainAction {
     StorePage,
 }
 
-/// The installed tools with a newer build. Aurora looks after them on Linux only.
+/// The installed tools with a newer build. Altess looks after them on Linux only.
 fn old_tools<'a>(ctx: &Ctx<'a>) -> impl Iterator<Item = &'a InstalledGame> + use<'a> {
     let apps = ctx.state.apps.as_ref();
     ctx.local.tools.iter().filter(move |t| {
@@ -438,7 +438,7 @@ pub type SharedLibraryLayout = Arc<Mutex<Vec<themes::Node>>>;
 
 #[derive(Default)]
 pub struct Library {
-    /// Declarative library layout tree from the active theme (empty = default Aurora library).
+    /// Declarative library layout tree from the active theme (empty = default Altess library).
     layout: Option<SharedLibraryLayout>,
     /// This frame's downloads (paused?) and queue, for the right-click menu.
     downloading: HashMap<AppId, bool>,
@@ -509,7 +509,7 @@ pub struct Library {
     pub(crate) launch_answer: Option<(AppId, bool)>,
     /// Games whose conflict the player has heard of.
     conflict_told: BTreeSet<AppId>,
-    /// Games whose cloud was full when Aurora last looked.
+    /// Games whose cloud was full when Altess last looked.
     full_told: BTreeSet<AppId>,
     flags: Option<super::settings::SharedFlags>,
     notes: crate::notes::SharedNotes,
@@ -551,7 +551,7 @@ pub struct Library {
 
 impl Extension for Library {
     fn manifest(&self) -> Manifest {
-        Manifest { id: "library", name: "Library", author: "Aurora", description: "Your games, owned and installed", core: true, ..Manifest::DEFAULT }
+        Manifest { id: "library", name: "Library", author: "Altess", description: "Your games, owned and installed", core: true, ..Manifest::DEFAULT }
     }
 
     fn pages(&self) -> Vec<PageSpec> {
@@ -774,7 +774,7 @@ impl Extension for Library {
             client::Event::CloudReport { report, held_launch } => {
                 let name = ctx.state.app_name(report.app_id).unwrap_or_default().to_string();
                 self.cloud_checked.remove(&report.app_id);
-                // Aurora tries again by itself, and finds the same conflict each time.
+                // Altess tries again by itself, and finds the same conflict each time.
                 let new_conflict = !report.conflicts.is_empty() && self.conflict_told.insert(report.app_id);
                 if report.conflicts.is_empty() {
                     self.conflict_told.remove(&report.app_id);
@@ -947,7 +947,7 @@ impl Extension for Library {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(w::text_medium(t!("Non-Steam games from Steam"), 14.0, t.text));
-                    ui.add(egui::Label::new(w::text(t!("Adds the non-Steam games you added in the official Steam client (shortcuts.vdf) to Aurora's library."), 12.5, t.text_dim)).wrap());
+                    ui.add(egui::Label::new(w::text(t!("Adds the non-Steam games you added in the official Steam client (shortcuts.vdf) to Altess's library."), 12.5, t.text_dim)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if w::button(ui, &t, Some(icons::DOWNLOAD), t!("Import"), w::Kind::Secondary, w::Size::Sm).clicked() {
@@ -961,7 +961,7 @@ impl Extension for Library {
         });
         if !cfg!(windows) {
             let before = self.through_steam;
-            super::settings::switch(ui, &t, t!("Start games through the official Steam client"), t!("Aurora uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game."), &mut self.through_steam);
+            super::settings::switch(ui, &t, t!("Start games through the official Steam client"), t!("Altess uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game."), &mut self.through_steam);
             if self.through_steam != before {
                 client::launch_through_steam(self.through_steam);
             }
@@ -2542,7 +2542,7 @@ impl Library {
     }
 
     /// Steam's non-Steam games for this account, each with whether it's
-    /// new here (not in Aurora's list yet).
+    /// new here (not in Altess's list yet).
     fn steam_shortcuts(&self, ctx: &Ctx) -> Vec<(local::shortcuts::Shortcut, bool)> {
         let root = &ctx.local.steam_root;
         if root.as_os_str().is_empty() {
@@ -2579,7 +2579,7 @@ impl Library {
         ui::widgets::modal(ui.ctx(), egui::Id::unique("import-shortcuts")).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.label(w::text_bold(t!("Import from Steam"), 20.0, t.text));
-            ui.add(egui::Label::new(w::text(t!("Non-Steam games you added in the official Steam client. Ones already in Aurora are left out."), 12.5, t.text_dim)).wrap());
+            ui.add(egui::Label::new(w::text(t!("Non-Steam games you added in the official Steam client. Ones already in Altess are left out."), 12.5, t.text_dim)).wrap());
             ui.add_space(8.0);
             if list.is_empty() {
                 ui.label(w::text(t!("Steam has no non-Steam games for this account."), 13.0, t.text_faint));
@@ -2974,12 +2974,12 @@ impl Library {
         props::custom_art(self.custom.get(i)?.id, "capsule")
     }
 
-    /// A non-Steam game's place in the list, from Aurora's id for it.
+    /// A non-Steam game's place in the list, from Altess's id for it.
     fn custom_index(&self, id: AppId) -> Option<usize> {
         self.custom.iter().position(|g| g.id == id)
     }
 
-    /// The name of a non-Steam game, from Aurora's id for it.
+    /// The name of a non-Steam game, from Altess's id for it.
     pub(crate) fn custom_name(&self, id: u64) -> Option<&str> {
         self.custom.iter().find(|g| u64::from(g.id) == id).map(|g| g.name.as_str())
     }
@@ -3822,7 +3822,7 @@ impl Library {
                 w::radio_value(ui, t, &mut dlg.platform, "windows".to_string(), w::text(t!("Windows (runs with Proton)"), 13.5, t.text));
                 w::radio_value(ui, t, &mut dlg.platform, "linux".to_string(), w::text(t!("Linux (native)"), 13.5, t.text));
                 if dlg.platform == "linux" {
-                    ui.label(w::text(t!("Aurora's own Steam features work in the Windows version. The Linux version gets them from your Steam install."), 12.5, t.text_dim));
+                    ui.label(w::text(t!("Altess's own Steam features work in the Windows version. The Linux version gets them from your Steam install."), 12.5, t.text_dim));
                 }
             }
             ui.add_space(8.0);
@@ -4405,7 +4405,7 @@ impl Library {
         }
     }
 
-    /// Whether Aurora has a newer build for a game.
+    /// Whether Altess has a newer build for a game.
     fn needs_update(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
         self.outdated(ctx, g) && self.private_version(ctx, g.app_id).is_none()
     }
@@ -4514,9 +4514,9 @@ impl Library {
             let headless = ctx.state.online()
                 && ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|o| matches!(client::launch_mode_cached(o, &install_dir), client::LaunchMode::HeadlessHost { .. }));
             let body = if headless {
-                t!("{name} gets its Steam features (and Steam DRM check) from your own Steam. Aurora starts a limited, windowless copy of it — no store, friends or web browser — signs in, and closes it again when you quit the game.", name = name)
+                t!("{name} gets its Steam features (and Steam DRM check) from your own Steam. Altess starts a limited, windowless copy of it — no store, friends or web browser — signs in, and closes it again when you quit the game.", name = name)
             } else {
-                t!("{name} is protected by Steam DRM, so Aurora starts the official Steam client minimized in the background (no window) and closes it again when you quit the game.", name = name)
+                t!("{name} is protected by Steam DRM, so Altess starts the official Steam client minimized in the background (no window) and closes it again when you quit the game.", name = name)
             };
             ui.add(egui::Label::new(w::text(body, 14.0, t.text_dim)).wrap());
             ui.add_space(10.0);
@@ -4861,8 +4861,8 @@ fn custom_id(exe: &str) -> AppId {
     exe.bytes().fold(0x811c_9dc5, |h: u32, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) | CUSTOM_ID_BIT
 }
 
-/// For each of Steam's shortcuts, whether it's missing from Aurora's list. A
-/// game whose launch options were changed in Aurora is still the same one.
+/// For each of Steam's shortcuts, whether it's missing from Altess's list. A
+/// game whose launch options were changed in Altess is still the same one.
 fn new_shortcuts<'a>(custom: &[CustomGame], all: impl Iterator<Item = &'a local::shortcuts::Shortcut> + Clone) -> Vec<bool> {
     let same = |c: &CustomGame, s: &local::shortcuts::Shortcut| c.exe.trim().trim_matches('"') == s.exe && c.args.trim() == s.launch_options;
     // By id only when nothing matches exactly: games added by hand share the
@@ -6433,7 +6433,7 @@ mod themed_library_tests {
         frame(&mut library, &mut ctx, None);
         assert!(library.dialog.is_none() && commands.try_recv().is_err());
 
-        // Aurora's own buttons don't ask.
+        // Altess's own buttons don't ask.
         library.on_navigate("library", Some("verify:440"));
         library.run_pending(&mut ctx);
         assert!(matches!(commands.try_recv(), Ok(Command::VerifyGame { game, .. }) if game.app_id == 440));
@@ -6581,7 +6581,7 @@ mod themed_library_tests {
 
     #[test]
     fn a_note_in_the_settings_moves_to_the_one_store() {
-        let dir = std::env::temp_dir().join(format!("aurora-library-notes-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-library-notes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("620.txt"), "from the overlay").unwrap();
         let saved = r#"{"games":{"620":{"notes":"from the page"},"440":{"args":"-novid"}}}"#;

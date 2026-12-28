@@ -1,6 +1,6 @@
 //! Microphones and speakers through PulseAudio, which PipeWire serves too. Its
 //! library is loaded at run time: without it there is no sound, and the rest of
-//! Aurora runs.
+//! Altess runs.
 
 use super::{Devices, OnFrame, OnTrouble, Pull, Stream};
 use crate::codec::{FRAME, SAMPLE_RATE};
@@ -164,7 +164,7 @@ impl Context {
         let api = pulse()?;
         unsafe {
             let main = (api.mainloop_new)();
-            let context = (api.context_new)((api.mainloop_api)(main), c"Aurora".as_ptr());
+            let context = (api.context_new)((api.mainloop_api)(main), c"Altess".as_ptr());
             let c = Self { api, main, context };
             if (api.context_connect)(context, null(), 0, null()) < 0 {
                 return Err("The sound server doesn't answer".into());
@@ -393,7 +393,7 @@ pub fn open_output(device: Option<&str>, mut pull: Pull, on_trouble: OnTrouble) 
 }
 
 /// These need a sound server, and must not reach the one of the person who runs
-/// the tests: they only run where `AURORA_PRIVATE_SOUND` is set, beside a
+/// the tests: they only run where `ALTESS_PRIVATE_SOUND` is set, beside a
 /// PipeWire or PulseAudio of their own, whose process is `PULSE_PID`. They add
 /// empty devices to it with `pactl`.
 #[cfg(test)]
@@ -411,7 +411,7 @@ mod tests {
     }
 
     fn load(module: &[&str]) -> String {
-        assert!(std::env::var_os("AURORA_PRIVATE_SOUND").is_some(), "only with a sound server of its own");
+        assert!(std::env::var_os("ALTESS_PRIVATE_SOUND").is_some(), "only with a sound server of its own");
         let out = Command::new("pactl").arg("load-module").args(module).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap().trim().into()
@@ -481,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "wants a sound server of its own, see AURORA_PRIVATE_SOUND"]
+    #[ignore = "wants a sound server of its own, see ALTESS_PRIVATE_SOUND"]
     fn devices_play_and_record_and_another_one_steps_in() {
         let spare = Cable::new("spare");
         spare.make_default();
@@ -512,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "wants a sound server of its own, see AURORA_PRIVATE_SOUND"]
+    #[ignore = "wants a sound server of its own, see ALTESS_PRIVATE_SOUND"]
     fn a_microphone_is_let_go_of_also_when_it_was_unplugged() {
         let streams = || String::from_utf8(Command::new("pactl").args(["list", "short", "source-outputs"]).output().unwrap().stdout).unwrap();
         let cable = Cable::new("only");
@@ -529,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "wants a sound server of its own, see AURORA_PRIVATE_SOUND"]
+    #[ignore = "wants a sound server of its own, see ALTESS_PRIVATE_SOUND"]
     fn a_microphone_that_comes_later_is_used() {
         let (say, trouble) = mpsc::channel();
         let heard = Heard::default();
@@ -545,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "wants a sound server of its own, see AURORA_PRIVATE_SOUND"]
+    #[ignore = "wants a sound server of its own, see ALTESS_PRIVATE_SOUND"]
     fn nobody_waits_for_a_server_that_hangs() {
         let cable = Cable::new("slow");
         let speaking = play(Some(cable.name), 440.0);
@@ -566,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "wants a sound server of its own, see AURORA_PRIVATE_SOUND"]
+    #[ignore = "wants a sound server of its own, see ALTESS_PRIVATE_SOUND"]
     fn the_microphone_test_records_one_device_and_plays_on_another() {
         use crate::{EngineConfig, MicTester, TestEvent};
         use model::voice::{MicTest, MicTestOp};

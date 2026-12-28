@@ -17,7 +17,7 @@ use ui::widgets::{self as w, EditMenu};
 const SOFT: Color32 = hex(0xacb2b8);
 const GREY: Color32 = hex(0x969696);
 
-/// How many links and banned people the settings show, as Aurora's own do.
+/// How many links and banned people the settings show, as Altess's own do.
 const MOST: usize = 6;
 
 pub fn show(ctx: &egui::Context, state: &Steam, client: &impl Sender, ui_state: &mut GroupUiState) -> bool {

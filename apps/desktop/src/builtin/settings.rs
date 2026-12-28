@@ -93,7 +93,7 @@ pub struct AppFlags {
     pub close_to_tray: bool,
     /// The system's title bar and borders instead of our own.
     pub system_title_bar: bool,
-    /// Steam's web pages open in Aurora's own window.
+    /// Steam's web pages open in Altess's own window.
     pub web_window: bool,
     pub ask_account: bool,
     /// Big Picture opens by itself after the sign-in.
@@ -174,7 +174,7 @@ impl Settings {
 
 impl Extension for Settings {
     fn manifest(&self) -> Manifest {
-        Manifest { id: "settings", name: "Settings", author: "Aurora", description: "Appearance, plugins, account", core: true, ..Manifest::DEFAULT }
+        Manifest { id: "settings", name: "Settings", author: "Altess", description: "Appearance, plugins, account", core: true, ..Manifest::DEFAULT }
     }
 
     fn pages(&self) -> Vec<PageSpec> {
@@ -404,7 +404,7 @@ fn account(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, pages: &mut super::settings_ac
     });
 }
 
-/// The name of a "Status when Aurora starts" choice.
+/// The name of a "Status when Altess starts" choice.
 pub(crate) fn startup_status_label(s: Option<model::PersonaState>) -> String {
     s.map_or_else(|| t!("Same as last time").to_string(), |s| i18n::tr_dyn(s.label()).to_string())
 }
@@ -413,7 +413,7 @@ fn startup_status(ui: &mut Ui, t: &Theme, flags: &SharedFlags) {
     let mut status = flags.lock().unwrap().startup_status;
     egui::Frame::new().fill(t.surface).corner_radius(t.corner_small()).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(w::text_medium(t!("Status when Aurora starts"), 14.0, t.text));
+        ui.label(w::text_medium(t!("Status when Altess starts"), 14.0, t.text));
         ui.add(egui::Label::new(w::text(t!("With Invisible, friends see you as offline, and you can still chat."), 12.5, t.text_dim)).wrap());
         ui.add_space(6.0);
         egui::ComboBox::from_id_salt("startup-status").selected_text(startup_status_label(status)).width(220.0).show_ui(ui, |ui| {
@@ -516,7 +516,7 @@ fn notifications(ui: &mut Ui, t: &Theme, flags: &SharedFlags) {
     if cfg!(target_os = "linux") {
         ui.add_space(12.0);
         ui.label(w::text_semibold(t!("While the window is hidden"), 15.0, t.text));
-        ui.add(egui::Label::new(w::text(t!("Your desktop shows these while Aurora is in the tray, and on X11 also while it is minimized. Chat messages and Steam notifications go there too, if they are on above."), 12.5, t.text_dim)).wrap());
+        ui.add(egui::Label::new(w::text(t!("Your desktop shows these while Altess is in the tray, and on X11 also while it is minimized. Chat messages and Steam notifications go there too, if they are on above."), 12.5, t.text_dim)).wrap());
         ui.add_space(6.0);
         switch(ui, t, t!("A friend starts a game"), "", &mut f.notify_friend_game);
         switch(ui, t, t!("A friend comes online"), "", &mut f.notify_friend_online);
@@ -532,7 +532,7 @@ fn library(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
         ui,
         t,
         t!("Steam-style profile page"),
-        t!("Use the new Steam-style profile layout instead of Aurora's classic profile view."),
+        t!("Use the new Steam-style profile layout instead of Altess's classic profile view."),
         &mut steam_profile_ui,
     );
     flags.lock().unwrap().steam_profile_ui = steam_profile_ui;
@@ -550,7 +550,7 @@ fn library(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
     super::tools::section(ui, t, ctx);
 }
 
-/// Linux: pick which Proton Aurora runs Windows games with.
+/// Linux: pick which Proton Altess runs Windows games with.
 #[cfg(not(windows))]
 fn proton_version(ui: &mut Ui, t: &Theme) {
     let builds = client::proton_builds();
@@ -606,13 +606,13 @@ fn steam_download_settings(ui: &mut Ui, t: &Theme) {
             }
         }
     };
-    // Aurora's choice, put into Steam's settings before every game.
+    // Altess's choice, put into Steam's settings before every game.
     let mut dl = client::gameplay_downloads();
     switch(
         ui,
         t,
         t!("Allow downloads during gameplay"),
-        t!("Let Steam update other games and download shaders while you play. Off uses less memory while a game runs. Aurora sets this in Steam before every game."),
+        t!("Let Steam update other games and download shaders while you play. Off uses less memory while a game runs. Altess sets this in Steam before every game."),
         &mut dl,
     );
     if dl != client::gameplay_downloads() {
@@ -628,7 +628,7 @@ fn steam_download_settings(ui: &mut Ui, t: &Theme) {
         t!("Enable shader pre-caching"),
         t!("Download shaders already compiled for your GPU and driver, so games stutter less the first time you play."),
     );
-    // Linux: Aurora compiles before launch instead, and turns Steam's
+    // Linux: Altess compiles before launch instead, and turns Steam's
     // background processing off before every game while it does.
     #[cfg(not(windows))]
     {
@@ -733,7 +733,7 @@ fn appearance(
         ui,
         t,
         t!("Appearance"),
-        Some("Install and manage declarative theme packages (.zip / .aurora-theme)."),
+        Some("Install and manage declarative theme packages (.zip / .altess-theme)."),
     );
 
     let (themes_dir, mut hot_reload, last_error, active_id, script_error, missing_bundled) = {
@@ -760,7 +760,7 @@ fn appearance(
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             if w::button(ui, t, Some(icons::PACKAGE), "Install Theme…", w::Kind::Primary, w::Size::Md).clicked() {
                 if let Some(zip_path) = rfd::FileDialog::new()
-                    .add_filter("Aurora Theme", &["zip", "aurora-theme"])
+                    .add_filter("Altess Theme", &["zip", "altess-theme"])
                     .pick_file()
                 {
                     match themes::install_zip(&zip_path, &themes_dir) {
@@ -822,7 +822,7 @@ fn appearance(
 
     ui.add_space(16.0);
 
-    // Default (Aurora) card
+    // Default (Altess) card
     let default_active = active_id.is_none();
     egui::Frame::new()
         .fill(t.surface)
@@ -838,12 +838,12 @@ fn appearance(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(w::text_semibold("Default (Aurora)", 15.0, t.text));
+                        ui.label(w::text_semibold("Default (Altess)", 15.0, t.text));
                         if default_active {
                             ui.label(w::text_semibold(format!("{} Active", icons::CHECK), 12.0, t.play));
                         }
                     });
-                    ui.label(w::text("Aurora's built-in default interface and layout.", 12.5, t.text_dim));
+                    ui.label(w::text("Altess's built-in default interface and layout.", 12.5, t.text_dim));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !default_active && w::button(ui, t, Some(icons::CHECK), "Activate", w::Kind::Secondary, w::Size::Sm).clicked() {
@@ -870,7 +870,7 @@ fn appearance(
             t,
             icons::PALETTE,
             "No themes installed yet",
-            "Click \"Install Theme…\" above to install a .zip or .aurora-theme package.",
+            "Click \"Install Theme…\" above to install a .zip or .altess-theme package.",
         );
     } else {
         let mut uninstall_id: Option<String> = None;
@@ -1158,17 +1158,17 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
             });
             ui.add_space(8.0);
         };
-        row(ui, t!("Close to tray"), t!("Keep Aurora running in the system tray when you close the window."), &mut f.close_to_tray);
+        row(ui, t!("Close to tray"), t!("Keep Altess running in the system tray when you close the window."), &mut f.close_to_tray);
         row(ui, t!("Ask which account to use"), t!("Show the account picker at startup instead of signing in automatically."), &mut f.ask_account);
-        row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
+        row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Altess's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
-        row(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        row(ui, t!("Open Steam's web pages in Altess"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
         #[cfg(target_os = "linux")]
         if crate::desktop_entry::supported() {
             use crate::desktop_entry::{autostart, set_autostart};
             let was = autostart();
             let (mut on, mut tray) = (was.is_some(), was.unwrap_or_default());
-            row(ui, t!("Start Aurora with the computer"), t!("Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting."), &mut on);
+            row(ui, t!("Start Altess with the computer"), t!("Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting."), &mut on);
             if on {
                 row(ui, t!("Start in the tray"), t!("The window stays closed until you open it from the tray icon."), &mut tray);
             }
@@ -1209,14 +1209,14 @@ fn steam_links(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, handler: &mut Option<bool>
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 beside_switch(ui);
-                ui.label(w::text_semibold(t!("Open steam:// links with Aurora"), 14.5, t.text));
-                ui.add(egui::Label::new(w::text(t!("Store buttons, desktop shortcuts and links on web pages will open here. A link like steam://rungameid/570 starts the game without asking again. Aurora can't follow some of Steam's links, such as game invites, and says so. Turning it off gives them all back to the official Steam client."), 12.5, t.text_dim)).wrap());
+                ui.label(w::text_semibold(t!("Open steam:// links with Altess"), 14.5, t.text));
+                ui.add(egui::Label::new(w::text(t!("Store buttons, desktop shortcuts and links on web pages will open here. A link like steam://rungameid/570 starts the game without asking again. Altess can't follow some of Steam's links, such as game invites, and says so. Turning it off gives them all back to the official Steam client."), 12.5, t.text_dim)).wrap());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(toggle(&mut on)).changed() {
                     let r = if on { crate::links::register() } else { crate::links::unregister() };
                     match r {
-                        Ok(()) => ctx.toast(if on { t!("steam:// links now open in Aurora") } else { t!("steam:// links handed back") }),
+                        Ok(()) => ctx.toast(if on { t!("steam:// links now open in Altess") } else { t!("steam:// links handed back") }),
                         Err(e) => ctx.toast(i18n::tr_dyn(&e)),
                     }
                     *handler = None;
@@ -1367,7 +1367,7 @@ fn about(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         ui.horizontal(|ui| {
             w::logo(ui, t, 40.0);
             ui.vertical(|ui| {
-                ui.label(w::text_bold(format!("Aurora {}", env!("CARGO_PKG_VERSION")), 18.0, t.text));
+                ui.label(w::text_bold(format!("Altess {}", env!("CARGO_PKG_VERSION")), 18.0, t.text));
                 ui.label(w::text(t!("A native Steam client written in Rust."), 13.5, t.text_dim));
             });
         });

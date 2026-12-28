@@ -248,7 +248,7 @@ impl State {
         if drive.usual {
             let star = Rect::from_center_size(pos2(name.right() + 11.0, y - 1.0), Vec2::splat(14.0));
             g::paint(ui, star, g::STAR, YELLOW);
-            ui.interact(star, field.id.with("usual"), Sense::hover()).on_hover_text(t!("Aurora will default to installing content on this hard drive"));
+            ui.interact(star, field.id.with("usual"), Sense::hover()).on_hover_text(t!("Altess will default to installing content on this hard drive"));
         }
         s::arrow_down(p, pos2(rect.right() - 21.5, y), hex(0x189cff));
         s::focus(ui, &field, rect, 2.0);
@@ -448,7 +448,7 @@ fn paint_bar(p: &egui::Painter, bar: Rect, parts: [(Color32, u64); 6], total: u6
     }
 }
 
-/// Pictures of the store and the library that Aurora keeps on the disk.
+/// Pictures of the store and the library that Altess keeps on the disk.
 fn cache(ui: &mut Ui) {
     let id = Id::unique("image-cache-size");
     let size = ui.data(|d| d.get_temp::<u64>(id)).unwrap_or_else(|| {

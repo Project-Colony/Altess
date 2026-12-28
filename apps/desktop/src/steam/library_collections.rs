@@ -471,7 +471,7 @@ impl Library {
         }
         if rules.is_none() {
             let (chip, _) = row.add(&mut part, "steam-rules-later", t!("Unknown|filter"), &plain);
-            s::tip_under(chip, t!("This filter is of a newer version of Steam. Aurora keeps it as it is and shows only the games you added."));
+            s::tip_under(chip, t!("This filter is of a newer version of Steam. Altess keeps it as it is and shows only the games you added."));
         }
         let before: Vec<Choice> = rules.as_ref().map(Rules::sorted).unwrap_or_default();
         let mut choices = before.clone();

@@ -1,35 +1,35 @@
-# Writing Aurora plugins
+# Writing Altess plugins
 
 A plugin is a folder with a manifest (`plugin.toml`) and a script written in
 [Rhai](https://rhai.rs/book/), a small scripting language. It can react to
-events, show notifications, and add its own page to Aurora.
+events, show notifications, and add its own page to Altess.
 
 Plugins run in a sandbox. They cannot read files, use the network, or start
 programs, and they only get the permissions you approve. They do not change
-Aurora's own interface; for that, write a [theme](THEMING.md).
+Altess's own interface; for that, write a [theme](THEMING.md).
 
 There is no plugin store yet. Plugins made for Millennium or SteamBrew do not
-work in Aurora.
+work in Altess.
 
 ## Install a plugin
 
 1. Open **Settings → Plugins** and click **Open plugins folder**.
 2. Put the plugin's folder in there, so that you have
    `plugins/<plugin>/plugin.toml`.
-3. Click **Reload**, then turn the plugin on. Aurora lists the permissions it
+3. Click **Reload**, then turn the plugin on. Altess lists the permissions it
    asks for before it starts.
 
 The plugins folder is normally:
 
 | System | Folder |
 |---|---|
-| Linux | `~/.config/steaminrust/plugins` |
-| Windows | `%APPDATA%\SteamInRust\SteamInRust\config\plugins` |
+| Linux | `~/.config/altess/plugins` |
+| Windows | `%APPDATA%\Altess\Altess\config\plugins` |
 
 Two example plugins are already there, turned off:
 [Friend Alerts](../crates/plugins/examples/friend-alerts/main.rhai) and
 [Backlog Picker](../crates/plugins/examples/backlog/main.rhai). Copy one under a
-new folder name and a new `id` to start your own. Aurora puts the originals back
+new folder name and a new `id` to start your own. Altess puts the originals back
 if you delete their folders.
 
 ## Your first plugin
@@ -93,7 +93,7 @@ Click **Reload** in **Settings → Plugins** and turn it on.
 | `description` | No | Shown in Settings |
 | `permissions` | No | List of [permissions](#permissions). An unknown one stops the plugin from loading |
 | `main` | No | Script file inside the plugin's folder. Defaults to `main.rhai`; links and `..` are refused |
-| `[page]` | No | Adds a page to Aurora's navigation. Needs a `title`; `icon` is optional |
+| `[page]` | No | Adds a page to Altess's navigation. Needs a `title`; `icon` is optional |
 
 Icons: `bell`, `dice`, `chat`, `star`, `chart`, `trophy`, `fire`, `clock`,
 `users`, `note`, `globe`, `controller`, `lightning`, `gear`. Anything else shows
@@ -114,7 +114,7 @@ a puzzle piece.
 
 `chat.read`, `chat.write` and `status.write` are shown with a warning. Calling a
 function without its permission is an error. If an update to your plugin asks for
-a new permission, Aurora stops it until the user approves again.
+a new permission, Altess stops it until the user approves again.
 
 ## Functions
 
@@ -122,7 +122,7 @@ a new permission, Aurora stops it until the user approves again.
 |---|---|
 | `log(text)` | Adds a line to the plugin's log in Settings. `print` and `debug` do the same |
 | `now()` | Current time, in seconds since 1970 (UTC) |
-| `notify(text)` | Shows a notification inside Aurora, up to 300 characters |
+| `notify(text)` | Shows a notification inside Altess, up to 300 characters |
 | `me()` | `#{steam_id, name, status}`, or `()` when it isn't known |
 | `friends()` | Array of `#{steam_id, name, status, game}`. `game` is `()` when they aren't playing |
 | `library()` | Array of `#{app_id, name, installed, playtime_minutes}` |
@@ -147,7 +147,7 @@ are turned off, so a plugin is a single script.
 
 ## Hooks
 
-Aurora calls these functions if your script has them:
+Altess calls these functions if your script has them:
 
 | Hook | When |
 |---|---|
@@ -164,7 +164,7 @@ Aurora calls these functions if your script has them:
 | `friend_game` | `steam_id`, `name`, `game` (`()` when they stop playing) | `friends.read` |
 | `message` | `steam_id`, `name`, `text` | `chat.read` |
 
-- `on_load()` runs before Aurora hands over any data: `me()` is `()`, and
+- `on_load()` runs before Altess hands over any data: `me()` is `()`, and
   `friends()` and `library()` are empty. Read them in `on_event` or `page`.
 - `page()` runs again each time the page is drawn, so keep it light and do the
   work in `on_event` or `on_click`.

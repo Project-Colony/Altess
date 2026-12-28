@@ -1,8 +1,8 @@
 //! Recordings and clips in the window of the screenshots: their tiles, the
 //! player with its time line, cutting, and what a clip can become.
 //!
-//! The files are Steam's, or Aurora's own for the clips that are made here (see
-//! [`client::recordings`]). Steam can write into a time line and Aurora doesn't,
+//! The files are Steam's, or Altess's own for the clips that are made here (see
+//! [`client::recordings`]). Steam can write into a time line and Altess doesn't,
 //! so marks are shown and not set.
 //! The sizes are those of the files of Steam's client; no picture of it was
 //! there to compare with.
@@ -83,7 +83,7 @@ impl Media {
 #[derive(Clone)]
 pub struct Tape {
     pub r: Rc<Recording>,
-    /// It lies in Aurora's folder.
+    /// It lies in Altess's folder.
     pub own: bool,
     /// In the list by session: the one that this entry stands for.
     pub session: Option<usize>,
@@ -253,7 +253,7 @@ pub struct State {
     pub export: Option<export::Window>,
     /// The question before a cut takes the place of its clip.
     replace: Option<(Tape, (u64, u64))>,
-    /// The clip of Aurora that goes when the new one is there.
+    /// The clip of Altess that goes when the new one is there.
     replaced: Option<Tape>,
     /// Whether the window was told to cover the screen.
     full: bool,
@@ -841,10 +841,10 @@ impl Screenshots {
                 self.jumps(ui, film, pos2(rect.center().x, y), rt);
             }
             (Some(v), _) if !playable(v) => {
-                let text = t!("It is recorded in {codec}, which Aurora can't play. It can still be cut and exported.", codec = codec_name(&v.codec));
+                let text = t!("It is recorded in {codec}, which Altess can't play. It can still be cut and exported.", codec = codec_name(&v.codec));
                 words(ui, rect, t!("This recording can't be played here"), &text);
             }
-            _ if !video::supported() => _ = words(ui, rect, t!("This recording can't be played here"), t!("Recordings need FFmpeg. Install the ffmpeg package, then restart Aurora.")),
+            _ if !video::supported() => _ = words(ui, rect, t!("This recording can't be played here"), t!("Recordings need FFmpeg. Install the ffmpeg package, then restart Altess.")),
             (_, Some(Status::Failed)) => {
                 let y = rect.center().y;
                 ui.painter().rect_filled(rect, SQUARE, Color32::from_black_alpha(0xee));
@@ -1777,7 +1777,7 @@ impl Screenshots {
         let Some(sheet) = self.view.tapes.sheet.take() else { return };
         let (mut open, mut done) = (true, false);
         let clip = sheet.tape.r.clip.is_some();
-        // A cut of a clip can take its place, when the clip is Aurora's. Steam's stay as they are.
+        // A cut of a clip can take its place, when the clip is Altess's. Steam's stay as they are.
         let mut lines = Vec::new();
         if sheet.cut.is_some() {
             if clip && sheet.tape.own {
@@ -1797,7 +1797,7 @@ impl Screenshots {
             let (head, _) = ui.allocate_exact_size(vec2(wide, 27.0), Sense::hover());
             s::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 14.0), Align::Min, &t!("Save").to_uppercase(), w::font_bold(14.0), hex(0x4297f8));
             for (n, glyph, label) in lines {
-                let why = (n == 2 && !video::export::available()).then_some(t!("Exporting needs FFmpeg. Install the ffmpeg package, then restart Aurora."));
+                let why = (n == 2 && !video::export::available()).then_some(t!("Exporting needs FFmpeg. Install the ffmpeg package, then restart Altess."));
                 if share_row(ui, glyph, label, why).clicked() {
                     picked = Some(n);
                 }
@@ -2121,7 +2121,7 @@ mod tests {
     }
 
     #[test]
-    fn only_clips_of_aurora_are_replaced() {
+    fn only_clips_of_altess_are_replaced() {
         for own in [false, true] {
             let one = vec![clip("c1", "two", 20_000, 22_000, "hvc1.1.6")];
             let (mut b, _rt) = if own { bench(vec![], one) } else { bench(one, vec![]) };
@@ -2129,7 +2129,7 @@ mod tests {
             b.frame(vec![]);
             // The player has no H.265, and the clip can still be cut.
             assert!(b.has("This recording can't be played here"));
-            assert!(b.has("It is recorded in H.265 (HEVC), which Aurora can't play. It can still be cut and exported."));
+            assert!(b.has("It is recorded in H.265 (HEVC), which Altess can't play. It can still be cut and exported."));
             b.page.view.tapes.film.as_mut().unwrap().cut = Some((1000, 5000));
             let at = button(&mut b, "Save / Share");
             b.click(at);
@@ -2388,7 +2388,7 @@ mod tests {
     #[test]
     fn a_game_that_was_added_to_steam_has_its_name() {
         // The list of such games as Steam writes it.
-        let root = std::env::temp_dir().join(format!("aurora-tape-names-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("altess-tape-names-{}", std::process::id()));
         let config = root.join("userdata/1/config");
         std::fs::create_dir_all(&config).unwrap();
         let id: u32 = 0x8000_0007;

@@ -77,12 +77,12 @@ mod tests {
             ..Default::default()
         };
         let mut answer = CAuthenticationRefreshTokenEnumerateResponse {
-            refresh_tokens: vec![token(1, "Phone", 3, use_of(100, "Lyon", "FR")), token(2, " Aurora ", 1, use_of(70, "", "FR")), token(3, "Firefox", 2, None), token(4, "", 9, use_of(200, "", ""))],
+            refresh_tokens: vec![token(1, "Phone", 3, use_of(100, "Lyon", "FR")), token(2, " Altess ", 1, use_of(70, "", "FR")), token(3, "Firefox", 2, None), token(4, "", 9, use_of(200, "", ""))],
             requesting_token: Some(2),
         };
         let list = devices(answer.clone());
         assert_eq!(list.iter().map(|d| (d.id, d.this)).collect::<Vec<_>>(), [(2, true), (4, false), (1, false), (3, false)]);
-        assert_eq!((list[0].name.as_str(), list[0].kind, list[1].kind, list[3].kind), ("Aurora", DeviceKind::Client, DeviceKind::Unknown, DeviceKind::Browser));
+        assert_eq!((list[0].name.as_str(), list[0].kind, list[1].kind, list[3].kind), ("Altess", DeviceKind::Client, DeviceKind::Unknown, DeviceKind::Browser));
         assert_eq!(list[2].last_seen, Some(DeviceUse { time: 100, place: "Lyon, FR".into() }));
         assert_eq!(list[0].last_seen.as_ref().unwrap().place, "FR");
         assert_eq!(list[3].last_seen.as_ref().unwrap().time, 50, "never seen in use");

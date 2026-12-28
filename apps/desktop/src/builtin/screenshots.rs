@@ -1,6 +1,6 @@
 //! Desktop Screenshots Manager (`View -> Screenshots`).
 //!
-//! Shows the screenshots of this computer, Aurora's own and those in Steam's
+//! Shows the screenshots of this computer, Altess's own and those in Steam's
 //! `userdata/*/760/remote/*/screenshots` folders, and shares them on Steam. The
 //! Steam interface has a window for them (`steam/screenshots.rs`), with the ones
 //! on the profile too, and with what Steam recorded. The files are read and
@@ -78,7 +78,7 @@ impl Item {
 
     /// The address to draw it with, `wide` pixels wide.
     fn drawn(&self, wide: f32) -> String {
-        // The small copies that Steam and Aurora make are 200 pixels wide.
+        // The small copies that Steam and Altess make are 200 pixels wide.
         match self.shot.as_ref().and_then(|s| s.thumbnail.as_ref()).filter(|_| wide <= 200.0) {
             Some(small) => crate::local_art::picture(small),
             None => self.picture(),
@@ -356,7 +356,7 @@ impl Screenshots {
         match response {
             Response::Local(shots) => {
                 let mut shots = shots.clone();
-                // Steam doesn't know the games that were added to Aurora.
+                // Steam doesn't know the games that were added to Altess.
                 for shot in shots.iter_mut().filter(|s| s.app().is_none() && s.shortcut.is_none()) {
                     let game = shot.game;
                     shot.shortcut = ctx.with_ext("library", |library: &mut super::library::Library, _| library.custom_name(game).map(String::from)).flatten();
@@ -513,7 +513,7 @@ impl Extension for Screenshots {
         Manifest {
             id: "screenshots",
             name: "Screenshots",
-            author: "Aurora",
+            author: "Altess",
             description: "View, manage, and organize game screenshots",
             core: true,
             ..Manifest::DEFAULT

@@ -89,7 +89,7 @@ pub struct State {
     pub my_reviews: HashMap<AppId, Result<Option<model::UserReview>, String>>,
     /// What your friends wrote about each game that was looked at.
     pub friend_reviews: HashMap<AppId, Result<Vec<model::AppReview>, String>>,
-    /// Your votes on reviews since the start of Aurora. Steam's lists don't say how you voted before.
+    /// Your votes on reviews since the start of Altess. Steam's lists don't say how you voted before.
     pub review_votes: HashMap<u64, model::ReviewVote>,
     /// The store's personal picks for this account (after sign-in).
     pub store_recs: Option<model::StoreRecommendations>,
@@ -104,7 +104,7 @@ pub struct State {
     /// Where each kind of notification shows (`None`: unknown, Steam hasn't said).
     pub notify_prefs: Option<model::NotifyPrefs>,
     pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
-    /// Aurora can make and take voice calls.
+    /// Altess can make and take voice calls.
     pub voice_ready: bool,
     /// The voice call you're in and who's ringing you.
     pub voice: model::voice::VoiceState,
@@ -222,13 +222,13 @@ pub struct State {
     pub group_member_search: HashMap<GroupChatId, Vec<Persona>>,
     pub launching: Option<AppId>,
     pub playing: Option<AppId>,
-    /// Everything that Aurora has started and that runs: SteamVR goes on behind its games.
+    /// Everything that Altess has started and that runs: SteamVR goes on behind its games.
     pub running: std::collections::HashSet<AppId>,
     /// The running game's lobby, if it's in one ("Invite to lobby").
     pub game_lobby: Option<u64>,
     /// The running game's join string, rich presence `connect` ("Invite to game").
     pub game_connect: Option<String>,
-    /// How each game was last started (Aurora / official Steam / no Steam).
+    /// How each game was last started (Altess / official Steam / no Steam).
     pub launch_modes: HashMap<AppId, crate::LaunchMode>,
     pub last_error: Option<String>,
     pub guard_error: Option<String>,
@@ -1187,7 +1187,7 @@ impl State {
     /// Whether this running game can be told to join somebody. It can on our
     /// steamclient, but not on Valve's (the windowless host, the official client).
     pub fn hears_joins(&self, app_id: AppId) -> bool {
-        self.launch_modes.get(&app_id) == Some(&crate::LaunchMode::Aurora)
+        self.launch_modes.get(&app_id) == Some(&crate::LaunchMode::Altess)
     }
 
     pub fn me(&self) -> Option<&Persona> {
@@ -1538,7 +1538,7 @@ mod family_tests {
         let mut state = State::default();
         assert!(!state.hears_joins(10));
         for (mode, hears) in [
-            (LaunchMode::Aurora, true),
+            (LaunchMode::Altess, true),
             (LaunchMode::HeadlessHost { steam_drm: false }, false),
             (LaunchMode::OfficialSteam { anti_cheat: "Steam".into() }, false),
             (LaunchMode::NoSteam { reason: String::new() }, false),

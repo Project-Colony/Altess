@@ -5,7 +5,7 @@ use super::*;
 use client::game_page::{Activity, ActivityEntry};
 use client::hub::FileEntry;
 
-/// The room for likes and comments under an entry, which Aurora does not load.
+/// The room for likes and comments under an entry, which Altess does not load.
 const FOOT: f32 = 33.0;
 /// Pictures are at most this wide.
 const SHOT: f32 = 545.0;

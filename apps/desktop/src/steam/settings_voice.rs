@@ -1,7 +1,7 @@
 //! The voice page of the settings, with the microphone test.
 //!
 //! Steam's three switches for echo, noise and automatic volume are not here:
-//! nothing in Aurora does that yet.
+//! nothing in Altess does that yet.
 
 use super::*;
 use client::Command;
@@ -222,9 +222,9 @@ fn about_wayland(ui: &mut Ui, ctx: &mut Ctx, key: &str) {
     }
     let label = t!("The key in windows of Wayland");
     if key.starts_with("Mouse") {
-        s::setting(ui, label, t!("There, a mouse button does not count. It does in Aurora's own windows and in games on XWayland."), |_| {});
+        s::setting(ui, label, t!("There, a mouse button does not count. It does in Altess's own windows and in games on XWayland."), |_| {});
     } else if let Some(line) = ptt::desktop_line(key) {
-        let help = format!("{}\n{line}", t!("There, Hyprland decides about the key. It wants this line in its configuration. Aurora's own windows and games on XWayland don't need it."));
+        let help = format!("{}\n{line}", t!("There, Hyprland decides about the key. It wants this line in its configuration. Altess's own windows and games on XWayland don't need it."));
         if s::setting(ui, label, &help, |ui| s::card_button(ui, t!("Copy")).clicked()) {
             ui.ctx().copy_text(line);
             ctx.toast(t!("Copied!"));

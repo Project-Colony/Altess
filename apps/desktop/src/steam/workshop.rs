@@ -179,7 +179,7 @@ impl Mine {
 
 impl Workshop {
     /// The page in Steam's form. `false`: another theme, or Steam did not
-    /// send its page; then Aurora's own list, which asks the connection, is drawn.
+    /// send its page; then Altess's own list, which asks the connection, is drawn.
     pub(super) fn steam_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
         if !ui::steam(t) {
             return false;
@@ -199,7 +199,7 @@ impl Workshop {
             ctx.send(Command::WebPage(request));
         }
         let (page, error) = match got {
-            // Aurora's own list has none of the account's.
+            // Altess's own list has none of the account's.
             Some(Err(e)) if self.steam.view == View::Browse && !self.steam.query.mine.is_empty() => (None, Some(e)),
             Some(Err(_)) => return false,
             Some(Ok(page)) => (Some(page), None),

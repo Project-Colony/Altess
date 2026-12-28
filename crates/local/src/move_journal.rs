@@ -1,11 +1,11 @@
-//! A move that Aurora or the computer didn't live to finish. Before a move
+//! A move that Altess or the computer didn't live to finish. Before a move
 //! touches anything it writes down in the old library what it is going to do.
 //! [`cut_off_moves`] finds that at the next start, and the move is finished or
 //! undone. A child module of `manage`.
 
 use super::*;
 
-/// What a move has in hand: `steamapps/.aurora-move-<app>-<tag>.json` in the
+/// What a move has in hand: `steamapps/.altess-move-<app>-<tag>.json` in the
 /// old library. Where everything is follows from this, so nothing can be
 /// deleted that isn't named here.
 #[derive(Debug, Serialize, Deserialize)]
@@ -41,7 +41,7 @@ const MOVED: &str = "\nmoved\n";
 const RECORD_GONE: &str = "\nrecord gone\n";
 
 /// The journal of a move that runs. The open file is locked, so that a second
-/// Aurora leaves the move alone.
+/// Altess leaves the move alone.
 pub(super) struct Journal {
     path: PathBuf,
     file: fs::File,
@@ -57,7 +57,7 @@ pub(super) fn new_tag() -> String {
 
 /// Where the copy of a folder is put together, beside its new place.
 pub(super) fn stage_name(app_id: AppId, tag: &str) -> String {
-    format!(".aurora-move-{app_id}-{tag}")
+    format!(".altess-move-{app_id}-{tag}")
 }
 
 /// A short text for what is in a folder, or for where a link leads. Times count
@@ -115,7 +115,7 @@ impl Plan {
 /// Where an old folder goes before it is deleted: under the first name it is
 /// looked at once more, under the second one it is on its way out.
 fn old_names(from: &Path, app_id: AppId, tag: &str) -> [PathBuf; 2] {
-    ["old", "gone"].map(|what| from.with_file_name(format!(".aurora-{what}-{app_id}-{tag}")))
+    ["old", "gone"].map(|what| from.with_file_name(format!(".altess-{what}-{app_id}-{tag}")))
 }
 
 /// Delete the old folder after its copy is in place, but not something that was
@@ -170,7 +170,7 @@ impl Journal {
         let fresh = path.with_extension("json.tmp");
         let written = (|| -> std::io::Result<fs::File> {
             let mut file = fs::File::create_new(&fresh)?;
-            // A drive without locks has no second Aurora that could ask.
+            // A drive without locks has no second Altess that could ask.
             let _ = file.try_lock();
             file.write_all(&serde_json::to_vec(&plan)?)?;
             file.sync_all()?;
@@ -227,21 +227,21 @@ pub struct CutOffMove {
 }
 
 /// The moves in these libraries that were cut off, from their journals. One
-/// that still runs in another Aurora is not among them.
+/// that still runs in another Altess is not among them.
 pub fn cut_off_moves(libraries: &[PathBuf]) -> Vec<CutOffMove> {
     let mut found = Vec::new();
     for library in libraries {
         for entry in fs::read_dir(library.join("steamapps")).into_iter().flatten().flatten() {
             let name = entry.file_name();
             // A journal that wasn't complete yet: its move has touched nothing.
-            if name.to_str().is_some_and(|n| n.starts_with(".aurora-move-") && n.ends_with(".json.tmp")) {
+            if name.to_str().is_some_and(|n| n.starts_with(".altess-move-") && n.ends_with(".json.tmp")) {
                 let writes = fs::File::open(entry.path()).is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
                 if !writes {
                     let _ = fs::remove_file(entry.path());
                 }
                 continue;
             }
-            if !name.to_str().is_some_and(|n| n.starts_with(".aurora-move-") && n.ends_with(".json")) {
+            if !name.to_str().is_some_and(|n| n.starts_with(".altess-move-") && n.ends_with(".json")) {
                 continue;
             }
             let path = entry.path();

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/aurora-banner.png" alt="Aurora: your Steam library, none of the bloat" width="100%">
+  <img src="docs/media/altess-banner.png" alt="Altess: your Steam library, none of the bloat" width="100%">
 </p>
 
 <p align="center">
@@ -13,20 +13,20 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Project-Colony/Aurora/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Project-Colony/Aurora?style=flat-square&color=F07A4A"></a>
+  <a href="https://github.com/Project-Colony/Altess/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Project-Colony/Altess?style=flat-square&color=F07A4A"></a>
   <img alt="Linux and Windows" src="https://img.shields.io/badge/Linux%20%C2%B7%20Windows-F07A4A?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2FB36B?style=flat-square">
 </p>
 
 <p align="center">
-  <img src="docs/media/startup-race.gif" alt="Real-time startup race on Linux: Official Steam vs Aurora" width="100%">
+  <img src="docs/media/startup-race.gif" alt="Real-time startup race on Linux: Official Steam vs Altess" width="100%">
 </p>
 
-# Aurora
+# Altess
 
 **A fast, lightweight native Steam client for Linux and Windows, written in Rust.**
 
-No embedded Chromium, no fleet of `steamwebhelper` processes. Aurora draws your
+No embedded Chromium, no fleet of `steamwebhelper` processes. Altess draws your
 Store, Library, Downloads, Friends & Chat, Workshop, Steam Families, Inventory,
 Steam Cloud, Shift+Tab overlay, and Big Picture / Steam Deck UI natively on the
 GPU with [egui](https://github.com/emilk/egui) in **one process**—idling at
@@ -38,15 +38,15 @@ GPU with [egui](https://github.com/emilk/egui) in **one process**—idling at
   and desktop notifications, plus native packages for Arch, Debian/Ubuntu,
   Fedora, AppImage (SteamOS/Bazzite), and Windows.
 - **Big Picture & Steam Deck UI:** controller-first fullscreen interface with
-  Quick Access menu (`aurora --bigpicture` or `aurora --steam-deck`).
+  Quick Access menu (`altess --bigpicture` or `altess --steam-deck`).
 - **Custom themes & Rhai plugins:** declarative theme support (with Native
-  Adwaita and Aurora Desktop themes bundled out of the box) and sandboxed Rhai plugins.
+  Adwaita and Altess Desktop themes bundled out of the box) and sandboxed Rhai plugins.
   See [Writing plugins](docs/plugins.md) and [Theme authoring](docs/THEMING.md).
-- **Try without signing in:** run `aurora --demo` to explore the interface with
+- **Try without signing in:** run `altess --demo` to explore the interface with
   sample data before ever entering your Steam account.
 
 Originally built on [SteamInRust](https://github.com/madonchik123/SteamInRust)
-by madonchik123, Aurora expands it into a cross-platform Linux and Windows
+by madonchik123, Altess expands it into a cross-platform Linux and Windows
 client. Free, open source (MIT), and unofficial.
 
 ## Screenshots
@@ -54,84 +54,84 @@ client. Free, open source (MIT), and unofficial.
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/media/library.png" alt="Aurora Desktop Library with What's new, Continue Playing, and sidebar filters">
+      <img src="docs/media/library.png" alt="Altess Desktop Library with What's new, Continue Playing, and sidebar filters">
       <p align="center"><sub><b>Desktop Library</b> — fast native UI, collections, filters, and What's new</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/media/big-picture.png" alt="Aurora Big Picture and Steam Deck Game Mode interface">
+      <img src="docs/media/big-picture.png" alt="Altess Big Picture and Steam Deck Game Mode interface">
       <p align="center"><sub><b>Big Picture &amp; Deck Mode</b> — fullscreen controller &amp; keyboard navigation</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/media/store.png" alt="Native Store page for Hades inside Aurora">
+      <img src="docs/media/store.png" alt="Native Store page for Hades inside Altess">
       <p align="center"><sub><b>Native Store</b> — trailers, Discovery Queue, Points Shop, tags, and reviews</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/media/downloads.png" alt="Aurora Downloads manager showing network and disk speed">
+      <img src="docs/media/downloads.png" alt="Altess Downloads manager showing network and disk speed">
       <p align="center"><sub><b>Downloads</b> — resumable depot downloader with separate network &amp; disk speeds</sub></p>
     </td>
   </tr>
 </table>
 
-<sub>Captured on Aurora <code>1.0.0-rc4</code> using <code>aurora --demo</code> (sample account data, no sign-in required).</sub>
+<sub>Captured on Altess <code>1.0.0-rc4</code> using <code>altess --demo</code> (sample account data, no sign-in required).</sub>
 
 ## FAQ
 
-### Is Aurora safe to use with my Steam account?
-Yes. Aurora signs in directly to Valve using the same Steam authentication
+### Is Altess safe to use with my Steam account?
+Yes. Altess signs in directly to Valve using the same Steam authentication
 protocol as the official desktop client and the Steam Mobile app (password,
 Steam Guard, or QR code). Your credentials stay on your own PC in private
 user storage and are never sent anywhere except Steam. The entire codebase is
-MIT-licensed with **zero telemetry**—outside of Steam, Aurora only contacts
+MIT-licensed with **zero telemetry**—outside of Steam, Altess only contacts
 GitHub for updates, an exchange-rate service when checking gift regions, and
 optionally IsThereAnyDeal if you supply your own API key. You can also test
-everything safely first with `aurora --demo` without signing in.
+everything safely first with `altess --demo` without signing in.
 
-### Will Aurora get me banned in VAC, Easy Anti-Cheat, or BattlEye games?
-Aurora does not modify games or inject into anti-cheat. Games with anti-cheat
+### Will Altess get me banned in VAC, Easy Anti-Cheat, or BattlEye games?
+Altess does not modify games or inject into anti-cheat. Games with anti-cheat
 start through Valve's official Steam client by default. You can pick the
-windowless Steam host for a single game under **Manage › Launch route**; Aurora
+windowless Steam host for a single game under **Manage › Launch route**; Altess
 then warns you once about launch failures, kicks and bans before it starts.
 
 ### Why do I still need Steam installed on Linux?
-Aurora reuses your existing Steam installation on disk for **Proton**, shader
+Altess reuses your existing Steam installation on disk for **Proton**, shader
 caches, and Valve's Steamworks/DRM engine via the windowless Steam host. You do
 not need to launch or leave Valve's Chromium desktop interface running in the
 background (which saves ~1.5 GB of RAM and ~27 processes).
 
-### How is Aurora different from SteamInRust?
-Aurora started from [SteamInRust](https://github.com/madonchik123/SteamInRust)
+### How is Altess different from Altess?
+Altess started from [SteamInRust](https://github.com/madonchik123/SteamInRust)
 by madonchik123 and grew into a Linux-and-Windows Steam client. On top of the
-Rust/egui foundation, Aurora adds full Linux support (Wayland and X11),
+Rust/egui foundation, Altess adds full Linux support (Wayland and X11),
 per-game Proton launching, the windowless Steam host for native and SteamStub
 DRM games, a Linux Vulkan Shift+Tab overlay, Big Picture & Steam Deck Game Mode,
 Steam Families, Steam Input controller settings, live Steam Broadcast viewing,
 a declarative theme engine, 4 UI languages, security hardening, and native
 Linux/Windows packaging.
 
-### Does Aurora bypass Steam DRM or let you play unowned games?
+### Does Altess bypass Steam DRM or let you play unowned games?
 No. Ownership and DRM handling are strictly fail-closed: SteamStub DRM and
 native games authenticate through Valve's own engine on your signed-in Steam
 account.
 
 ## Every game launches
 
-Aurora starts installed Steam games through the windowless Steam host by
-default when Aurora is online and the host is available. The host uses your
+Altess starts installed Steam games through the windowless Steam host by
+default when Altess is online and the host is available. The host uses your
 installed Steam engine for Steamworks and ownership checks.
 
 On Linux, games with both builds installed use the native build by default.
 **Manage › Compatibility** switches a game to Proton or to a specific Proton
 version. On Windows, games run natively.
 
-Aurora installs, updates and removes Proton, the Steam Linux Runtimes and the
+Altess installs, updates and removes Proton, the Steam Linux Runtimes and the
 common redistributables (Visual C++, DirectX) itself: see **Settings ›
 Library**. Proton and the runtimes can be moved to another library folder in
 **Settings › Storage**. The files go into your Steam folder with the same
 records, so the official client uses them too. When a game needs one that isn't
-there, Aurora asks before its first start and names the size. While the
-official client is open, Aurora leaves the installed ones to it.
+there, Altess asks before its first start and names the size. While the
+official client is open, Altess leaves the installed ones to it.
 
 Games with anti-cheat start through the official Steam client. **Manage ›
 Launch route** changes that for one game; the first launch on the windowless
@@ -140,13 +140,13 @@ Compatible games can also start when the host is unavailable.
 
 ## Benchmarks
 
-**Aurora 1.0.0-rc4** against the official Steam client (build `1792618285`,
+**Altess 1.0.0-rc4** against the official Steam client (build `1792618285`,
 vanilla with mods unhooked), on the same PC and Steam account: AMD Ryzen 7
 5700X, 16 GB RAM, NVIDIA GeForce RTX 5070, CachyOS with GNOME on Wayland.
 Measured on **25 November 2026**. Every figure is the median of 3 runs after a
 warm-up run:
 
-| Metric | Steam | Aurora 1.0.0-rc4 | Difference |
+| Metric | Steam | Altess 1.0.0-rc4 | Difference |
 | --- | ---: | ---: | ---: |
 | Start → first window | 3.41 s | **0.18 s** | **19× faster** |
 | Start → main window, signed in | 5.55 s | **2.18 s** | **2.5× faster** |
@@ -158,8 +158,8 @@ warm-up run:
 Both clients signed in automatically on launch. Idle memory is measured 45 s
 after the main window opens; idle CPU is measured over the following 30 s.
 Steam's program size excludes games, user data, caches, compatibility tools,
-and mods. Aurora's size includes `aurora`, `steamhost`, the Linux Vulkan
-overlay layer, and both Windows `steamclient` DLLs. Aurora still needs Steam
+and mods. Altess's size includes `altess`, `steamhost`, the Linux Vulkan
+overlay layer, and both Windows `steamclient` DLLs. Altess still needs Steam
 installed on disk on Linux for Proton and the Steam host.
 
 Full methodology, script, and every individual run:
@@ -168,18 +168,18 @@ Full methodology, script, and every individual run:
 ## Download
 
 Get the latest build from
-[GitHub Releases](https://github.com/Project-Colony/Aurora/releases/latest):
+[GitHub Releases](https://github.com/Project-Colony/Altess/releases/latest):
 
 | File | Platform & install |
 | --- | --- |
-| `Aurora-<version>-x86_64.AppImage` | **Linux x86_64 (AppImage)** — portable for SteamOS, Bazzite, and immutable distros; supports [Gear Lever](https://mijorus.it/projects/gearlever/) & `.zsync` updates |
-| `aurora-bin-<version>-1-x86_64.pkg.tar.zst` | **Arch Linux / CachyOS / EndeavourOS** — `sudo pacman -U ./aurora-bin-….pkg.tar.zst` (`PKGBUILD` also attached) |
-| `aurora-steam-client_<version>_amd64.deb` | **Debian, Ubuntu 22.04+, Linux Mint, Pop!_OS** — `sudo apt install ./aurora-steam-client_…_amd64.deb` |
-| `aurora-<version>-1.x86_64.rpm` | **Fedora, openSUSE, RHEL-based** — `sudo dnf install ./aurora-….rpm` |
-| `Aurora-Linux-x86_64.tar.gz` | **Generic Linux x86_64** — unpack and run `./aurora` |
-| `Aurora-<version>-x86_64.flatpak` | **Experimental Flatpak** — `flatpak install --user ./Aurora-….flatpak` (Flathub submission planned once ready) |
-| `Aurora-Setup-<version>.exe` | **Windows 10 / 11 (64-bit)** — user-level installer with automatic updates |
-| `Aurora-<version>-portable.zip` | **Windows 10 / 11 (64-bit)** — portable archive, no installer |
+| `Altess-<version>-x86_64.AppImage` | **Linux x86_64 (AppImage)** — portable for SteamOS, Bazzite, and immutable distros; supports [Gear Lever](https://mijorus.it/projects/gearlever/) & `.zsync` updates |
+| `altess-bin-<version>-1-x86_64.pkg.tar.zst` | **Arch Linux / CachyOS / EndeavourOS** — `sudo pacman -U ./altess-bin-….pkg.tar.zst` (`PKGBUILD` also attached) |
+| `altess-steam-client_<version>_amd64.deb` | **Debian, Ubuntu 22.04+, Linux Mint, Pop!_OS** — `sudo apt install ./altess-steam-client_…_amd64.deb` |
+| `altess-<version>-1.x86_64.rpm` | **Fedora, openSUSE, RHEL-based** — `sudo dnf install ./altess-….rpm` |
+| `Altess-Linux-x86_64.tar.gz` | **Generic Linux x86_64** — unpack and run `./altess` |
+| `Altess-<version>-x86_64.flatpak` | **Experimental Flatpak** — `flatpak install --user ./Altess-….flatpak` (Flathub submission planned once ready) |
+| `Altess-Setup-<version>.exe` | **Windows 10 / 11 (64-bit)** — user-level installer with automatic updates |
+| `Altess-<version>-portable.zip` | **Windows 10 / 11 (64-bit)** — portable archive, no installer |
 
 > **Note on Flatpak:** The experimental Flatpak keeps its own settings and
 > library data. It bundles the `steamhost` helper, which needs access to Valve's
@@ -193,53 +193,53 @@ only Steam's website has open in a signed-in window when WebKitGTK 4.1 is
 installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and
 Ubuntu), otherwise in your browser. The cart and adding funds are among them:
 a payment goes on to PayPal or a bank in the same window, which stays open if
-you exit Aurora meanwhile. A link in the cart opens the browser instead.
+you exit Altess meanwhile. A link in the cart opens the browser instead.
 
 ## Status
 
-Aurora's feature coverage compared with Valve's Steam desktop client on
+Altess's feature coverage compared with Valve's Steam desktop client on
 Windows and Linux.
 
 **0** unavailable · **0.25** limited support · **0.5** usable with major gaps ·
-**0.75** most common workflows covered · **1** covers the workflows Aurora
+**0.75** most common workflows covered · **1** covers the workflows Altess
 targets for that feature. The table notes intentional exclusions, browser
 handoffs, and Steam dependencies. Compatibility can vary by game, platform,
 and package.
 
-| Steam desktop feature | Aurora / 1 | Coverage and limits |
+| Steam desktop feature | Altess / 1 | Coverage and limits |
 | --- | ---: | --- |
 | Sign-in and accounts | 1 | Password, Steam Guard, QR sign-in, and saved accounts. Sensitive account changes open Steam's website. |
 | Steam Families | 0.75 | Shared library, family creation, invites, and member management. Parental controls and purchase requests open Steam's website. |
 | Offline mode and reconnecting | 0.75 | Cached library, offline launches for supported games, and automatic reconnect. Steam's handling of reported offline playtime is unconfirmed. |
 | Library and collections | 0.75 | Search, filters, non-Steam shortcuts, synced collections, and optional hiding of the What's new shelf. Steam's dynamic collections are filled by their filters; the Steam Desktop theme can make them and change their filters. |
-| Downloads, installs, and storage | 1 | Queued and resumable downloads, drag reordering, scheduled updates, file verification, library moves, and backup and restore. Local network game transfers are outside Aurora's scope. |
-| Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. The Steam Desktop theme has Steam's charts. Payment is handled on Steam's website, on Linux in Aurora's own window. |
-| Friends and chat | 0.75 | Friends list, presence, invites, direct messages, and group text chats. Aurora has no connection to Steam's voice servers yet: its buttons for voice chat open Steam's web chat in Chrome, Chromium or Edge. |
+| Downloads, installs, and storage | 1 | Queued and resumable downloads, drag reordering, scheduled updates, file verification, library moves, and backup and restore. Local network game transfers are outside Altess's scope. |
+| Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. The Steam Desktop theme has Steam's charts. Payment is handled on Steam's website, on Linux in Altess's own window. |
+| Friends and chat | 0.75 | Friends list, presence, invites, direct messages, and group text chats. Altess has no connection to Steam's voice servers yet: its buttons for voice chat open Steam's web chat in Chrome, Chromium or Edge. |
 | Community | 0.75 | Activity feed, profile editing, game hubs, guides, discussions, and Steam groups. Posting and joining have not been tried with a real account. Some community actions still open Steam's website. |
 | Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
 | Inventory, trading, and Market | 0.5 | View inventory, check prices, list items, and send basic trade offers. The trade inbox and Market browsing open Steam's website. |
 | Steam Cloud | 1 | Per-game sync, conflict resolution with local backups, and viewing and deleting remote saves. |
 | Game launch and Proton | 1 | Native Linux launches, per-game Proton selection, and installing Proton and the Steam Linux Runtimes. The windowless Steam host is the default when available. Anti-cheat games use the official client unless you choose the host for a game. |
-| In-game Steam features | 0.75 | Achievements, stats, lobbies, and other Steamworks features on supported routes. Aurora's own implementation lacks Steam Datagram Relay for modern multiplayer. |
+| In-game Steam features | 0.75 | Achievements, stats, lobbies, and other Steamworks features on supported routes. Altess's own implementation lacks Steam Datagram Relay for modern multiplayer. |
 | Steam Input | 0.5 | Controller testing, calibration, per-game overrides, community layouts, and binding editing. In-game support depends on the game and launch route. |
-| Shift+Tab overlay | 1 | In-game rendering on supported Windows games and via a Vulkan layer on Linux, with a window fallback on some launch paths. Includes notes, screenshots, and an FPS counter. An in-game browser is outside Aurora's scope. |
+| Shift+Tab overlay | 1 | In-game rendering on supported Windows games and via a Vulkan layer on Linux, with a window fallback on some launch paths. Includes notes, screenshots, and an FPS counter. An in-game browser is outside Altess's scope. |
 | Desktop integration | 0.75 | Tray menus and a `steam://` link handler on Windows and Linux. On Linux also notifications through the desktop while the window is hidden, and starting with the session, in the tray if you like. The Flatpak has no link handler or autostart switch. |
 | Settings, languages, and updates | 0.75 | English, French, Spanish, Russian, and Simplified Chinese UI. Windows installer updates automatically; Linux AppImage supports Gear Lever / `.zsync` updates. |
 | Soundtracks | 0.75 | The Steam Desktop theme shows the tracks of an album and plays them, on Linux and with FFmpeg installed. The other themes only install albums. |
-| Steam Broadcast | 0.25 | Aurora can watch live broadcasts and the games of friends on Linux. Hosting broadcasts is unavailable. |
+| Steam Broadcast | 0.25 | Altess can watch live broadcasts and the games of friends on Linux. Hosting broadcasts is unavailable. |
 | Big Picture | 0.75 | Fullscreen Library, Store, Downloads, Friends, text chat, and settings with controller and keyboard navigation. |
-| Remote Play | 0.25 | Invitations to Remote Play Together and Steam Link open in Valve's own programs. Aurora streams no games. |
+| Remote Play | 0.25 | Invitations to Remote Play Together and Steam Link open in Valve's own programs. Altess streams no games. |
 | Game Recording | 0.25 | In the Steam Desktop theme: plays what Steam recorded on this computer, cuts clips and exports them to MP4. Recording itself is Steam's, for games started through the official client. Not tried yet with a recording of Steam's own. |
 
 Open Big Picture with the monitor button, the app menu, the controller's
-Guide button while Aurora is focused, or `aurora --bigpicture`. Use
+Guide button while Altess is focused, or `altess --bigpicture`. Use
 `--bigpicture=window` to open it in a window.
 
-To try Aurora's Deck interface on a desktop, use `aurora --steam-deck`
-(full screen) or `aurora --steam-deck=window`. Press `F2` or click
+To try Altess's Deck interface on a desktop, use `altess --steam-deck`
+(full screen) or `altess --steam-deck=window`. Press `F2` or click
 **Quick Access** while Big Picture has focus. Press `Esc` to go back, `F1` for
 the main menu, and `F11` to toggle fullscreen. The preview uses your normal
-Aurora library and settings; it does not emulate Deck hardware, claim a SteamOS
+Altess library and settings; it does not emulate Deck hardware, claim a SteamOS
 session, or activate system-level controls.
 
 See [Steamworks compatibility](docs/steam-compatibility.md) for in-game API
@@ -250,15 +250,15 @@ details and the [changelog](CHANGELOG.md) for release history.
 Needs [Rust](https://rustup.rs). On Linux, install the libudev development package (`libudev-dev` on Debian and Ubuntu).
 
 ```sh
-git clone https://github.com/Project-Colony/Aurora.git
-cd Aurora
-cargo build --release -p aurora -p steamhost -p html_helper
-target/release/aurora            # sign in with your account
-target/release/aurora --demo     # sample data, no sign-in
+git clone https://github.com/Project-Colony/Altess.git
+cd Altess
+cargo build --release -p altess -p steamhost -p html_helper
+target/release/altess            # sign in with your account
+target/release/altess --demo     # sample data, no sign-in
 ```
 
 The Windows `steamclient` DLLs that Proton games load are built by CI
-(`.github/workflows/build.yml`); copy them next to `aurora` from a release.
+(`.github/workflows/build.yml`); copy them next to `altess` from a release.
 
 ## Credits
 

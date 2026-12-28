@@ -1,5 +1,5 @@
 //! The Community Market in the Steam interface: its front, a search and the
-//! page of an item with its prices. Aurora only shows it: buying and selling
+//! page of an item with its prices. Altess only shows it: buying and selling
 //! lead to Steam's own page, where the person does it. The page has the
 //! argument "" (front), "search/APP" (0: every game) or "item/APP/NAME".
 
@@ -109,7 +109,7 @@ pub struct Market {
 
 impl Extension for Market {
     fn manifest(&self) -> Manifest {
-        Manifest { id: "market", name: "Community Market", author: "Aurora", description: "Prices and offers of the Steam Community Market", core: true, ..Manifest::DEFAULT }
+        Manifest { id: "market", name: "Community Market", author: "Altess", description: "Prices and offers of the Steam Community Market", core: true, ..Manifest::DEFAULT }
     }
 
     fn pages(&self) -> Vec<PageSpec> {

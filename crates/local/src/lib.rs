@@ -144,7 +144,7 @@ pub fn load(steam_root: Option<PathBuf>) -> Result<LocalState> {
 
 fn dirs() -> Option<directories::ProjectDirs> {
     // The names the app's other settings folders use.
-    directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")
+    directories::ProjectDirs::from("dev", "Altess", "Altess")
 }
 
 /// Where games and Steam's caches go when no Steam is installed (a folder
@@ -159,7 +159,7 @@ fn libraries_file() -> Option<PathBuf> {
     Some(dirs()?.config_dir().join("libraries.txt"))
 }
 
-/// Library folders added in Aurora (one per line), on top of the ones
+/// Library folders added in Altess (one per line), on top of the ones
 /// Steam lists. They work with or without a Steam install.
 pub fn extra_libraries() -> Vec<PathBuf> {
     let Some(text) = libraries_file().and_then(|f| fs::read_to_string(f).ok()) else { return Vec::new() };
@@ -486,7 +486,7 @@ pub fn is_soundtrack(app_id: AppId) -> Option<bool> {
 }
 
 /// The folder of a library that has, or gets, the folder `name` of an app.
-/// Earlier versions of Aurora put soundtracks with the games. One stays there,
+/// Earlier versions of Altess put soundtracks with the games. One stays there,
 /// unless it shares the name with a game: Vampire's Fall 2 and its soundtrack do.
 pub fn content_dir(library: &Path, app_id: AppId, name: &str, soundtrack: Option<bool>) -> PathBuf {
     let steamapps = library.join("steamapps");

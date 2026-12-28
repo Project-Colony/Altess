@@ -1,4 +1,4 @@
-//! Steam's own web pages in a window of Aurora, drawn by `aurora-html-helper`
+//! Steam's own web pages in a window of Altess, drawn by `altess-html-helper`
 //! with the WebKitGTK of the system.
 //!
 //! The helper gets the web session through its standard input, a pipe that
@@ -21,7 +21,7 @@ const HOSTS: [&str; 4] = [STEAM_WEB_HOSTS[0], STEAM_WEB_HOSTS[1], STEAM_WEB_HOST
 /// bank or whatever else a payment needs. The rule is `Payment` in the helper.
 const PAYING: [&str; 4] = ["store.steampowered.com/cart", "store.steampowered.com/checkout", "store.steampowered.com/steamaccount/addfunds", CHECKOUT];
 
-/// A page of Steam's website to show in Aurora's own window.
+/// A page of Steam's website to show in Altess's own window.
 #[derive(Clone, Debug)]
 pub struct WebPage {
     pub url: String,
@@ -49,7 +49,7 @@ struct Helper {
 }
 
 /// The window while it is open. It closes when the last copy of this is
-/// dropped: at a sign-out and when Aurora ends. Only a payment that is under way
+/// dropped: at a sign-out and when Altess ends. Only a payment that is under way
 /// goes on, with the session it has, until its window closes or is back in the shop.
 #[derive(Clone, Default)]
 pub struct Window(Arc<Mutex<Option<Helper>>>);
@@ -61,7 +61,7 @@ impl Window {
         if !cfg!(target_os = "linux") {
             return Err("only on Linux".into());
         }
-        self.open_with(&helper_bin().ok_or("aurora-html-helper is missing")?, web, page, sink)
+        self.open_with(&helper_bin().ok_or("altess-html-helper is missing")?, web, page, sink)
     }
 
     fn open_with(&self, helper: &Path, web: &Web, page: &WebPage, sink: &Sink) -> Result<(), String> {
@@ -147,8 +147,8 @@ pub(crate) fn cookies(web: &Web, hosts: &[&str], first: bool) -> String {
 
 /// The helper is shipped beside the app. In dev both are in target/<profile>/.
 pub(crate) fn helper_bin() -> Option<PathBuf> {
-    let named = std::env::var_os("AURORA_HTML_HELPER").map(PathBuf::from);
-    let beside = || Some(std::env::current_exe().ok()?.parent()?.join("aurora-html-helper"));
+    let named = std::env::var_os("ALTESS_HTML_HELPER").map(PathBuf::from);
+    let beside = || Some(std::env::current_exe().ok()?.parent()?.join("altess-html-helper"));
     named.filter(|p| p.is_file()).or_else(|| beside().filter(|p| p.is_file()))
 }
 
@@ -236,7 +236,7 @@ pub(crate) mod tests {
         assert!(input.contains("LANGUAGES fr en\nWORDS Précédent\tSuivant\nLOAD https://steamcommunity.com/market/\n"));
         assert!(input.contains("COOKIE steamcommunity.com Steam_Language german\n"));
         assert!(input.ends_with("LANGUAGES de en\nWORDS Zurück\tVor\nLOAD https://help.steampowered.com/\n"));
-        assert!(rx.try_recv().is_err(), "nothing has failed when Aurora closes the window itself");
+        assert!(rx.try_recv().is_err(), "nothing has failed when Altess closes the window itself");
     }
 
     /// The helper is told about three pages and says `says` before it dies.

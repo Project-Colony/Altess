@@ -51,7 +51,7 @@ impl ChatPicture {
         Self::new(bytes, path.file_name().and_then(|name| name.to_str()).unwrap_or("image"))
     }
 
-    /// The newest screenshot on this computer, of Steam or of Aurora.
+    /// The newest screenshot on this computer, of Steam or of Altess.
     pub fn last_screenshot(steam_root: Option<&Path>, me: SteamId) -> Result<Self, String> {
         let last = crate::ingame::last_screenshot(steam_root, steam_id_to_account(me)).ok_or("No local screenshots found.")?;
         Self::open(&last.path)

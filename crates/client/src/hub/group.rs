@@ -329,7 +329,7 @@ fn behind(year: i64, month: u32, day: u32) -> i64 {
 }
 
 /// The page has the day and the time in words, on the clock of Steam's website:
-/// it does not know where Aurora runs.
+/// it does not know where Altess runs.
 pub fn parse_events(xml: &str, year: i64, month: u32) -> Result<Events, String> {
     if xml_field(xml, "results") != "OK" {
         return Err("Steam didn't send the events of this group".into());

@@ -24,7 +24,7 @@ const HELP: Color32 = hex(0x707379);
 /// Space between the edge of a menu and its rows.
 const PAD: f32 = 4.0;
 /// The room that a menu beside another one needs: the longest entry, "Block All
-/// Communication", takes up to 260 points in the languages of Aurora.
+/// Communication", takes up to 260 points in the languages of Altess.
 const BESIDE: f32 = 270.0;
 
 /// The group whose title was clicked.

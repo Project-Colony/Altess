@@ -1,4 +1,4 @@
-//! Steam's own web pages in windows of Aurora, signed in with the app's web
+//! Steam's own web pages in windows of Altess, signed in with the app's web
 //! session.
 //!
 //! The session comes in on stdin and stays in memory. The web context is a
@@ -436,33 +436,33 @@ pub(super) fn connect(object: Ptr, signal: &CStr, handler: *const c_void, data: 
 // ---------- the look, with the sizes and colors of Steam's own bars ----------
 
 const CSS: &CStr = c"
-#aurora, #aurora box { background: #171d25; }
-#aurora decoration { border-radius: 0; }
-#aurora button { all: unset; }
-#aurora button:focus { outline: 1px solid #fff; outline-offset: -2px; }
-#aurora label { font-family: 'Noto Sans', sans-serif; font-size: 11px; color: inherit; }
-#aurora-title { min-height: 32px; padding: 0; border: none; box-shadow: none; }
-#aurora #aurora-title label { font-size: 12px; color: #8b929a; margin: 0 9px; }
-#aurora #aurora-title button { min-width: 32px; min-height: 32px; color: #acb2b8; transition: 150ms; }
-#aurora #aurora-title button:hover { background: #3d4450; color: #fff; }
-#aurora #aurora-title button.close:hover { background: #e22a27; }
-#aurora-bar { padding: 0 4px 5px 9px; border-bottom: 1px solid #202730; }
-#aurora #aurora-bar button { min-width: 24px; min-height: 22px; margin-right: 6px; border-radius: 11px; color: #67707b; transition: 150ms; }
-#aurora #aurora-bar button:hover { color: #dcdedf; }
-#aurora #aurora-bar button:disabled { color: #3d4450; }
-#aurora #aurora-bar button.pill { margin: 0; }
-#aurora #aurora-bar button.pill:hover { background: #23262e; color: #b8bcbf; }
-#aurora #aurora-bar button.address { padding: 0 16px 0 10px; }
-#aurora #aurora-bar button.address box { background: none; }
-#aurora #aurora-bar button.address label { margin-left: 7px; }
-#aurora #aurora-bar button.abroad, #aurora #aurora-bar button.abroad:hover { background: #e5b143; color: #171d25; }
-#aurora #aurora-bar button.unsafe, #aurora #aurora-bar button.unsafe:hover { background: none; color: #de3618; }
-#aurora #aurora-refusal { background: #3d4450; color: #dcdedf; font-size: 12px; padding: 8px 16px; }
+#altess, #altess box { background: #171d25; }
+#altess decoration { border-radius: 0; }
+#altess button { all: unset; }
+#altess button:focus { outline: 1px solid #fff; outline-offset: -2px; }
+#altess label { font-family: 'Noto Sans', sans-serif; font-size: 11px; color: inherit; }
+#altess-title { min-height: 32px; padding: 0; border: none; box-shadow: none; }
+#altess #altess-title label { font-size: 12px; color: #8b929a; margin: 0 9px; }
+#altess #altess-title button { min-width: 32px; min-height: 32px; color: #acb2b8; transition: 150ms; }
+#altess #altess-title button:hover { background: #3d4450; color: #fff; }
+#altess #altess-title button.close:hover { background: #e22a27; }
+#altess-bar { padding: 0 4px 5px 9px; border-bottom: 1px solid #202730; }
+#altess #altess-bar button { min-width: 24px; min-height: 22px; margin-right: 6px; border-radius: 11px; color: #67707b; transition: 150ms; }
+#altess #altess-bar button:hover { color: #dcdedf; }
+#altess #altess-bar button:disabled { color: #3d4450; }
+#altess #altess-bar button.pill { margin: 0; }
+#altess #altess-bar button.pill:hover { background: #23262e; color: #b8bcbf; }
+#altess #altess-bar button.address { padding: 0 16px 0 10px; }
+#altess #altess-bar button.address box { background: none; }
+#altess #altess-bar button.address label { margin-left: 7px; }
+#altess #altess-bar button.abroad, #altess #altess-bar button.abroad:hover { background: #e5b143; color: #171d25; }
+#altess #altess-bar button.unsafe, #altess #altess-bar button.unsafe:hover { background: none; color: #de3618; }
+#altess #altess-refusal { background: #3d4450; color: #dcdedf; font-size: 12px; padding: 8px 16px; }
 tooltip, tooltip.background { background: #c5c8cc; border: none; border-radius: 2px; }
 tooltip label { color: #17181c; font-size: 12px; }
 menu { background: #3d4450; border: none; border-radius: 0; padding: 4px 0; }
 menu menuitem { color: #dcdedf; min-height: 25px; padding: 4px 18px; }
-#aurora menuitem label { font-size: 13px; }
+#altess menuitem label { font-size: 13px; }
 menu menuitem:hover { background: #dcdedf; color: #3d4450; }
 menu menuitem:disabled { color: #8b929a; }
 menu separator { background: #67707b; min-height: 1px; margin: 0; }
@@ -490,7 +490,7 @@ const CLOSE_QUOTE: &CStr = cr#"(() => {
     MediaSource.prototype.addSourceBuffer = function (type) { return add.call(this, whole(type)); };
 })()"#;
 
-/// Aurora's glyphs on a square of 16, in the CSS color of their button.
+/// Altess's glyphs on a square of 16, in the CSS color of their button.
 #[derive(Clone, Copy)]
 enum Glyph {
     Back,
@@ -613,14 +613,14 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
     let (row, column) = (0, 1);
     unsafe {
         let window = (api.gtk_window_new)(0);
-        (api.gtk_widget_set_name)(window, c"aurora".as_ptr());
+        (api.gtk_widget_set_name)(window, c"altess".as_ptr());
         // Steam's own size for a page in a window of its own.
         (api.gtk_window_set_default_size)(window, 1280, 1024);
         (api.gtk_widget_set_size_request)(window, 300, 300);
 
         let head = (api.gtk_box_new)(row, 0);
-        (api.gtk_widget_set_name)(head, c"aurora-title".as_ptr());
-        let title = (api.gtk_label_new)(c"Aurora".as_ptr());
+        (api.gtk_widget_set_name)(head, c"altess-title".as_ptr());
+        let title = (api.gtk_label_new)(c"Altess".as_ptr());
         let end = 3;
         (api.gtk_label_set_ellipsize)(title, end);
         (api.gtk_label_set_xalign)(title, 0.0);
@@ -631,7 +631,7 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
         (api.gtk_window_set_titlebar)(window, head);
 
         let bar = (api.gtk_box_new)(row, 0);
-        (api.gtk_widget_set_name)(bar, c"aurora-bar".as_ptr());
+        (api.gtk_widget_set_name)(bar, c"altess-bar".as_ptr());
         let back = button(bar, glyph(Glyph::Back), c"arrow");
         let forward = button(bar, glyph(Glyph::Forward), c"arrow");
         let reload = button(bar, glyph(Glyph::Reload), c"pill");
@@ -675,7 +675,7 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
             view
         };
         let refusal = (api.gtk_label_new)(c"".as_ptr());
-        (api.gtk_widget_set_name)(refusal, c"aurora-refusal".as_ptr());
+        (api.gtk_widget_set_name)(refusal, c"altess-refusal".as_ptr());
         (api.gtk_widget_set_no_show_all)(refusal, 1);
         (api.gtk_label_set_xalign)(refusal, 0.0);
         let word_or_char = 2;
@@ -739,7 +739,7 @@ fn refresh(page: &Page) {
     let address = CString::new(if abroad { format!("{} {whose}", word(Word::OtherSite).to_string_lossy()) } else { at.clone() }).unwrap_or_default();
     unsafe {
         let title = (api.webkit_web_view_get_title)(page.view);
-        let title = if abroad || title.is_null() || *title == 0 { c"Aurora".as_ptr() } else { title };
+        let title = if abroad || title.is_null() || *title == 0 { c"Altess".as_ptr() } else { title };
         (api.gtk_window_set_title)(page.window, title);
         (api.gtk_label_set_text)(page.title, title);
         (api.gtk_label_set_text)(page.text, page.says.get().map(word).unwrap_or(address).as_ptr());
@@ -1358,8 +1358,8 @@ pub fn run(pixels: Option<File>) {
     let Some(api) = Api::load() else { return };
     let api = API.get_or_init(|| api);
     unsafe {
-        // The name of Aurora's own windows: the desktop gives this one the same icon.
-        (api.g_set_prgname)(c"SteamInRust".as_ptr());
+        // The name of Altess's own windows: the desktop gives this one the same icon.
+        (api.g_set_prgname)(c"Altess".as_ptr());
         if (api.gtk_init_check)(&mut 0, &mut std::ptr::null_mut()) == 0 {
             return;
         }

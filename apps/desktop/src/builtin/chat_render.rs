@@ -29,11 +29,11 @@ struct ChatLightbox {
 }
 
 fn lightbox_id() -> egui::Id {
-    egui::Id::unique("aurora_chat_image_lightbox")
+    egui::Id::unique("altess_chat_image_lightbox")
 }
 
 fn revealed_id() -> egui::Id {
-    egui::Id::unique("aurora_chat_revealed_images")
+    egui::Id::unique("altess_chat_revealed_images")
 }
 
 fn short_url_label(url: &str) -> String {
@@ -150,12 +150,12 @@ fn open_lightbox(ctx: &egui::Context, url: String, label: Option<String>) {
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), Some(ChatLightbox { url, label })));
 }
 
-/// Follows a link of a message. What Aurora has a page for goes to egui, from
+/// Follows a link of a message. What Altess has a page for goes to egui, from
 /// where the windows and the overlay take it, see [`links::follow`]. Any other
 /// site opens in the browser, in the Steam interface behind Steam's page that
 /// says one is leaving Steam and stops at addresses it knows to be harmful.
 pub(super) fn open_link(ctx: &egui::Context, t: &Theme, url: &str) {
-    if links::is_aurora_link(url) {
+    if links::is_altess_link(url) {
         ctx.open_url(egui::OpenUrl::new_tab(url));
     } else if ui::steam(t) && !host(url).is_some_and(|h| STEAM_SITES.contains(&h.as_str())) {
         links::open_in_browser(&links::with_query("https://steamcommunity.com/linkfilter/", &[("u", url)]));
@@ -872,7 +872,7 @@ pub fn show_lightbox(ctx: &egui::Context, t: &Theme) {
 
     let screen = ctx.content_rect();
     let mut close = false;
-    egui::Area::new(egui::Id::unique("aurora_chat_image_lightbox_area"))
+    egui::Area::new(egui::Id::unique("altess_chat_image_lightbox_area"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {

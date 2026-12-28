@@ -4,7 +4,7 @@
 //! [`Server`] accepts connections on a per-run pipe name (Windows), or on a
 //! loopback TCP port elsewhere: games running with Proton reach it through
 //! Wine's sockets (see `launch::linux`). Every request
-//! carries the token Aurora gave that launch; known tokens become a
+//! carries the token Altess gave that launch; known tokens become a
 //! [`Call`] for the online loop in `session.rs`, which answers from its own
 //! state and the CM connection (helpers below: user stats, storing stats,
 //! rich presence, player counts).
@@ -175,7 +175,7 @@ impl Server {
         let (tx, rx) = mpsc::unbounded_channel();
         // Also the in-game overlay's pipe, which checks the same launch tokens.
         #[cfg(windows)]
-        let name = format!(r"\\.\pipe\steaminrust-{}-{}", std::process::id(), &random_hex()[..12]);
+        let name = format!(r"\\.\pipe\altess-{}-{}", std::process::id(), &random_hex()[..12]);
         #[cfg(windows)]
         let task = {
             let t = tokens.clone();
@@ -279,7 +279,7 @@ impl Server {
         self.tokens.lock().unwrap().remove(token);
     }
 
-    /// Value for the game's `STEAMINRUST_IPC` variable.
+    /// Value for the game's `ALTESS_IPC` variable.
     pub fn env_value(&self, token: &str) -> String {
         format!("{}|{}", self.name, token)
     }
@@ -369,7 +369,7 @@ where
                     let _ = tx.send(Call { app_id, token: env.token, pid: env.pid, req: env.req, reply: rtx });
                     match tokio::time::timeout(wait, rrx).await {
                         Ok(Ok(r)) => r,
-                        _ => Reply::Err { message: "Aurora didn't answer".into() },
+                        _ => Reply::Err { message: "Altess didn't answer".into() },
                     }
                 }
             }

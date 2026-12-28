@@ -1,5 +1,5 @@
 //! The head of an inventory in the Steam interface: a child module of
-//! `builtin::inventory`. The items, their details and the market keep Aurora's
+//! `builtin::inventory`. The items, their details and the market keep Altess's
 //! form on the ground of the community pages.
 
 use super::*;
@@ -47,7 +47,7 @@ pub(super) fn header(ui: &mut Ui, ctx: &mut Ctx, owner: SteamId, mine: bool, tab
     ui.add_space(14.0);
 }
 
-/// One of several choices as a drop list, where Aurora has a row of buttons:
+/// One of several choices as a drop list, where Altess has a row of buttons:
 /// that row does not fit beside the filters at the width of Steam's window.
 pub(super) fn choose<T: PartialEq + Copy>(ui: &mut Ui, _t: &Theme, value: &mut T, options: &[(T, &str)]) -> bool {
     s::choose(ui, value, options)

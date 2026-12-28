@@ -232,16 +232,16 @@ pub fn verify(steam_root: &Path, game: &InstalledGame, progress: &Progress) -> V
     report
 }
 
-/// Where Aurora keeps what downloads of an app have left in its folder that
+/// Where Altess keeps what downloads of an app have left in its folder that
 /// didn't get to their end.
 pub fn download_traces(library: &Path, app_id: AppId) -> PathBuf {
-    library.join("steamapps").join(format!(".aurora-download-{app_id}.json"))
+    library.join("steamapps").join(format!(".altess-download-{app_id}.json"))
 }
 
 /// Several games can share a folder: Half-Life and Counter-Strike do.
 /// shortcut: the depot manifests say which files belong to which game; with
 /// them one game could go and leave the others.
-pub const SAME_FOLDER: &str = "Another installed game is in the same folder, so Aurora can't uninstall or move this one alone. Use the official Steam client.";
+pub const SAME_FOLDER: &str = "Another installed game is in the same folder, so Altess can't uninstall or move this one alone. Use the official Steam client.";
 
 /// Whether another app of the library is installed in `dir`, the folder of this one.
 pub fn shares_folder(library: &Path, app_id: AppId, dir: &Path) -> bool {
@@ -357,7 +357,7 @@ pub fn uninstall_with(game: &InstalledGame, progress: &Progress) -> Result<(), S
     Ok(())
 }
 
-/// Metadata written to `aurora-backup.json` inside an Aurora game backup folder.
+/// Metadata written to `altess-backup.json` inside an Altess game backup folder.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackupManifest {
     pub version: u32,
@@ -408,7 +408,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// Summary returned by [`inspect_backup`] without copying or walking all game files for Aurora backups.
+/// Summary returned by [`inspect_backup`] without copying or walking all game files for Altess backups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupInfo {
     pub app_id: AppId,
@@ -416,7 +416,7 @@ pub struct BackupInfo {
     pub install_dir: String,
     pub build_id: u64,
     pub total_bytes: u64,
-    pub is_aurora: bool,
+    pub is_altess: bool,
     pub file_count: usize,
 }
 
@@ -457,7 +457,7 @@ pub struct RestoreReport {
     pub files_restored: usize,
     /// Links that point outside the game. They are not made again.
     pub links_left_out: Vec<String>,
-    pub verified_aurora: bool,
+    pub verified_altess: bool,
 }
 
 /// Free disk space in bytes on the volume containing `path` (walking up missing components).
@@ -1246,10 +1246,10 @@ impl StagedInstall {
     fn new(targets: &DstTargets, prefix: &str, app_id: AppId, has_ws_content: bool, has_ws_acf: bool) -> Self {
         let tag = next_temp_tag();
         Self {
-            stage_game: targets.dst_common.join(format!(".aurora-{prefix}-{app_id}-{tag}")),
-            stage_ws: targets.dst_ws_content_parent.as_ref().filter(|_| has_ws_content).map(|p| p.join(format!(".aurora-{prefix}-ws-{app_id}-{tag}"))),
-            stage_ws_acf: targets.dst_ws_root.as_ref().filter(|_| has_ws_acf).map(|p| p.join(format!(".aurora-{prefix}-wsacf-{app_id}-{tag}.tmp"))),
-            stage_manifest: targets.dst_steamapps.join(format!(".aurora-{prefix}-acf-{app_id}-{tag}.tmp")),
+            stage_game: targets.dst_common.join(format!(".altess-{prefix}-{app_id}-{tag}")),
+            stage_ws: targets.dst_ws_content_parent.as_ref().filter(|_| has_ws_content).map(|p| p.join(format!(".altess-{prefix}-ws-{app_id}-{tag}"))),
+            stage_ws_acf: targets.dst_ws_root.as_ref().filter(|_| has_ws_acf).map(|p| p.join(format!(".altess-{prefix}-wsacf-{app_id}-{tag}.tmp"))),
+            stage_manifest: targets.dst_steamapps.join(format!(".altess-{prefix}-acf-{app_id}-{tag}.tmp")),
         }
     }
 
@@ -1407,7 +1407,7 @@ fn sides(game: &InstalledGame, dst_library: &Path) -> Result<Vec<Part>, String> 
 /// Can a folder be renamed from `from` into `to`? An error when one of them
 /// can't be written to, which would come up only after a long copy otherwise.
 fn can_rename(from: &Path, to: &Path) -> Result<bool, String> {
-    let name = format!(".aurora-move-{}", next_temp_tag());
+    let name = format!(".altess-move-{}", next_temp_tag());
     let (here, there) = (from.join(&name), to.join(&name));
     fs::create_dir(&here).map_err(|e| not_writable(from, e))?;
     let renamed = fs::rename(&here, &there);
@@ -1504,7 +1504,7 @@ fn may_stop_here() {
 /// library has its own. After an error the game is complete where it was.
 /// `in_use` tells whether a process uses files in a folder.
 ///
-/// When Aurora or the computer stops halfway, [`cut_off_moves`] finds it at the
+/// When Altess or the computer stops halfway, [`cut_off_moves`] finds it at the
 /// next start.
 pub fn move_game(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_use: &dyn Fn(&Path) -> bool) -> Result<MoveReport, String> {
     move_with(game, dst_library, progress, in_use, &|_| true)
@@ -1558,7 +1558,7 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
 }
 
 /// The library that still has the prefix of a game which is in `library` now and
-/// has none there. An earlier Aurora moved games without it, and Steam leaves it
+/// has none there. An earlier Altess moved games without it, and Steam leaves it
 /// behind when a game is uninstalled. Of several, the one that was used last.
 pub fn prefix_left_in(app_id: AppId, library: &Path, libraries: &[PathBuf]) -> Option<PathBuf> {
     let prefix = |lib: &Path| lib.join("steamapps/compatdata").join(app_id.to_string());
@@ -1756,7 +1756,7 @@ fn backup_links(tree: &WalkedTree) -> Result<Vec<BackupLink>, String> {
         .collect()
 }
 
-/// Back up an installed game (`appmanifest_<id>.acf`, `common/<installdir>`, and `aurora-backup.json`)
+/// Back up an installed game (`appmanifest_<id>.acf`, `common/<installdir>`, and `altess-backup.json`)
 /// into `backup_dir`.
 pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress) -> Result<BackupReport, String> {
     let src = validate_game_source(game)?;
@@ -1786,17 +1786,17 @@ pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress)
             let _ = fs::remove_dir(&self.0);
         }
     }
-    let lock = backup_dir.join(".aurora-backup.lock");
+    let lock = backup_dir.join(".altess-backup.lock");
     fs::create_dir(&lock).map_err(|e| format!("could not reserve backup destination {}: {e}", lock.display()))?;
     let _reservation = Reservation(lock);
 
-    let final_meta = backup_dir.join("aurora-backup.json");
+    let final_meta = backup_dir.join("altess-backup.json");
     let acf_name = format!("appmanifest_{}.acf", game.app_id);
     let final_acf = backup_dir.join(&acf_name);
     let final_common = backup_dir.join("common");
     let final_game_dir = final_common.join(&src.folder_name);
 
-    ensure_not_exists_or_symlink(&final_meta, "aurora-backup.json")?;
+    ensure_not_exists_or_symlink(&final_meta, "altess-backup.json")?;
     ensure_not_exists_or_symlink(&final_acf, "backup appmanifest")?;
     if fs::symlink_metadata(&final_common).is_ok() {
         let _ = ensure_real_dir(&final_common, "backup common")?;
@@ -1820,7 +1820,7 @@ pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress)
     progress.total_bytes.store(total_bytes.max(1), Ordering::Relaxed);
     progress.done_bytes.store(0, Ordering::Relaxed);
 
-    let stage_root = backup_dir.join(format!(".aurora-backup-{}-{}", game.app_id, next_temp_tag()));
+    let stage_root = backup_dir.join(format!(".altess-backup-{}-{}", game.app_id, next_temp_tag()));
     fs::create_dir(&stage_root).map_err(|e| format!("could not create {}: {e}", stage_root.display()))?;
     let cleanup = || {
         let _ = remove_tree_safe(&stage_root);
@@ -1921,7 +1921,7 @@ pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress)
 
         let created_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let manifest = BackupManifest {
-            // An Aurora that would leave the links out without a word refuses version 2.
+            // An Altess that would leave the links out without a word refuses version 2.
             version: if links.is_empty() && workshop_links.is_empty() { 1 } else { 2 },
             app_id: game.app_id,
             name: src.game_name.clone(),
@@ -1944,7 +1944,7 @@ pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress)
         if json.len() as u64 > MAX_BACKUP_MANIFEST_BYTES {
             return Err(format!("backup manifest exceeds {} byte limit", MAX_BACKUP_MANIFEST_BYTES));
         }
-        write_bytes_new_verified(&stage_root.join("aurora-backup.json"), &json)?;
+        write_bytes_new_verified(&stage_root.join("altess-backup.json"), &json)?;
 
         if progress.cancel.load(Ordering::Relaxed) {
             return Err("Operation cancelled.".into());
@@ -1974,7 +1974,7 @@ pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress)
         artifacts.push((stage_root.join("workshop"), backup_dir.join("workshop"), true));
     }
     artifacts.push((stage_root.join(&acf_name), final_acf, false));
-    artifacts.push((stage_root.join("aurora-backup.json"), final_meta.clone(), false));
+    artifacts.push((stage_root.join("altess-backup.json"), final_meta.clone(), false));
     let published = publish(&artifacts);
     cleanup();
     published?;
@@ -2013,7 +2013,7 @@ fn publish(artifacts: &[(PathBuf, PathBuf, bool)]) -> Result<(), String> {
 }
 
 enum BackupLayout {
-    Aurora {
+    Altess {
         manifest: BackupManifest,
         game_dir: PathBuf,
         acf_path: PathBuf,
@@ -2044,35 +2044,35 @@ fn listed_links(links: &[BackupLink]) -> Result<Vec<(PathBuf, PathBuf)>, String>
     links.iter().map(|l| Ok((validate_rel_path(&l.path)?, Path::new(&l.target).components().collect()))).collect()
 }
 
-fn read_and_validate_aurora_backup(backup_dir: &Path) -> Result<BackupLayout, String> {
-    let meta_path = backup_dir.join("aurora-backup.json");
-    let _ = ensure_real_file(&meta_path, "aurora-backup.json")?;
-    let file = fs::File::open(&meta_path).map_err(|e| format!("could not read aurora-backup.json: {e}"))?;
+fn read_and_validate_altess_backup(backup_dir: &Path) -> Result<BackupLayout, String> {
+    let meta_path = backup_dir.join("altess-backup.json");
+    let _ = ensure_real_file(&meta_path, "altess-backup.json")?;
+    let file = fs::File::open(&meta_path).map_err(|e| format!("could not read altess-backup.json: {e}"))?;
     let mut raw_bytes = Vec::new();
     file.take(MAX_BACKUP_MANIFEST_BYTES + 1)
         .read_to_end(&mut raw_bytes)
-        .map_err(|e| format!("could not read aurora-backup.json: {e}"))?;
+        .map_err(|e| format!("could not read altess-backup.json: {e}"))?;
     if raw_bytes.len() as u64 > MAX_BACKUP_MANIFEST_BYTES {
-        return Err(format!("aurora-backup.json exceeds {} byte limit", MAX_BACKUP_MANIFEST_BYTES));
+        return Err(format!("altess-backup.json exceeds {} byte limit", MAX_BACKUP_MANIFEST_BYTES));
     }
-    let raw = String::from_utf8(raw_bytes).map_err(|e| format!("invalid UTF-8 in aurora-backup.json: {e}"))?;
-    let manifest: BackupManifest = serde_json::from_str(&raw).map_err(|e| format!("invalid aurora-backup.json: {e}"))?;
+    let raw = String::from_utf8(raw_bytes).map_err(|e| format!("invalid UTF-8 in altess-backup.json: {e}"))?;
+    let manifest: BackupManifest = serde_json::from_str(&raw).map_err(|e| format!("invalid altess-backup.json: {e}"))?;
 
     if !matches!(manifest.version, 1 | 2) {
         return Err(format!("unsupported backup manifest version {}", manifest.version));
     }
     if manifest.app_id == 0 {
-        return Err("invalid app_id in aurora-backup.json".into());
+        return Err("invalid app_id in altess-backup.json".into());
     }
     if !crate::is_valid_folder_name(&manifest.install_dir) {
-        return Err(format!("unsafe install_dir {:?} in aurora-backup.json", manifest.install_dir));
+        return Err(format!("unsafe install_dir {:?} in altess-backup.json", manifest.install_dir));
     }
     let expected_acf = format!("appmanifest_{}.acf", manifest.app_id);
     if manifest.appmanifest != expected_acf {
-        return Err(format!("unsafe appmanifest {:?} in aurora-backup.json", manifest.appmanifest));
+        return Err(format!("unsafe appmanifest {:?} in altess-backup.json", manifest.appmanifest));
     }
     if !is_valid_sha256_hex(&manifest.appmanifest_sha256) {
-        return Err("invalid appmanifest_sha256 in aurora-backup.json".into());
+        return Err("invalid appmanifest_sha256 in altess-backup.json".into());
     }
 
     let acf_path = backup_dir.join(&expected_acf);
@@ -2083,7 +2083,7 @@ fn read_and_validate_aurora_backup(backup_dir: &Path) -> Result<BackupLayout, St
         acf_installdir == manifest.install_dir
     };
     if !dir_matches {
-        return Err("appmanifest installdir does not match aurora-backup.json".into());
+        return Err("appmanifest installdir does not match altess-backup.json".into());
     }
     let (_, actual_acf_sha) = sha256_file(&acf_path)?;
     if !actual_acf_sha.eq_ignore_ascii_case(&manifest.appmanifest_sha256) {
@@ -2107,15 +2107,15 @@ fn read_and_validate_aurora_backup(backup_dir: &Path) -> Result<BackupLayout, St
     for f in &manifest.files {
         let rel = validate_rel_path(&f.path)?;
         if !is_valid_sha256_hex(&f.sha256) {
-            return Err(format!("invalid sha256 for {:?} in aurora-backup.json", f.path));
+            return Err(format!("invalid sha256 for {:?} in altess-backup.json", f.path));
         }
         if !seen.insert(dedup_rel_key(&rel)) {
-            return Err(format!("duplicate file entry {:?} in aurora-backup.json", f.path));
+            return Err(format!("duplicate file entry {:?} in altess-backup.json", f.path));
         }
     }
     for (rel, _) in listed_links(&manifest.links)? {
         if !seen.insert(dedup_rel_key(&rel)) {
-            return Err(format!("duplicate link entry {:?} in aurora-backup.json", rel.display()));
+            return Err(format!("duplicate link entry {:?} in altess-backup.json", rel.display()));
         }
     }
 
@@ -2168,7 +2168,7 @@ fn read_and_validate_aurora_backup(backup_dir: &Path) -> Result<BackupLayout, St
         }
     }
 
-    Ok(BackupLayout::Aurora { manifest, game_dir, acf_path, ws_acf_path, ws_content_dir })
+    Ok(BackupLayout::Altess { manifest, game_dir, acf_path, ws_acf_path, ws_content_dir })
 }
 
 fn find_standard_backup(backup_dir: &Path) -> Result<BackupLayout, String> {
@@ -2257,9 +2257,9 @@ fn find_standard_backup(backup_dir: &Path) -> Result<BackupLayout, String> {
     match candidates.len() {
         0 => {
             if backup_dir.join("sku.sis").exists() {
-                Err("Valve compressed .sis backup archives aren't supported; choose an Aurora backup or a folder containing appmanifest_*.acf and game files.".into())
+                Err("Valve compressed .sis backup archives aren't supported; choose an Altess backup or a folder containing appmanifest_*.acf and game files.".into())
             } else {
-                Err("No valid game backup found in this folder (expected aurora-backup.json or appmanifest_*.acf with game files).".into())
+                Err("No valid game backup found in this folder (expected altess-backup.json or appmanifest_*.acf with game files).".into())
             }
         }
         1 => Ok(candidates.into_iter().next().unwrap()),
@@ -2270,8 +2270,8 @@ fn find_standard_backup(backup_dir: &Path) -> Result<BackupLayout, String> {
 fn inspect_backup_layout(backup_dir: &Path) -> Result<BackupLayout, String> {
     ensure_safe_input_path(backup_dir, "backup folder")?;
     let _ = ensure_real_dir(backup_dir, "backup folder")?;
-    if fs::symlink_metadata(backup_dir.join("aurora-backup.json")).is_ok() {
-        read_and_validate_aurora_backup(backup_dir)
+    if fs::symlink_metadata(backup_dir.join("altess-backup.json")).is_ok() {
+        read_and_validate_altess_backup(backup_dir)
     } else {
         find_standard_backup(backup_dir)
     }
@@ -2280,13 +2280,13 @@ fn inspect_backup_layout(backup_dir: &Path) -> Result<BackupLayout, String> {
 /// Inspect a backup folder quickly for UI confirmation before restoring.
 pub fn inspect_backup(backup_dir: &Path) -> Result<BackupInfo, String> {
     match inspect_backup_layout(backup_dir)? {
-        BackupLayout::Aurora { manifest, .. } => Ok(BackupInfo {
+        BackupLayout::Altess { manifest, .. } => Ok(BackupInfo {
             app_id: manifest.app_id,
             name: manifest.name,
             install_dir: manifest.install_dir,
             build_id: manifest.build_id,
             total_bytes: manifest.total_bytes,
-            is_aurora: true,
+            is_altess: true,
             file_count: manifest.files.len(),
         }),
         BackupLayout::Standard { app_id, name, install_dir, build_id, estimated_bytes, .. } => Ok(BackupInfo {
@@ -2295,13 +2295,13 @@ pub fn inspect_backup(backup_dir: &Path) -> Result<BackupInfo, String> {
             install_dir,
             build_id,
             total_bytes: estimated_bytes,
-            is_aurora: false,
+            is_altess: false,
             file_count: 0,
         }),
     }
 }
 
-/// Restore a game backup (Aurora `aurora-backup.json` or standard Steam `.acf` + game files) into `dst_library`.
+/// Restore a game backup (Altess `altess-backup.json` or standard Steam `.acf` + game files) into `dst_library`.
 pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) -> Result<RestoreReport, String> {
     let layout = inspect_backup_layout(backup_dir)?;
     ensure_safe_input_path(dst_library, "destination library")?;
@@ -2309,7 +2309,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
     let canon_dst_lib = ensure_real_dir(dst_library, "destination library")?;
 
     match layout {
-        BackupLayout::Aurora { manifest, game_dir, acf_path, ws_acf_path, ws_content_dir } => {
+        BackupLayout::Altess { manifest, game_dir, acf_path, ws_acf_path, ws_content_dir } => {
             // Reject any symlinks or unsafe entries inside the backup tree before copying:
             // the links of the game are only written down in the manifest.
             let _ = walk_dir_no_symlinks(&game_dir)?;
@@ -2440,7 +2440,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
                 bytes_restored: total_bytes,
                 files_restored: manifest.files.len() + manifest.workshop_files.len(),
                 links_left_out,
-                verified_aurora: true,
+                verified_altess: true,
             })
         }
         BackupLayout::Standard { app_id, name, install_dir, acf_bytes, game_dir, ws_acf, ws_content_dir, .. } => {
@@ -2520,7 +2520,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
                 bytes_restored: total_bytes,
                 files_restored,
                 links_left_out,
-                verified_aurora: false,
+                verified_altess: false,
             })
         }
     }
@@ -2629,7 +2629,7 @@ mod tests {
     }
 
     fn temp_root(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("aurora-manage-{tag}-{}-{}", std::process::id(), next_temp_tag()));
+        let p = std::env::temp_dir().join(format!("altess-manage-{tag}-{}-{}", std::process::id(), next_temp_tag()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
@@ -2641,7 +2641,7 @@ mod tests {
         let dir = common.join(folder);
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::create_dir_all(dir.join("empty_sub")).unwrap();
-        fs::write(dir.join("readme.txt"), b"hello aurora").unwrap();
+        fs::write(dir.join("readme.txt"), b"hello altess").unwrap();
         fs::write(dir.join("bin").join("run.sh"), b"#!/bin/sh\necho ok\n").unwrap();
         #[cfg(unix)]
         {
@@ -2724,7 +2724,7 @@ mod tests {
         assert!(!lib1.join("steamapps/workshop/appworkshop_620.acf").exists());
         assert!(!lib1.join("steamapps/workshop/content/620").exists());
 
-        assert_eq!(fs::read(lib2.join("steamapps/common/Portal 2/readme.txt")).unwrap(), b"hello aurora");
+        assert_eq!(fs::read(lib2.join("steamapps/common/Portal 2/readme.txt")).unwrap(), b"hello altess");
         assert_eq!(modified(&lib2.join("steamapps/common/Portal 2/readme.txt")), old);
         assert!(lib2.join("steamapps/common/Portal 2/empty_sub").is_dir());
         assert_eq!(fs::read(lib2.join("steamapps/workshop/content/620/9001/mod.pak")).unwrap(), b"workshop-payload");
@@ -2883,7 +2883,7 @@ mod tests {
 
         backup_game(&game, &bkp, &Progress::default()).unwrap();
         assert!(walk_dir(&bkp).unwrap().links.is_empty(), "the drive of a backup may not hold links");
-        let read = || serde_json::from_slice::<BackupManifest>(&fs::read(bkp.join("aurora-backup.json")).unwrap()).unwrap();
+        let read = || serde_json::from_slice::<BackupManifest>(&fs::read(bkp.join("altess-backup.json")).unwrap()).unwrap();
         let mut manifest = read();
         assert_eq!((manifest.version, manifest.links.len(), manifest.workshop_links.len()), (2, 3, 1));
 
@@ -2897,7 +2897,7 @@ mod tests {
         // A link in the place of a folder must not lead the files of the backup elsewhere.
         for path in ["bin", "readme.txt", "../x"] {
             manifest = BackupManifest { links: vec![BackupLink { path: path.into(), target: "empty_sub".into() }], ..manifest };
-            fs::write(bkp.join("aurora-backup.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+            fs::write(bkp.join("altess-backup.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
             let lib3 = root.join("lib3");
             fs::create_dir_all(&lib3).unwrap();
             assert!(restore_game(&bkp, &lib3, &Progress::default()).is_err(), "{path}");
@@ -2944,7 +2944,7 @@ mod tests {
         if to.exists() {
             let left = walk_dir(to).unwrap();
             assert!(left.files.is_empty() && left.links.is_empty(), "{left:?}");
-            assert!(left.dirs.iter().all(|d| !d.to_string_lossy().contains("aurora") && !d.ends_with("620") && !d.ends_with("Portal 2")), "{left:?}");
+            assert!(left.dirs.iter().all(|d| !d.to_string_lossy().contains("altess") && !d.ends_with("620") && !d.ends_with("Portal 2")), "{left:?}");
         }
     }
 
@@ -3143,7 +3143,7 @@ mod tests {
     #[cfg(unix)]
     fn leftovers(root: &Path) -> Vec<PathBuf> {
         let tree = walk(root, false).unwrap();
-        tree.dirs.into_iter().chain(tree.files.into_iter().map(|f| f.0)).chain(tree.links.into_iter().map(|l| l.0)).filter(|p| p.to_string_lossy().contains(".aurora")).collect()
+        tree.dirs.into_iter().chain(tree.files.into_iter().map(|f| f.0)).chain(tree.links.into_iter().map(|l| l.0)).filter(|p| p.to_string_lossy().contains(".altess")).collect()
     }
 
     #[cfg(unix)]
@@ -3278,7 +3278,7 @@ mod tests {
         assert_eq!(leftovers(&root), Vec::<PathBuf>::new());
         fs::remove_dir_all(&root).unwrap();
 
-        // The official client moves it back before Aurora starts, and it may be started or not.
+        // The official client moves it back before Altess starts, and it may be started or not.
         for started in [false, true] {
             let (root, libs) = cut_when("cut-moved-back", only_copy);
             let [old, new] = [&libs[0], &libs[1]].map(|lib| lib.join("steamapps"));
@@ -3296,7 +3296,7 @@ mod tests {
         }
 
         // One step earlier the old prefix is only on its way out: it goes back.
-        let aside = |old: &Path, _: &Path| old.join("compatdata").read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".aurora-old"));
+        let aside = |old: &Path, _: &Path| old.join("compatdata").read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".altess-old"));
         let (root, libs) = cut_when("cut-aside", aside);
         make_test_game(&libs[0], 620, "Portal 2", "Portal 2", false);
         let record = libs[0].join("steamapps/appmanifest_620.acf");
@@ -3381,11 +3381,11 @@ mod tests {
         assert_eq!(leftovers(&root).len(), 1);
         assert_eq!(settle(&libs).len(), 1);
 
-        // Another Aurora is at it.
+        // Another Altess is at it.
         let part = Part::new(game.install_dir.clone(), libs[1].join("steamapps/common/Portal 2"), WalkedTree::default());
         let running = Journal::begin(620, [&libs[0], &libs[1]], "Portal 2", &journal::new_tag(), &[part], [false; 2]).unwrap();
         // A journal that isn't complete goes, unless it is being written.
-        let [writes, cut] = ["7-0", "8-0"].map(|tag| libs[0].join(format!("steamapps/.aurora-move-620-{tag}.json.tmp")));
+        let [writes, cut] = ["7-0", "8-0"].map(|tag| libs[0].join(format!("steamapps/.altess-move-620-{tag}.json.tmp")));
         let held = fs::File::create(&writes).unwrap();
         held.lock().unwrap();
         fs::write(&cut, "{").unwrap();
@@ -3396,17 +3396,17 @@ mod tests {
         running.end();
         assert_eq!(leftovers(&root), Vec::<PathBuf>::new());
 
-        // Folders of an older Aurora, and a journal that nobody here wrote.
+        // Folders of an older Altess, and a journal that nobody here wrote.
         let apps = libs[0].join("steamapps");
-        fs::create_dir_all(apps.join("common/.aurora-move-620-1-0")).unwrap();
+        fs::create_dir_all(apps.join("common/.altess-move-620-1-0")).unwrap();
         let plan = |folder: &str, tag: &str, kind: &str| format!(r#"{{"app_id":620,"to":{:?},"folder":"{folder}","tag":"{tag}","pieces":[{{"kind":"{kind}","copied":"x"}}],"prefix_stayed":false,"other_prefix":false}}"#, libs[1]);
         for (folder, tag, kind) in [("../..", "5", "common"), ("Portal 2", "5/../..", "common"), ("Portal 2", "5", "../common"), ("Portal 2", "6", "common")] {
-            let path = apps.join(".aurora-move-620-5.json");
+            let path = apps.join(".altess-move-620-5.json");
             fs::write(&path, plan(folder, tag, kind)).unwrap();
             assert!(cut_off_moves(&libs).is_empty(), "{folder} {tag} {kind}");
             fs::remove_file(path).unwrap();
         }
-        assert!(apps.join("common/.aurora-move-620-1-0").exists() && crate::scan_library(&libs[0]).len() == 1);
+        assert!(apps.join("common/.altess-move-620-1-0").exists() && crate::scan_library(&libs[0]).len() == 1);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3420,7 +3420,7 @@ mod tests {
                 let [old, new, _] = &libraries;
                 let (_, prefix) = make_proton_game(old, &root);
                 assert_eq!(prefix_left_in(620, new, &libraries), None, "the game is still there");
-                // As an earlier Aurora moved it.
+                // As an earlier Altess moved it.
                 fs::create_dir_all(new.join("steamapps/common")).unwrap();
                 fs::create_dir_all(libraries[2].join("steamapps/compatdata/620/pfx")).unwrap();
                 for path in ["common/Portal 2", "appmanifest_620.acf"] {
@@ -3584,9 +3584,9 @@ mod tests {
         let lib = root.join("lib");
         let game = make_test_game(&lib, 730, "CS2", "CS2", false);
         let dest = root.join("dest");
-        fs::create_dir_all(dest.join(".aurora-backup.lock")).unwrap();
+        fs::create_dir_all(dest.join(".altess-backup.lock")).unwrap();
         assert!(backup_game(&game, &dest, &Progress::default()).unwrap_err().contains("reserve"));
-        assert!(dest.join(".aurora-backup.lock").is_dir());
+        assert!(dest.join(".altess-backup.lock").is_dir());
         fs::write(root.join("source"), b"new").unwrap();
         fs::write(dest.join("other"), b"previous").unwrap();
         let artifacts = [
@@ -3642,7 +3642,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_and_restore_aurora_round_trip_and_integrity_checks() {
+    fn backup_and_restore_altess_round_trip_and_integrity_checks() {
         let root = temp_root("backup-rt");
         let lib1 = root.join("lib1");
         let lib2 = root.join("lib2");
@@ -3657,19 +3657,19 @@ mod tests {
         let brep = backup_game(&game, &bkp, &p_bkp).unwrap();
         assert_eq!(brep.files_copied, 3);
         assert!((p_bkp.fraction() - 1.0).abs() < 0.001);
-        assert!(bkp.join("aurora-backup.json").is_file());
+        assert!(bkp.join("altess-backup.json").is_file());
         assert!(bkp.join("appmanifest_1145360.acf").is_file());
         assert!(bkp.join("common/Hades/readme.txt").is_file());
 
         let info = inspect_backup(&bkp).unwrap();
-        assert!(info.is_aurora);
+        assert!(info.is_altess);
         assert_eq!(info.app_id, 1145360);
         assert_eq!(info.name, "Hades");
         assert_eq!(info.install_dir, "Hades");
         assert_eq!(info.build_id, 4242);
         assert_eq!(info.file_count, 2);
-        let json = fs::read_to_string(bkp.join("aurora-backup.json")).unwrap();
-        assert!(json.contains("\"version\": 1,") && !json.contains("links"), "without links it is what an older Aurora writes and reads");
+        let json = fs::read_to_string(bkp.join("altess-backup.json")).unwrap();
+        assert!(json.contains("\"version\": 1,") && !json.contains("links"), "without links it is what an older Altess writes and reads");
 
         // Corrupt a backed-up file: restore MUST fail SHA-256 check and leave lib2 clean.
         let bad_bkp = root.join("bad_bkp");
@@ -3682,7 +3682,7 @@ mod tests {
         assert!(!lib2.join("steamapps/common/Hades").exists());
         assert!(!lib2.join("steamapps/appmanifest_1145360.acf").exists());
 
-        // Corrupt appmanifest_1145360.acf without updating aurora-backup.json: MUST fail.
+        // Corrupt appmanifest_1145360.acf without updating altess-backup.json: MUST fail.
         let bad_acf_bkp = root.join("bad_acf_bkp");
         backup_game(&game, &bad_acf_bkp, &Progress::default()).unwrap();
         let mut acf_text = fs::read_to_string(bad_acf_bkp.join("appmanifest_1145360.acf")).unwrap();
@@ -3697,12 +3697,12 @@ mod tests {
 
         let p_res = Progress::default();
         let rrep = restore_game(&bkp, &lib2, &p_res).unwrap();
-        assert!(rrep.verified_aurora);
+        assert!(rrep.verified_altess);
         assert_eq!(rrep.app_id, 1145360);
         assert_eq!(rrep.files_restored, 3);
         assert!((p_res.fraction() - 1.0).abs() < 0.001);
 
-        assert_eq!(fs::read(lib2.join("steamapps/common/Hades/readme.txt")).unwrap(), b"hello aurora");
+        assert_eq!(fs::read(lib2.join("steamapps/common/Hades/readme.txt")).unwrap(), b"hello altess");
         assert_eq!(modified(&lib2.join("steamapps/common/Hades/readme.txt")), old);
         assert!(lib2.join("steamapps/common/Hades/empty_sub").is_dir());
         assert_eq!(fs::read(lib2.join("steamapps/workshop/content/1145360/9001/mod.pak")).unwrap(), b"workshop-payload");
@@ -3735,10 +3735,10 @@ mod tests {
         let lib_a = root.join("lib_a");
         fs::create_dir_all(&lib_a).unwrap();
         let info_a = inspect_backup(&bkp_a).unwrap();
-        assert!(!info_a.is_aurora);
+        assert!(!info_a.is_altess);
         assert_eq!(info_a.app_id, 101);
         let rep_a = restore_game(&bkp_a, &lib_a, &Progress::default()).unwrap();
-        assert!(!rep_a.verified_aurora);
+        assert!(!rep_a.verified_altess);
         assert_eq!(fs::read(lib_a.join("steamapps/common/GameA/data.bin")).unwrap(), b"payload-a");
         assert_eq!(crate::scan_library(&lib_a).len(), 1);
 
@@ -3772,12 +3772,12 @@ mod tests {
         assert_eq!(fs::read(lib_c.join("steamapps/common/GameC/data.bin")).unwrap(), b"payload-c");
         assert_eq!(crate::scan_library(&lib_c)[0].app_id, 103);
 
-        // Tampered aurora-backup.json traversal rejected.
+        // Tampered altess-backup.json traversal rejected.
         let bkp_bad_json = root.join("bad_json");
         fs::create_dir_all(bkp_bad_json.join("common/Evil")).unwrap();
         fs::write(bkp_bad_json.join("appmanifest_104.acf"), "\"AppState\" { \"appid\" \"104\" \"installdir\" \"Evil\" }").unwrap();
         fs::write(
-            bkp_bad_json.join("aurora-backup.json"),
+            bkp_bad_json.join("altess-backup.json"),
             r#"{"version":1,"app_id":104,"name":"Evil","install_dir":"../Evil","build_id":1,"created_at":1,"total_bytes":0,"appmanifest":"appmanifest_104.acf","appmanifest_sha256":"0000000000000000000000000000000000000000000000000000000000000000","files":[]}"#,
         )
         .unwrap();

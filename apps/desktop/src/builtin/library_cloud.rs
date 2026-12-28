@@ -327,7 +327,7 @@ pub(super) mod tests {
             let mut bench = Bench::new(steam());
             let report = |change| CloudReport { app_id: 292030, change, conflicts: vec![Default::default()], ..Default::default() };
             bench.hold(report(7));
-            // Aurora looks again while the dialog is open.
+            // Altess looks again while the dialog is open.
             bench.report(report(8), None);
             let sent = bench.with(|library, ctx| library.settle_saves(ctx, choice));
             assert!(matches!(&sent[..], [Command::CloudSync { keep: Some(answer), then_launch: Some(_), .. }] if *answer == keep), "{sent:?}");
@@ -339,7 +339,7 @@ pub(super) mod tests {
     fn a_conflict_after_a_game_is_told_once() {
         let mut bench = Bench::new(steam());
         let conflict = || CloudReport { app_id: 292030, conflicts: vec![Default::default()], ..Default::default() };
-        // The end of the game, and two tries by Aurora itself.
+        // The end of the game, and two tries by Altess itself.
         for _ in 0..3 {
             bench.report(conflict(), None);
         }

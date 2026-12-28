@@ -420,7 +420,7 @@ fn picture(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, may: bool, view: &m
         ui.painter().rect_filled(round, radius, Color32::from_black_alpha(120));
         s::busy_ring(ui, round.center(), 16.0, 3.0);
     } else if may && button_below(ui, if g.avatar_url.is_some() { t!("Change Icon|group") } else { t!("Add Icon|group") }, Look::Grey, true, 162.0, 0.0) {
-        // Steam takes these three. shortcut: the window stands still while the desktop's own dialog is open, as elsewhere in Aurora.
+        // Steam takes these three. shortcut: the window stands still while the desktop's own dialog is open, as elsewhere in Altess.
         let Some(path) = rfd::FileDialog::new().add_filter(t!("Images").to_string(), &["png", "jpg", "jpeg", "gif"]).pick_file() else { return };
         match ChatPicture::open(&path) {
             Ok(picture) => {

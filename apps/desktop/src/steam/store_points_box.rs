@@ -436,7 +436,7 @@ fn bars(p: &egui::Painter, from: egui::Pos2, all: &[(f32, f32, f32, f32)], color
 }
 
 /// Where the item is seen: on a profile, in a chat, on the card of a person. The
-/// drawings around it are Aurora's own.
+/// drawings around it are Altess's own.
 fn preview(ui: &Ui, t: &Theme, ctx: &Ctx, rect: Rect, item: &RewardItem) {
     let p = ui.painter_at(rect.expand(30.0));
     let from = rect.min;
@@ -843,7 +843,7 @@ impl Store {
                 }
                 closed
             }
-            // Aurora has no choice of a startup movie, so there is nothing to press for one.
+            // Altess has no choice of a startup movie, so there is nothing to press for one.
             Step::Own if item.bundle.is_none() && item.class != class::STARTUP_MOVIE => {
                 let closed = last(ui, &mut x, t!("Later"));
                 let id = ctx.state.owned_items.get(&item.app_id).and_then(|m| m.get(&item.item_type)).copied();

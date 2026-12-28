@@ -1919,7 +1919,7 @@ pub struct SignedInDevice {
     pub id: u64,
     pub name: String,
     pub kind: DeviceKind,
-    /// The sign-in that Aurora uses now.
+    /// The sign-in that Altess uses now.
     pub this: bool,
     pub first_seen: Option<DeviceUse>,
     pub last_seen: Option<DeviceUse>,
@@ -1929,7 +1929,7 @@ pub struct SignedInDevice {
 pub enum DeviceKind {
     #[default]
     Unknown,
-    /// The official client, or Aurora.
+    /// The official client, or Altess.
     Client,
     Browser,
     Mobile,
@@ -2695,7 +2695,7 @@ pub struct ChatMessage {
     /// Tells messages of the same second apart. It is 0 for the first one.
     #[serde(default)]
     pub ordinal: u32,
-    /// A game invite (Steam's `[gameinvite]`, or an older Aurora
+    /// A game invite (Steam's `[gameinvite]`, or an older Altess
     /// "steam://run" link), shown as a card with a Join button.
     #[serde(default)]
     pub invite: Option<GameInvite>,
@@ -3222,7 +3222,7 @@ impl ChatGroup {
         }
         let own = channel.map_or(0, |c| c.desktop_notification_level);
         let level = self.notification_level();
-        // "Mute" of Aurora's own look saves these two together. Steam never does.
+        // "Mute" of Altess's own look saves these two together. Steam never does.
         if self.unread_muted && level == 4 && own == 0 {
             return false;
         }
@@ -3818,7 +3818,7 @@ pub mod chat {
             push_media_classified(&mut media, &href, Some(label), false);
         }
         let text = out.trim().to_string();
-        // Aurora's invites: "Play X with me! steam://run/123//+args".
+        // Altess's invites: "Play X with me! steam://run/123//+args".
         if invite.is_none() {
             invite = link_invite(&text);
         }
@@ -4217,7 +4217,7 @@ mod trade_url_tests {
     }
 }
 
-/// Entry in Aurora's Game Servers browser (master server, Favorites, History, LAN, Friends).
+/// Entry in Altess's Game Servers browser (master server, Favorites, History, LAN, Friends).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameServerEntry {
     pub addr: String,
@@ -4437,7 +4437,7 @@ mod group_role_tests {
         assert_eq!((told(&g, 1), told(&g, 2)), ([true; 3], [false; 3]));
         g.apply(&GroupChange::Notify { chat_id: Some(2), level: 0 });
         assert_eq!(told(&g, 2), [true; 3]);
-        // The mark for unread messages is another matter, except for a group that Aurora muted.
+        // The mark for unread messages is another matter, except for a group that Altess muted.
         g.apply(&GroupChange::MarkUnread(false));
         assert_eq!(told(&g, 1), [false; 3]);
         g.apply(&GroupChange::Notify { chat_id: None, level: 3 });

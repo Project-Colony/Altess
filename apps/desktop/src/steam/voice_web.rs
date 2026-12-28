@@ -1,4 +1,4 @@
-//! How a voice chat begins. Aurora makes the calls itself as soon as it can.
+//! How a voice chat begins. Altess makes the calls itself as soon as it can.
 //! Until then the same buttons open Steam's own web chat in a browser that is
 //! installed: its page takes calls in Chrome, Chromium and Edge only.
 
@@ -113,7 +113,7 @@ fn address(state: &Client, op: &VoiceOp) -> String {
     format!("https://steamcommunity.com/login/home/?goto=%2Fchat%2F{place}")
 }
 
-/// Begins a call or joins a channel, in Aurora or in the browser.
+/// Begins a call or joins a channel, in Altess or in the browser.
 pub fn begin(ctx: &egui::Context, state: &Client, client: &impl Sender, op: VoiceOp) {
     let way = way(state);
     let lasts = matches!(way, Way::Web(_)) || matches!(op, VoiceOp::NewRoom { .. });
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn a_browser_that_can_call_is_found() {
-        let dir = std::env::temp_dir().join(format!("aurora-voice-web-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-voice-web-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let folders = [dir.join("none"), dir.clone()];
         assert_eq!(installed(&folders), None);

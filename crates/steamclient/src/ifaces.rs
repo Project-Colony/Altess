@@ -2,7 +2,7 @@
 //!
 //! Each function matches the C++ method it stands in for: `this` first, then
 //! the method's arguments; methods returning a class take a hidden return
-//! pointer right after `this`. Data comes from the session Aurora sent
+//! pointer right after `this`. Data comes from the session Altess sent
 //! at start-up; slow things (storing stats, other players' stats) run on a
 //! thread and finish as Steam API call results.
 
@@ -164,7 +164,7 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamRemoteStorage", "GetQuota32") => f!(rs_quota32),
 
         // ISteamHTMLSurface (complete CreateBrowser and spawn on-demand
-        // aurora-html-helper on LoadURL for interactive sign-in flows)
+        // altess-html-helper on LoadURL for interactive sign-in flows)
         ("ISteamHTMLSurface", "Init") => f!(yes),
         ("ISteamHTMLSurface", "Shutdown") => f!(html_shutdown),
         ("ISteamHTMLSurface", "CreateBrowser") => f!(html_create_browser),
@@ -232,7 +232,7 @@ extern "C" fn empty_str() -> *const c_char {
 extern "C" fn logged_on(_t: This) -> bool {
     lock().session.as_ref().is_some_and(|s| !s.offline)
 }
-/// A Aurora session exists (online or offline).
+/// A Altess session exists (online or offline).
 extern "C" fn has_session(_t: This) -> bool {
     lock().session.is_some()
 }
@@ -433,12 +433,12 @@ fn html_helpers() -> &'static std::sync::Mutex<std::collections::HashMap<u32, Ht
 }
 
 fn find_html_helper() -> PathBuf {
-    if let Some(p) = std::env::var_os("AURORA_HTML_HELPER").filter(|s| !s.is_empty()).map(PathBuf::from) {
+    if let Some(p) = std::env::var_os("ALTESS_HTML_HELPER").filter(|s| !s.is_empty()).map(PathBuf::from) {
         if p.is_file() {
             return p;
         }
     }
-    let bin = if cfg!(windows) { "aurora-html-helper.exe" } else { "aurora-html-helper" };
+    let bin = if cfg!(windows) { "altess-html-helper.exe" } else { "altess-html-helper" };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join(bin);
@@ -915,7 +915,7 @@ extern "C" fn fr_has_friend(_t: This, id: u64, flags: i32) -> bool {
 extern "C" fn fr_overlay_web(_t: This, url: *const c_char, _mode: i32) {
     overlay("url".into(), unsafe { text(url) });
 }
-/// Ask Aurora to open its overlay on a dialog (without blocking the game).
+/// Ask Altess to open its overlay on a dialog (without blocking the game).
 fn overlay(dialog: String, target: String) {
     crate::log!("overlay: {dialog}");
     std::thread::spawn(move || {
@@ -991,8 +991,8 @@ extern "C" fn fr_rich_presence_key(_t: This, id: u64, i: i32) -> *const c_char {
     let k = rich_of(&g, id).get(i.max(0) as usize).map(|(k, _)| k.clone()).unwrap_or_default();
     g.intern(&k)
 }
-/// Aurora sends friends' rich presence by itself, so it is here already.
-/// Other players have none: Aurora doesn't ask Steam about them.
+/// Altess sends friends' rich presence by itself, so it is here already.
+/// Other players have none: Altess doesn't ask Steam about them.
 extern "C" fn fr_request_rich_presence(_t: This, id: u64) {
     let mut g = lock();
     let app = g.app_id();
@@ -1395,7 +1395,7 @@ extern "C" fn st_global_stats(_t: This, _days: i32) -> u64 {
 // ---------------------------------------------------- ISteamRemoteStorage
 
 /// `<Steam>/userdata/<account>/<app>/remote`: where Steam keeps a game's
-/// cloud files; Aurora syncs this folder before and after playing.
+/// cloud files; Altess syncs this folder before and after playing.
 fn remote_dir() -> Option<PathBuf> {
     user_dir().map(|d| d.join("remote"))
 }
@@ -1414,7 +1414,7 @@ fn write_file(path: &std::path::Path, data: &[u8]) -> bool {
         let _ = std::fs::create_dir_all(dir);
     }
     // Write next to it, then swap in, so a crash never leaves half a save.
-    let tmp = path.with_extension("steaminrust-tmp");
+    let tmp = path.with_extension("altess-tmp");
     std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, path)).is_ok()
 }
 
@@ -1531,7 +1531,7 @@ fn list_remote() -> Vec<(String, i32)> {
             if p.is_dir() {
                 walk(&p, base, out);
             } else if let (Ok(rel), Ok(m)) = (p.strip_prefix(base), e.metadata()) {
-                if p.extension().is_some_and(|x| x == "steaminrust-tmp") {
+                if p.extension().is_some_and(|x| x == "altess-tmp") {
                     continue;
                 }
                 out.push((rel.to_string_lossy().replace('\\', "/"), m.len().min(i32::MAX as u64) as i32));
@@ -1649,7 +1649,7 @@ mod tests {
 
     #[test]
     fn file_signature_and_details_calls_finish() {
-        let dir = std::env::temp_dir().join(format!("aurora-file-checks-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-file-checks-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("bin/client.dll"), b"12345").unwrap();
         let found = dir.join("bin/client.dll").to_string_lossy().into_owned();

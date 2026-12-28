@@ -285,7 +285,7 @@ mod tests {
 
     /// A file with 2 seconds of sound and tags.
     fn tone(name: &str) -> Option<PathBuf> {
-        let file = std::env::temp_dir().join(format!("aurora-music-{name}-{}.flac", std::process::id()));
+        let file = std::env::temp_dir().join(format!("altess-music-{name}-{}.flac", std::process::id()));
         let made = Command::new(&ffdec::ffmpeg()?.0)
             .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=44100"])
             .args(["-metadata", "title=Test Tone", "-metadata", "track=4", "-metadata", "disc=2"])

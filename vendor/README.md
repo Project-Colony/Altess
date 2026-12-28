@@ -10,7 +10,7 @@ the in-game overlay responsive on Wayland.
 
 - `native/run.rs` `MISSED_REDRAW_TIMEOUT`: 20 ms instead of 250 ms. On Wayland
   a window behind a fullscreen game gets no frame callbacks, so eframe only
-  runs `App::logic` once a requested redraw is this late. Aurora runs the
+  runs `App::logic` once a requested redraw is this late. Altess runs the
   in-game Shift+Tab overlay there, so this is its response time.
 - `native/glow_integration.rs` `run_viewport` & `remove_viewports_not_in`: when
   `ViewportId::ROOT` is in `PassMode::LogicOnly` (e.g. occluded on another
@@ -37,7 +37,7 @@ the in-game overlay responsive on Wayland.
   is drawn, which does not happen while it is covered on Wayland.
 - `native/glow_integration.rs` `run_viewport`, `native/epi_integration.rs`
   `skip_first_show`: a root window that asks for `Visible(false)` in its first
-  pass (`aurora --tray`) is neither painted nor shown. Upstream reveals the
+  pass (`altess --tray`) is neither painted nor shown. Upstream reveals the
   window after the first frame whatever the app asked for.
 
 - `native/glow_integration.rs` `run_viewport`: when egui threw a pass away and
