@@ -1,4 +1,4 @@
-//! # Aurora Declarative Theme Engine
+//! # Altess Declarative Theme Engine
 //!
 //! Manages theme packages (`<config_dir>/themes/<id>/`), CSS-like box-model
 //! declarative UI trees (`layout.toml`), per-theme user option overrides
@@ -128,8 +128,8 @@ impl ThemeManager {
         }
     }
 
-    /// Ensure built-in themes bundled with Aurora are installed in `themes_dir`
-    /// and upgraded when Aurora ships newer versions.
+    /// Ensure built-in themes bundled with Altess are installed in `themes_dir`
+    /// and upgraded when Altess ships newer versions.
     pub fn sync_bundled_themes(&self) -> Result<BundledSyncReport, Error> {
         bundled::sync_bundled_themes(&self.themes_dir, &self.data_dir)
     }
@@ -230,7 +230,7 @@ impl ThemeManager {
         }
     }
 
-    /// Activate a theme by id, or pass `None` to return to Aurora's default UI.
+    /// Activate a theme by id, or pass `None` to return to Altess's default UI.
     pub fn activate(&mut self, id: Option<&str>) -> Result<(), Error> {
         match id {
             None => {
@@ -692,7 +692,7 @@ mod tests {
         let theme = ui::Theme { widget_style: ui::WidgetStyle::Steam, ..Default::default() };
         let saved = toml::to_string(&theme).unwrap();
         assert!(!saved.contains("widget_style"), "{saved}");
-        assert_eq!(toml::from_str::<ui::Theme>(&saved).unwrap().widget_style, ui::WidgetStyle::Aurora);
+        assert_eq!(toml::from_str::<ui::Theme>(&saved).unwrap().widget_style, ui::WidgetStyle::Altess);
     }
 
     #[test]
@@ -757,7 +757,7 @@ mod tests {
         assert!(resolved.custom_fonts.is_some());
         assert!(resolved.layout.shell.iter().any(|node| matches!(node, Node::Panel { side: PanelSide::Top, size: Some(44.0), .. })), "Adwaita should provide its compact header");
         assert!(resolved.layout.shell.iter().any(|node| matches!(node, Node::Panel { side: PanelSide::Bottom, size: Some(28.0), .. })), "Adwaita should provide its compact footer");
-        assert!(resolved.layout.library.is_empty(), "Adwaita should retain Aurora's default library");
+        assert!(resolved.layout.library.is_empty(), "Adwaita should retain Altess's default library");
         assert!(manager.set_native_appearance(native::NativeAppearance { dark: Some(true), ..Default::default() }));
         assert!(manager.resolved.as_ref().unwrap().theme.dark);
         assert!(!manager.set_native_appearance(native::NativeAppearance { dark: Some(true), ..Default::default() }));
@@ -815,7 +815,7 @@ mod tests {
     fn temp_dir(label: &str) -> PathBuf {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "aurora-declarative-themes-test-{}-{}-{n}",
+            "altess-declarative-themes-test-{}-{}-{n}",
             std::process::id(),
             label
         ));
@@ -1136,7 +1136,7 @@ style = { bg = "$chrome", border_right = { width = 1, color = "$border" }, paddi
 
       [[shell.children.children.children]]
       type = "text"
-      value = "Aurora"
+      value = "Altess"
       style = { font_size = 16, font_weight = "bold", color = "$text" }
 
     [[shell.children.children]]
@@ -1301,8 +1301,8 @@ fn paint_background(w, h, time, theme) {
         symlink(root.join("var").join("home"), &sym_home_root).unwrap();
 
         let sym_user = sym_home_root.join("user");
-        let themes_dir = sym_user.join(".config").join("steaminrust").join("themes");
-        let data_dir = sym_user.join(".config").join("steaminrust").join("theme-data");
+        let themes_dir = sym_user.join(".config").join("altess").join("themes");
+        let data_dir = sym_user.join(".config").join("altess").join("theme-data");
 
         // 1. Bundled themes sync, scan, and activate cleanly through symlinked ancestor.
         let mut mgr = ThemeManager::new(themes_dir.clone(), data_dir.clone());
@@ -1367,8 +1367,8 @@ fn paint_background(w, h, time, theme) {
         symlink(root.join("var").join("home"), &sym_home_root).unwrap();
 
         let sym_user = sym_home_root.join("user");
-        let themes_dir = sym_user.join(".config").join("steaminrust").join("themes");
-        let data_dir = sym_user.join(".config").join("steaminrust").join("theme-data");
+        let themes_dir = sym_user.join(".config").join("altess").join("themes");
+        let data_dir = sym_user.join(".config").join("altess").join("theme-data");
         fs::create_dir_all(&themes_dir).unwrap();
 
         // Secret file outside themes_dir.

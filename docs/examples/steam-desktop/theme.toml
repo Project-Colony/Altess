@@ -2,8 +2,8 @@
 id = "steam-desktop"
 name = "Steam Desktop"
 version = "0.1.0"
-author = "Aurora"
-description = "The colors, sizes and controls of the Steam desktop client. Work in progress: some pages still have Aurora's own layout."
+author = "Altess"
+description = "The colors, sizes and controls of the Steam desktop client. Work in progress: some pages still have Altess's own layout."
 
 [theme]
 base = "NEVKO"

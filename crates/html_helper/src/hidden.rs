@@ -497,9 +497,9 @@ pub(super) fn begin(pixels: File) -> bool {
             (gtk.g_type_query)(from, &mut size);
             (gtk.g_type_register_static_simple)(from, name.as_ptr(), size.class_size, class, size.instance_size, std::ptr::null(), 0)
         };
-        let view = inherit((gtk.webkit_web_view_get_type)(), c"AuroraView", std::ptr::null());
+        let view = inherit((gtk.webkit_web_view_get_type)(), c"AltessView", std::ptr::null());
         (gtk.g_signal_override_class_handler)(c"hierarchy-changed".as_ptr(), view, on_hierarchy as *const c_void);
-        let input = inherit((gtk.webkit_input_method_context_get_type)(), c"AuroraInput", input_class as *const c_void);
+        let input = inherit((gtk.webkit_input_method_context_get_type)(), c"AltessInput", input_class as *const c_void);
         Some(Hidden { gtk, varied, pixels, view, input, held: Cell::new(false), shown: OnceCell::new() })
     };
     start().is_some_and(|started| HIDDEN.with(|hidden| hidden.set(Box::leak(Box::new(started))).is_ok()))

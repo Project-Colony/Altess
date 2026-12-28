@@ -1,7 +1,7 @@
 //! The home of the community in the Steam interface: a child module of
 //! `builtin::community_home`. What players share stands on a wall of large and
 //! small cards. The activity of friends, a page of its own in Steam, keeps the
-//! posts in Aurora's form.
+//! posts in Altess's form.
 
 use super::{State as ClientState, *};
 use crate::steam::glyphs;
@@ -86,7 +86,7 @@ impl CommunityHome {
         title(ui, t!("Community Activity"), t!("Community and official content for all games and software on Steam"));
         self.boxes(ui, t, ctx);
         ui.add_space(29.0);
-        // Aurora's news from developers stand where Steam has its tab for news.
+        // Altess's news from developers stand where Steam has its tab for news.
         let mut tabs: Vec<(Tab, String)> = Section::ALL.iter().map(|s| (Tab::Shared(*s), match s {
             Section::Artwork => t!("Artwork|steam").to_owned(),
             Section::Workshop => t!("Workshop|steam").to_owned(),
@@ -267,7 +267,7 @@ impl CommunityHome {
             let (frame, _) = intro.allocate_exact_size(vec2(296.0, 46.0), Sense::hover());
             let search = parts::search_box_at(&mut intro, "discussions", frame, &mut self.steam.topic, t!("Search discussions"));
             if search && !self.steam.topic.trim().is_empty() {
-                // Aurora has no page for the topics that are found.
+                // Altess has no page for the topics that are found.
                 crate::links::open_http(&crate::links::with_query("https://steamcommunity.com/discussions/search/", &[("q", self.steam.topic.trim())]));
             }
 

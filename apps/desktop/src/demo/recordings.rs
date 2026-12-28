@@ -43,7 +43,7 @@ const LINES: [(&str, u64, &str); 3] = [
 ];
 
 fn folder() -> PathBuf {
-    directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust").map_or_else(std::env::temp_dir, |d| d.cache_dir().to_path_buf()).join("demo-recordings")
+    directories::ProjectDirs::from("dev", "Altess", "Altess").map_or_else(std::env::temp_dir, |d| d.cache_dir().to_path_buf()).join("demo-recordings")
 }
 
 fn film(dir: &Path, (id, seconds, gone, game, pictures): Film) -> bool {

@@ -116,7 +116,7 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     account_area(app, ui, &t, &at, start, actions);
     tabs(app, ui, &at, actions);
     if let Some(url) = &address {
-        // The same page as Steam's website has it, or as Aurora draws it.
+        // The same page as Steam's website has it, or as Altess draws it.
         let own = crate::links::in_app(url).filter(|_| app.steam.shell.web.is_some());
         match address_bar(&mut app.steam.shell, ui, &at, url, own.is_some()) {
             None => {}
@@ -280,7 +280,7 @@ pub(super) fn titles(app: &mut SteamApp, ui: &mut Ui, head: Rect, actions: &mut 
     ui.min_rect().right()
 }
 
-/// Aurora's own mark, where Steam has its logo. The mark fills 7/9 of the
+/// Altess's own mark, where Steam has its logo. The mark fills 7/9 of the
 /// height of its picture; drawn 8/7 as large it is 16 points high, as Steam's.
 pub(super) fn mark(ui: &Ui, rect: Rect, color: Color32) {
     let rect = Rect::from_center_size(rect.center(), rect.size() * (8.0 / 7.0));
@@ -383,7 +383,7 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
     let bell = chip(ui, t!("View Notifications"), rect, glyphs::BELL, 14.0, tint, angle);
     crate::shell::notifications_popup(app, &bell.with_new_rect(raised(rect)), t, data, actions);
 
-    // Steam turns this one blue when there is news. Aurora does not ask for that.
+    // Steam turns this one blue when there is news. Altess does not ask for that.
     let tint = Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, Color32::WHITE] };
     let rect = ending(rect.left() - 8.0, 48.0);
     if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint, 0.0).clicked() {
@@ -634,7 +634,7 @@ fn tab_lists(app: &mut SteamApp, ui: &mut Ui, tabs: &[(String, Response)], plugi
 
 // ---------- address bar ----------
 
-/// The page on the web that a place in Aurora stands for. The store and the
+/// The page on the web that a place in Altess stands for. The store and the
 /// profiles tell theirs while they are drawn (`links::page_url_menu`), which
 /// is more exact. `None`: not a page of the web, so without an address bar.
 pub(crate) fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
@@ -735,8 +735,8 @@ enum Bar {
 
 /// The address of the page. A click copies it. The button before it loads the
 /// page again, and goes while that lasts. Only a page of Steam's website has it:
-/// Aurora's own keep what they have loaded and cannot be told to. At the right end
-/// a page leads to its other form: Aurora's own to Steam's, and back if `own`.
+/// Altess's own keep what they have loaded and cannot be told to. At the right end
+/// a page leads to its other form: Altess's own to Steam's, and back if `own`.
 fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str, own: bool) -> Option<Bar> {
     let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
     let mut clicked = None;
@@ -749,7 +749,7 @@ fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str, own: bool
         s::focus(ui, &resp, rect, CornerRadius::same(11));
         clicked = hand(resp).clicked().then_some(Bar::Reload);
     }
-    let other = if state.web.is_none() { Some(t!("Show Steam's page")) } else { own.then(|| t!("Show Aurora's page")) };
+    let other = if state.web.is_none() { Some(t!("Show Steam's page")) } else { own.then(|| t!("Show Altess's page")) };
     let mut right = row.right() - 5.0;
     if let Some(label) = other {
         let (word, width) = text(ui, label, w::font(11.0), row.width() / 3.0);

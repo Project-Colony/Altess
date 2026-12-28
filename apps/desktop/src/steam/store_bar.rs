@@ -29,7 +29,7 @@ enum Go {
     /// The page with filters, with these set.
     Only(Filters),
     Tag(u32),
-    /// A page of Steam that Aurora does not draw.
+    /// A page of Steam that Altess does not draw.
     Web(&'static str),
 }
 
@@ -96,7 +96,7 @@ pub(crate) fn arg_of_url(url: &reqwest::Url, me: model::SteamId) -> Option<Optio
         ["points", "shop", "app", id] => format!("points:{}", id.parse::<AppId>().ok()?),
         ["charts", ref chart @ ..] if crate::links::steam_pages() => format!("charts:{}", store::charts::Chart::from_path(&chart.join("/"))?.path()),
         ["search"] => {
-            // Aurora looks for one thing at a time. The rest names the language or where the link was.
+            // Altess looks for one thing at a time. The rest names the language or where the link was.
             let mut asked = url.query_pairs().filter(|(name, value)| !value.is_empty() && !["snr", "l", "cc", "ndl"].contains(&&**name));
             let (first, second) = (asked.next(), asked.next());
             match (first.as_ref().map(|(name, value)| (&**name, &**value)), second) {

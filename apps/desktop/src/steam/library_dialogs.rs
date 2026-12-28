@@ -482,7 +482,7 @@ impl Library {
             s::dialog_title(ui, t!("Uninstall|steam"), false);
             s::dialog_text(ui, &t!("Would you like to uninstall {name} from this device? It will remain in your Games Library, but to play it in the future, you will need to first redownload all of its content.", name = name));
             ui.add_space(16.0);
-            // Steam leaves files that it did not install. Aurora removes the whole folder.
+            // Steam leaves files that it did not install. Altess removes the whole folder.
             s::dialog_text(ui, t!("Saves kept inside the game folder are deleted too. Steam Cloud saves aren't affected."));
             if let Some(wait) = wait {
                 ui.add_space(16.0);
@@ -590,7 +590,7 @@ impl Library {
             egui::ScrollArea::vertical().max_height(room.max(80.0)).show(ui, |ui| {
                 s::dialog_text(ui, &t!("Your local {name} save data conflicts with what is stored in the Steam Cloud. Whichever save data you choose to keep will be synced to this device and the cloud. The option you choose not to keep will be overwritten.", name = name));
                 ui.add_space(6.0);
-                s::dialog_text(ui, t!("Aurora keeps a backup of the other one."));
+                s::dialog_text(ui, t!("Altess keeps a backup of the other one."));
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new(t!("Note: You must make a selection to launch the application")).font(w::font(14.0)).color(PALE));
                 ui.add_space(12.0);

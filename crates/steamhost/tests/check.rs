@@ -1,4 +1,4 @@
-//! `steamhost check`, whose exit code Aurora reads before it uses the host.
+//! `steamhost check`, whose exit code Altess reads before it uses the host.
 
 #[cfg(any(target_os = "linux", windows))]
 #[test]

@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn fonts_are_found_in_folders_under_folders() {
-        let root = std::env::temp_dir().join(format!("aurora-emoji-fonts-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("altess-emoji-fonts-{}", std::process::id()));
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         for file in ["a/b/NotoColorEmoji.ttf", "a/emoji.txt", "a/Sans.ttf"] {
             std::fs::write(root.join(file), b"").unwrap();

@@ -1,5 +1,5 @@
 //! The pages that are web pages in Steam: store, community, profile, inventory.
-//! Aurora draws them itself. Their palette, buttons, prices and cards in
+//! Altess draws them itself. Their palette, buttons, prices and cards in
 //! Steam's form are here. They differ from the controls of the client, which
 //! are in `ui::steam_style`: a web page has its own.
 //!
@@ -37,7 +37,7 @@ const OLD_PRICE: Color32 = hex(0x738895);
 pub const SQUARE: CornerRadius = CornerRadius::ZERO;
 const ROUND: CornerRadius = CornerRadius::same(2);
 
-/// The palette of these pages, so that the parts Aurora draws in its own form
+/// The palette of these pages, so that the parts Altess draws in its own form
 /// sit on the same ground as the rest. Any other theme comes back as it is.
 pub fn theme(t: &Theme) -> Theme {
     if !ui::steam(t) {

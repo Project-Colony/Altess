@@ -2,7 +2,7 @@
 //! there instead once the invitation is over.
 //!
 //! Steam's card also has the friends who play along, and "Play & Voice Chat" when
-//! the friend is in a voice chat. Aurora doesn't know the former, and the latter
+//! the friend is in a voice chat. Altess doesn't know the former, and the latter
 //! waits for calls. Whether Remote Play is allowed in this country is a question
 //! that Steam puts to its engine: Valve's program answers it when it opens.
 
@@ -31,14 +31,14 @@ pub(super) struct Invited<'a> {
     /// Who is in the chat besides me.
     pub to: String,
     pub time: u64,
-    /// It came as a link, which Aurora sends. A friend can send that without
+    /// It came as a link, which Altess sends. A friend can send that without
     /// being in the game.
     pub link: bool,
 }
 
 /// What became of the invitations of a friend, by their times. A newer one ends
 /// those before it, and so does an answer.
-/// shortcut: forgotten when Aurora closes, where Steam keeps it on the disk; save
+/// shortcut: forgotten when Altess closes, where Steam keeps it on the disk; save
 /// it with the friends list if somebody misses that.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Seen {

@@ -87,7 +87,7 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         },
         |ui, (hv, io)| {
             if parts::search_box(ui, "topics", &mut hv.topic_search, t!("Search discussions")) && !hv.topic_search.trim().is_empty() {
-                // Aurora has no page for the topics that are found.
+                // Altess has no page for the topics that are found.
                 crate::links::open_http(&crate::links::with_query(&search_url(app, &view), &[("q", hv.topic_search.trim())]));
             }
             ui.add_space(10.0);

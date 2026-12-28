@@ -100,7 +100,7 @@ impl State {
     }
 }
 
-/// What the views keep across restarts, as another version of Aurora may have
+/// What the views keep across restarts, as another version of Altess may have
 /// written it. A field that this one cannot read gets its default, and the
 /// others are kept, like the rest of the library's file.
 pub(super) fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Serialize + Default>(from: D) -> Result<T, D::Error> {

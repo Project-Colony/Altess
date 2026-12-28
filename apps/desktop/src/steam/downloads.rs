@@ -358,7 +358,7 @@ impl Downloads {
             let begins = updates.iter().filter(|u| u.by_itself).map(|u| self.begins(u.at.map(local), clock));
             self.steam.wake = begins.filter(|at| *at > clock).min().map(|at| seconds + at - clock);
         }
-        // With Aurora idle or in the tray nothing else draws a frame then.
+        // With Altess idle or in the tray nothing else draws a frame then.
         if let Some(at) = self.steam.wake {
             let wait = std::time::Duration::from_secs(at.saturating_sub(now()));
             ctx.with_ext("library", |lib: &mut Library, _| lib.wake_after(wait));
@@ -927,7 +927,7 @@ impl Downloads {
         let count = spaced(format!("({})", items.len()), w::font_medium(16.0), s::TEXT_DIM);
         let count = s::galley(p, pos2(name.right() + 7.0, y + 1.0), Align::Min, count, s::TEXT_DIM);
         let mut end = row.right() - 50.0;
-        // Those that Aurora can fetch without a question.
+        // Those that Altess can fetch without a question.
         let ready = |i: &&Item| i.installed && !i.private;
         if section == NEXT && !far {
             end = self.hours(ui, pos2(end, y), acts) - 10.0;

@@ -1,10 +1,10 @@
-//! Steam's own web pages inside Aurora's window. `aurora-html-helper` draws
+//! Steam's own web pages inside Altess's window. `altess-html-helper` draws
 //! them without a window (`hidden.rs` there has the lines both sides say), and
 //! the interface shows the pixels and passes on what the player does.
 //!
 //! It is a second helper beside the one of [`crate::web_window`], with a private
 //! session of its own. The page of a payment never shows here: the helper ends
-//! some minutes after Aurora's page was left, and a payment must not end halfway.
+//! some minutes after Altess's page was left, and a payment must not end halfway.
 //! It goes to the window.
 
 // Elsewhere than on Linux `View::new` says no, and nothing here is used.
@@ -368,7 +368,7 @@ impl Drop for View {
 
 #[cfg(target_os = "linux")]
 fn memory() -> std::io::Result<File> {
-    Ok(rustix::fs::memfd_create("aurora-page", rustix::fs::MemfdFlags::CLOEXEC)?.into())
+    Ok(rustix::fs::memfd_create("altess-page", rustix::fs::MemfdFlags::CLOEXEC)?.into())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -391,7 +391,7 @@ impl Door {
 const HOSTS: [&str; 3] = STEAM_WEB_HOSTS;
 
 /// The helpers of a session. They end when the last copy of this is dropped: at
-/// a sign-out and when Aurora ends.
+/// a sign-out and when Altess ends.
 #[derive(Clone, Default)]
 pub struct Views(Arc<Session>);
 
@@ -418,7 +418,7 @@ impl Drop for Kept {
 impl Views {
     /// Show `page` in the view behind `door`. It says itself when that fails later on.
     pub fn open(&self, web: &Web, door: &Door, page: &WebPage, sink: &Sink) {
-        let Some(helper) = crate::web_window::helper_bin() else { return door.0.end(End::Unseen("aurora-html-helper is missing".into())) };
+        let Some(helper) = crate::web_window::helper_bin() else { return door.0.end(End::Unseen("altess-html-helper is missing".into())) };
         if let Err(why) = self.open_with(&helper, web, door, page, sink) {
             door.fail(why);
         }

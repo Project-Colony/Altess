@@ -65,7 +65,7 @@ pub struct Manifest {
     /// Bytes to download.
     pub compressed_size: u64,
     /// When Steam made it, and the checksum it had with encrypted names. Both
-    /// are 0 in the copies that older versions of Aurora wrote.
+    /// are 0 in the copies that older versions of Altess wrote.
     pub created: u32,
     pub crc_encrypted: u32,
 }

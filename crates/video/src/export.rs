@@ -21,7 +21,7 @@ use std::time::Duration;
 /// many systems let a program open 1024 files. Windows takes 32767 characters.
 const MOST_PIECES: usize = 300;
 /// How the files begin that aren't done yet. The number of the program follows.
-const HALF: &str = ".aurora-export-";
+const HALF: &str = ".altess-export-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
@@ -169,7 +169,7 @@ fn name() -> Option<&'static str> {
     let find = || crate::ffdec::ffmpeg().map(|f| f.0.clone());
     #[cfg(windows)]
     let find = || {
-        let bin = std::env::var("STEAMINRUST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+        let bin = std::env::var("ALTESS_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
         quiet(&bin).arg("-version").output().ok().map(|_| bin)
     };
     FOUND.get_or_init(find).as_deref()
@@ -281,7 +281,7 @@ fn arguments(s: &Step, encode: Option<(Encode, &str)>, to: &Path) -> Vec<String>
 
 /// Runs ffmpeg and tells how many seconds are done. All that it said is in the failure.
 fn run(mut command: Command, stop: &Stop, done: &dyn Fn(f64)) -> Result<(), Failure> {
-    // It doesn't outlive an Aurora that crashes or is killed.
+    // It doesn't outlive an Altess that crashes or is killed.
     #[cfg(target_os = "linux")]
     // SAFETY: prctl is a system call that touches no memory, so it may stand between fork and exec.
     unsafe {
@@ -335,13 +335,13 @@ fn is_about_encoder(said: &str) -> bool {
     said.contains("ncoder")
 }
 
-/// Removes what an Aurora left here that was killed while it made a file.
+/// Removes what an Altess left here that was killed while it made a file.
 fn sweep(folder: &Path) {
     // Where programs can't be looked up, a file has to be a day old.
     let (linux, least) = if cfg!(target_os = "linux") { (true, 600) } else { (false, 86_400) };
     for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let Some(pid) = file.file_name().to_str().and_then(|n| n.strip_prefix(HALF)?.split('-').next()?.parse::<u32>().ok()) else { continue };
-        // One that was written to just now can belong to an Aurora on another computer.
+        // One that was written to just now can belong to an Altess on another computer.
         let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_secs() >= least));
         if old && pid != std::process::id() && !(linux && Path::new(&format!("/proc/{pid}")).exists()) {
             let _ = std::fs::remove_file(file.path());
@@ -441,7 +441,7 @@ pub(crate) mod tests {
     /// A folder with a recording of `seconds` seconds in pieces of 3 s, without
     /// its first `gone` pieces. None without an ffmpeg that can make it.
     pub(crate) fn recording(test: &str, seconds: u32, gone: u32) -> Option<PathBuf> {
-        let root = std::env::temp_dir().join(format!("aurora-video-{test}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("altess-video-{test}-{}", std::process::id()));
         add(&root, "bg_620_20261227_200000", seconds, gone, "1280x720").then_some(root)
     }
 
@@ -658,7 +658,7 @@ pub(crate) mod tests {
     /// Run as a program of its own by the next test.
     #[test]
     fn exports_until_it_is_killed() {
-        let Some(root) = std::env::var_os("AURORA_TEST_EXPORT") else { return };
+        let Some(root) = std::env::var_os("ALTESS_TEST_EXPORT") else { return };
         let export = start_slowly(Path::new(&root));
         while export.result().is_none() {
             std::thread::sleep(Duration::from_millis(100));
@@ -667,15 +667,15 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn ffmpeg_ends_with_an_aurora_that_is_killed() {
+    fn ffmpeg_ends_with_an_altess_that_is_killed() {
         let Some(root) = recording("killed", 60, 0) else { return };
-        let mut aurora = Command::new(std::env::current_exe().unwrap()).args(["--exact", "export::tests::exports_until_it_is_killed"]).env("AURORA_TEST_EXPORT", &root).stdout(Stdio::null()).spawn().unwrap();
+        let mut altess = Command::new(std::env::current_exe().unwrap()).args(["--exact", "export::tests::exports_until_it_is_killed"]).env("ALTESS_TEST_EXPORT", &root).stdout(Stdio::null()).spawn().unwrap();
         while half_done(&root).first().is_none_or(|f| f.1 == 0) {
-            assert!(aurora.try_wait().unwrap().is_none(), "it ended by itself");
+            assert!(altess.try_wait().unwrap().is_none(), "it ended by itself");
             std::thread::sleep(Duration::from_millis(50));
         }
-        aurora.kill().unwrap();
-        aurora.wait().unwrap();
+        altess.kill().unwrap();
+        altess.wait().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let left = half_done(&root);
         std::thread::sleep(Duration::from_secs(1));

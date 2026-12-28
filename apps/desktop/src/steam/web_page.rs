@@ -1,10 +1,10 @@
-//! A page of Steam's website under Aurora's own tabs. WebKitGTK draws it in a
+//! A page of Steam's website under Altess's own tabs. WebKitGTK draws it in a
 //! program of its own (`client::web_view`). Here its pixels are shown, and
 //! everything that a browser draws around a page: drop-down lists, the menu of
 //! the right button, the questions of scripts. The argument of the page is its
 //! address.
 //!
-//! Its pages are steps in Aurora's own history, as in Steam's client, so the
+//! Its pages are steps in Altess's own history, as in Steam's client, so the
 //! arrows go through the library and the store in the order of the visits. The
 //! page waits for some minutes when another one is shown, as it was left.
 //!
@@ -61,7 +61,7 @@ pub struct WebPage {
     find: Option<Find>,
     /// It was drawn since the last tick.
     drawn: bool,
-    /// Another page of Aurora is shown.
+    /// Another page of Altess is shown.
     away: bool,
     /// The page has the keyboard from the start.
     greeted: bool,
@@ -96,7 +96,7 @@ struct Hands {
 
 impl Extension for WebPage {
     fn manifest(&self) -> Manifest {
-        Manifest { id: PAGE, name: "Steam's website", author: "Aurora", description: "Pages of Steam's website inside the window", core: true, ..Manifest::DEFAULT }
+        Manifest { id: PAGE, name: "Steam's website", author: "Altess", description: "Pages of Steam's website inside the window", core: true, ..Manifest::DEFAULT }
     }
 
     fn pages(&self) -> Vec<PageSpec> {
@@ -154,7 +154,7 @@ impl Extension for WebPage {
             return;
         }
         if std::mem::take(&mut self.visited) && ctx.state.steam_id != 0 {
-            // What was changed on the page shows on Aurora's own ones as well.
+            // What was changed on the page shows on Altess's own ones as well.
             ctx.send(client::Command::WebPageLeft { profile: self.whose(ctx.state), language: i18n::language().steam_name().into() });
         }
         if self.view.is_none() {
@@ -209,7 +209,7 @@ pub fn end(app: &mut SteamApp) {
 
 type Places = Vec<(String, Option<String>)>;
 
-/// Make the pages that were visited steps in the history of Aurora. `place`: where
+/// Make the pages that were visited steps in the history of Altess. `place`: where
 /// the page is after them.
 fn visit(back: &mut Places, forward: &mut Places, arg: &mut Option<String>, steps: Vec<[String; 2]>, place: Option<String>) {
     for [from, to] in steps {
@@ -222,7 +222,7 @@ fn visit(back: &mut Places, forward: &mut Places, arg: &mut Option<String>, step
     }
 }
 
-/// Take over where the page went, and do what it asks of Aurora. Call it after
+/// Take over where the page went, and do what it asks of Altess. Call it after
 /// the page was drawn.
 pub fn follow(app: &mut SteamApp) {
     let news = with(app, |page| (std::mem::take(&mut page.steps), page.place(), page.arrow.take(), page.is_over(), page.asked.is_empty() && !page.unfit));
@@ -235,7 +235,7 @@ pub fn follow(app: &mut SteamApp) {
             app.back.pop();
         }
         if app.back.is_empty() {
-            // Aurora was closed on this page: the store that was chosen. After a
+            // Altess was closed on this page: the store that was chosen. After a
             // page that could not be shown, its own.
             if fresh { app.navigate("store".into(), None) } else { app.open_page("store".into(), None) }
             app.back.pop();
@@ -258,7 +258,7 @@ impl WebPage {
         }
     }
 
-    /// The address for the history of Aurora. None while the page is on its way to another one.
+    /// The address for the history of Altess. None while the page is on its way to another one.
     fn place(&mut self) -> Option<String> {
         let url = Some(self.bar().url).filter(|url| !url.is_empty())?;
         if let Some((to, loads)) = &self.going {
@@ -285,7 +285,7 @@ impl WebPage {
         .unwrap_or(state.steam_id)
     }
 
-    /// There is nothing to show: Aurora was closed on this page, the page has
+    /// There is nothing to show: Altess was closed on this page, the page has
     /// closed itself, or it opens in a window.
     fn is_over(&self) -> bool {
         self.view.is_none() && self.wanted.is_none()
@@ -377,7 +377,7 @@ impl WebPage {
 
     /// The page goes to the window for Steam's pages, or to the browser.
     fn give_up(&mut self, why: &str, url: &str) {
-        tracing::warn!("a page of Steam cannot be drawn in Aurora's window: {why}");
+        tracing::warn!("a page of Steam cannot be drawn in Altess's window: {why}");
         crate::links::open_in_window(url);
         self.view = None;
     }
@@ -859,7 +859,7 @@ impl Hands {
                 }
                 Event::MouseWheel { unit, delta, modifiers, .. } if over => {
                     // GTK has 10 of the desktop's units in a notch. The setting for the
-                    // wheel makes Aurora's own pages go twice as far, unless it is changed.
+                    // wheel makes Altess's own pages go twice as far, unless it is changed.
                     let notches = *delta / crate::app::SCROLL_SPEED * match unit {
                         MouseWheelUnit::Point => -0.1,
                         MouseWheelUnit::Line => -1.0,
@@ -974,7 +974,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    /// A page in Aurora's window, without a helper: it only notes what it hears.
+    /// A page in Altess's window, without a helper: it only notes what it hears.
     struct Stage {
         ctx: egui::Context,
         page: WebPage,
@@ -1105,7 +1105,7 @@ mod tests {
         stage.seen(|seen| seen.full = true);
         assert_eq!(stage.frame(vec![key(Key::Escape, Modifiers::NONE)]), ["KEY 1 65307 0"]);
         assert!(!stage.page.view.as_ref().unwrap().seen().full);
-        // The arrows are Aurora's.
+        // The arrows are Altess's.
         assert_eq!(stage.frame(vec![key(Key::ArrowLeft, Modifiers::ALT)]), [""; 0]);
         assert_eq!(stage.page.arrow, Some(true));
     }
@@ -1122,8 +1122,8 @@ mod tests {
         assert_eq!(said(&stage), ["SIZE 1266 1241 1", "SIZE 1266 1108 1"]);
     }
 
-    /// Aurora's side of a page: what it is shown and asked, frame by frame.
-    struct Aurora {
+    /// Altess's side of a page: what it is shown and asked, frame by frame.
+    struct Altess {
         ctx: egui::Context,
         client: client::Client,
         asked: tokio::sync::mpsc::UnboundedReceiver<client::Command>,
@@ -1131,7 +1131,7 @@ mod tests {
         me: model::SteamId,
     }
 
-    impl Aurora {
+    impl Altess {
         fn new() -> Self {
             let (tx, asked) = tokio::sync::mpsc::unbounded_channel();
             Self { ctx: Stage::new().ctx, client: client::Client::from_sender(tx), asked, page: WebPage::default(), me: 0 }
@@ -1163,19 +1163,19 @@ mod tests {
     const FRONT: &str = "https://store.steampowered.com/";
 
     #[test]
-    fn aurora_starts_on_another_page_when_it_was_closed_on_this_one() {
+    fn altess_starts_on_another_page_when_it_was_closed_on_this_one() {
         // Nobody has said which address it was.
-        let mut aurora = Aurora::new();
-        aurora.frame(true);
-        assert!(aurora.page.is_over() && aurora.asked().is_none());
+        let mut altess = Altess::new();
+        altess.frame(true);
+        assert!(altess.page.is_over() && altess.asked().is_none());
         // An address that is not Steam's leads nowhere either.
-        aurora.page.on_navigate(PAGE, Some("https://example.com/"));
-        aurora.frame(true);
-        assert!(aurora.page.is_over() && aurora.asked().is_none());
+        altess.page.on_navigate(PAGE, Some("https://example.com/"));
+        altess.frame(true);
+        assert!(altess.page.is_over() && altess.asked().is_none());
     }
 
     #[test]
-    fn visited_pages_are_steps_of_auroras_history() {
+    fn visited_pages_are_steps_of_altess_history() {
         let page = |url: &str| (PAGE.to_string(), Some(url.to_string()));
         let library = ("library".to_string(), None);
         let (mut back, mut forward, mut arg) = (vec![library.clone()], vec![library.clone()], Some(FRONT.to_string()));
@@ -1197,110 +1197,110 @@ mod tests {
 
     #[test]
     fn a_page_stays_as_it_is_while_another_one_is_shown() {
-        let mut aurora = Aurora::new();
-        aurora.page.on_navigate(PAGE, Some("http://store.steampowered.com/app/620/"));
-        aurora.frame(true);
-        assert_eq!(aurora.asked().as_deref(), Some("http://store.steampowered.com/app/620/"));
-        assert_eq!(aurora.page.size, Some((1268, 1384, 1.0)));
+        let mut altess = Altess::new();
+        altess.page.on_navigate(PAGE, Some("http://store.steampowered.com/app/620/"));
+        altess.frame(true);
+        assert_eq!(altess.asked().as_deref(), Some("http://store.steampowered.com/app/620/"));
+        assert_eq!(altess.page.size, Some((1268, 1384, 1.0)));
         for full in [true, false] {
-            aurora.page.view.as_ref().unwrap().seen().full = full;
-            aurora.frame(true);
-            assert_eq!(aurora.page.full, full);
+            altess.page.view.as_ref().unwrap().seen().full = full;
+            altess.frame(true);
+            assert_eq!(altess.page.full, full);
         }
-        aurora.page.view.as_ref().unwrap().seen().url = PORTAL.into();
+        altess.page.view.as_ref().unwrap().seen().url = PORTAL.into();
         for shown in [false, false, true] {
-            aurora.frame(shown);
+            altess.frame(shown);
         }
-        aurora.page.on_navigate(PAGE, Some(PORTAL));
-        aurora.frame(true);
-        assert!(!aurora.page.is_over() && aurora.asked().is_none(), "the page is there already");
-        assert_eq!(aurora.said().matches("SHOW ").count(), 2);
-        assert!(aurora.said().find("SHOW 0") < aurora.said().find("SHOW 1"));
+        altess.page.on_navigate(PAGE, Some(PORTAL));
+        altess.frame(true);
+        assert!(!altess.page.is_over() && altess.asked().is_none(), "the page is there already");
+        assert_eq!(altess.said().matches("SHOW ").count(), 2);
+        assert!(altess.said().find("SHOW 0") < altess.said().find("SHOW 1"));
         // Its program has ended meanwhile. It goes on where it was left, with another one.
         for between in [true, false] {
-            aurora.frame(false);
-            aurora.page.view.as_ref().unwrap().seen().end = Some(End::Closed);
+            altess.frame(false);
+            altess.page.view.as_ref().unwrap().seen().end = Some(End::Closed);
             if between {
-                aurora.frame(false);
-                assert!(aurora.page.view.is_none());
+                altess.frame(false);
+                assert!(altess.page.view.is_none());
             }
-            aurora.frame(true);
-            assert!(!aurora.page.is_over());
-            assert_eq!(aurora.asked().as_deref(), Some(PORTAL));
-            aurora.page.view.as_ref().unwrap().seen().url = PORTAL.into();
+            altess.frame(true);
+            assert!(!altess.page.is_over());
+            assert_eq!(altess.asked().as_deref(), Some(PORTAL));
+            altess.page.view.as_ref().unwrap().seen().url = PORTAL.into();
         }
         // It crashed on the whole screen.
-        aurora.page.view.as_ref().unwrap().seen().end = Some(End::Again);
+        altess.page.view.as_ref().unwrap().seen().end = Some(End::Again);
         for _ in 0..2 {
-            aurora.frame(true);
+            altess.frame(true);
         }
-        assert_eq!((aurora.page.is_over(), aurora.asked().as_deref()), (false, Some(PORTAL)));
+        assert_eq!((altess.page.is_over(), altess.asked().as_deref()), (false, Some(PORTAL)));
     }
 
     #[test]
     fn what_a_page_may_have_changed_is_asked_for_once_it_is_left() {
-        let mut aurora = Aurora { me: 76561197960265729, ..Aurora::new() };
-        let mut left = |aurora: &mut Aurora, shown: bool| {
-            aurora.frame(shown);
-            std::iter::from_fn(|| aurora.asked.try_recv().ok()).filter_map(|asked| if let client::Command::WebPageLeft { profile, .. } = asked { Some(profile) } else { None }).collect::<Vec<_>>()
+        let mut altess = Altess { me: 76561197960265729, ..Altess::new() };
+        let mut left = |altess: &mut Altess, shown: bool| {
+            altess.frame(shown);
+            std::iter::from_fn(|| altess.asked.try_recv().ok()).filter_map(|asked| if let client::Command::WebPageLeft { profile, .. } = asked { Some(profile) } else { None }).collect::<Vec<_>>()
         };
-        assert!(left(&mut aurora, false).is_empty(), "no page was shown yet");
-        aurora.page.on_navigate(PAGE, Some(PORTAL));
+        assert!(left(&mut altess, false).is_empty(), "no page was shown yet");
+        altess.page.on_navigate(PAGE, Some(PORTAL));
         for shown in [true, true] {
-            assert!(left(&mut aurora, shown).is_empty());
+            assert!(left(&mut altess, shown).is_empty());
         }
-        assert_eq!([left(&mut aurora, false), left(&mut aurora, false)], [vec![76561197960265729], vec![]]);
+        assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![76561197960265729], vec![]]);
         // The profile of somebody else, and its program ends with the window in the tray.
-        left(&mut aurora, true);
-        aurora.page.view.as_ref().unwrap().seen().url = "https://steamcommunity.com/profiles/76561197960287930/".into();
-        aurora.frame(true);
-        assert_eq!(left(&mut aurora, false), [76561197960287930]);
-        left(&mut aurora, true);
-        aurora.page.start_again();
-        assert_eq!([left(&mut aurora, false), left(&mut aurora, false)], [vec![76561197960265729], vec![]]);
+        left(&mut altess, true);
+        altess.page.view.as_ref().unwrap().seen().url = "https://steamcommunity.com/profiles/76561197960287930/".into();
+        altess.frame(true);
+        assert_eq!(left(&mut altess, false), [76561197960287930]);
+        left(&mut altess, true);
+        altess.page.start_again();
+        assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![76561197960265729], vec![]]);
     }
 
     #[test]
     fn the_arrows_lead_through_the_pages_that_were_visited() {
-        let mut aurora = Aurora::new();
-        aurora.page.on_navigate(PAGE, Some(FRONT));
-        aurora.frame(true);
-        assert_eq!(aurora.asked().as_deref(), Some(FRONT));
-        let seen = |aurora: &Aurora, change: &dyn Fn(&mut Seen)| change(&mut aurora.page.view.as_ref().unwrap().seen());
-        assert_eq!(aurora.page.place(), None);
-        seen(&aurora, &|seen| seen.url = FRONT.into());
-        assert_eq!(aurora.page.place().as_deref(), Some(FRONT));
+        let mut altess = Altess::new();
+        altess.page.on_navigate(PAGE, Some(FRONT));
+        altess.frame(true);
+        assert_eq!(altess.asked().as_deref(), Some(FRONT));
+        let seen = |altess: &Altess, change: &dyn Fn(&mut Seen)| change(&mut altess.page.view.as_ref().unwrap().seen());
+        assert_eq!(altess.page.place(), None);
+        seen(&altess, &|seen| seen.url = FRONT.into());
+        assert_eq!(altess.page.place().as_deref(), Some(FRONT));
         // An arrow. The address of the page counts again once it is there.
-        let turn = |aurora: &mut Aurora, url: &str, back: bool| {
-            let before = aurora.said().len();
-            aurora.page.on_navigate(PAGE, Some(url));
-            aurora.page.turned = Some(back);
-            aurora.frame(true);
-            assert_eq!(aurora.asked(), None);
-            aurora.said()[before..].lines().filter(|line| line.starts_with("GO")).collect::<String>()
+        let turn = |altess: &mut Altess, url: &str, back: bool| {
+            let before = altess.said().len();
+            altess.page.on_navigate(PAGE, Some(url));
+            altess.page.turned = Some(back);
+            altess.frame(true);
+            assert_eq!(altess.asked(), None);
+            altess.said()[before..].lines().filter(|line| line.starts_with("GO")).collect::<String>()
         };
-        assert_eq!(turn(&mut aurora, PORTAL, false), format!("GO 1 {PORTAL}"));
-        assert_eq!(aurora.page.place(), None);
-        seen(&aurora, &|seen| (seen.url, seen.loads) = ("https://store.steampowered.com/agecheck/app/620/".into(), 1));
-        assert_eq!(aurora.page.place().as_deref(), Some("https://store.steampowered.com/agecheck/app/620/"), "it leads on to another one");
+        assert_eq!(turn(&mut altess, PORTAL, false), format!("GO 1 {PORTAL}"));
+        assert_eq!(altess.page.place(), None);
+        seen(&altess, &|seen| (seen.url, seen.loads) = ("https://store.steampowered.com/agecheck/app/620/".into(), 1));
+        assert_eq!(altess.page.place().as_deref(), Some("https://store.steampowered.com/agecheck/app/620/"), "it leads on to another one");
         // The page is there still when an arrow leads to it from the library.
-        aurora.frame(false);
-        assert_eq!(turn(&mut aurora, "https://store.steampowered.com/agecheck/app/620/", true), "");
+        altess.frame(false);
+        assert_eq!(turn(&mut altess, "https://store.steampowered.com/agecheck/app/620/", true), "");
         // Back from the notice of a lost server is the page behind it.
-        seen(&aurora, &|seen| (seen.url, seen.lost) = (FRONT.into(), Some(PORTAL.into())));
-        assert_eq!(aurora.page.place().as_deref(), Some(PORTAL));
-        assert_eq!(turn(&mut aurora, FRONT, true), "");
-        assert!(aurora.page.is_there());
+        seen(&altess, &|seen| (seen.url, seen.lost) = (FRONT.into(), Some(PORTAL.into())));
+        assert_eq!(altess.page.place().as_deref(), Some(PORTAL));
+        assert_eq!(turn(&mut altess, FRONT, true), "");
+        assert!(altess.page.is_there());
         // The same address is no news, but it is for one that was lost.
-        seen(&aurora, &|seen| seen.lost = Some(PORTAL.into()));
+        seen(&altess, &|seen| seen.lost = Some(PORTAL.into()));
         for (url, asked) in [(FRONT, Some(FRONT)), (PORTAL, Some(PORTAL))] {
-            aurora.page.on_navigate(PAGE, Some(url));
-            aurora.frame(true);
-            assert_eq!(aurora.asked().as_deref(), asked);
+            altess.page.on_navigate(PAGE, Some(url));
+            altess.frame(true);
+            assert_eq!(altess.asked().as_deref(), asked);
         }
-        seen(&aurora, &|seen| seen.lost = None);
-        aurora.page.on_navigate(PAGE, Some(FRONT));
-        aurora.frame(true);
-        assert_eq!(aurora.asked(), None);
+        seen(&altess, &|seen| seen.lost = None);
+        altess.page.on_navigate(PAGE, Some(FRONT));
+        altess.frame(true);
+        assert_eq!(altess.asked(), None);
     }
 }

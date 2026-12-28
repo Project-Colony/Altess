@@ -22,7 +22,7 @@ fn region_name(r: &model::DownloadRegion) -> String {
     }
 }
 
-/// The limit that a text stands for. `None`: not a number, or one that Aurora cannot keep to.
+/// The limit that a text stands for. `None`: not a number, or one that Altess cannot keep to.
 fn limit(text: &str) -> Option<u32> {
     text.trim().parse().ok().filter(|n| LIMIT.contains(n))
 }
@@ -58,7 +58,7 @@ impl Downloads {
             ctx.send(client::Command::ProbeRegions);
         }
         let mut connections = now.connections as f32;
-        let help = t!("Aurora measures Steam's content servers and uses the fastest one, reuses unchanged parts of games when updating, and checks every piece as it arrives.");
+        let help = t!("Altess measures Steam's content servers and uses the fastest one, reuses unchanged parts of games when updating, and checks every piece as it arrives.");
         if s::setting_slider(ui, t!("Parallel connections"), help, &now.connections.to_string(), &mut connections, 4.0..=48.0, 1.0, None, None).changed() {
             now.connections = connections as u32;
         }
@@ -84,10 +84,10 @@ impl Downloads {
                 ui.push_id("from", |ui| s::choose(ui, &mut now.schedule_from, &hours));
             });
         }
-        s::setting_switch(ui, t!("Allow downloads during gameplay|steam"), t!("Aurora goes on with its downloads while a game runs. This can make the game slower."), &mut now.while_playing);
-        // Aurora's choice, put into Steam's settings before every game.
+        s::setting_switch(ui, t!("Allow downloads during gameplay|steam"), t!("Altess goes on with its downloads while a game runs. This can make the game slower."), &mut now.while_playing);
+        // Altess's choice, put into Steam's settings before every game.
         let mut also = client::gameplay_downloads();
-        let help = t!("Let Steam update other games and download shaders while you play. Off uses less memory while a game runs. Aurora sets this in Steam before every game.");
+        let help = t!("Let Steam update other games and download shaders while you play. Off uses less memory while a game runs. Altess sets this in Steam before every game.");
         if s::setting_switch(ui, t!("Allow downloads of the official client during gameplay"), help, &mut also) {
             client::set_gameplay_downloads(also);
             client::apply_steam_prefs();
@@ -177,7 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_limit_stays_within_what_aurora_can_do() {
+    fn a_limit_stays_within_what_altess_can_do() {
         assert_eq!(limit(" 5000 "), Some(5000));
         assert_eq!(["255", "100001", "", "fast"].map(limit), [None; 4]);
     }

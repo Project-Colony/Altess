@@ -16,7 +16,7 @@ pub enum WeightPreset {
 #[serde(rename_all = "snake_case")]
 pub enum WidgetStyle {
     #[default]
-    Aurora,
+    Altess,
     Adwaita,
     /// The controls of the Steam desktop client, see [`crate::steam_style`].
     Steam,
@@ -92,7 +92,7 @@ pub const fn hex(rgb: u32) -> Color32 {
 
 impl Theme {
     pub fn presets() -> Vec<Theme> {
-        vec![Self::nevko(), Self::midnight(), Self::aurora(), Self::classic(), Self::oled(), Self::daylight()]
+        vec![Self::nevko(), Self::midnight(), Self::altess(), Self::classic(), Self::oled(), Self::daylight()]
     }
 
     pub fn preset_by_name(name: &str) -> Option<Theme> {
@@ -126,7 +126,7 @@ impl Theme {
             discount: hex(0x4C6B22),
             radius: 9,
             weight_preset: WeightPreset::Heavy,
-            widget_style: WidgetStyle::Aurora,
+            widget_style: WidgetStyle::Altess,
             native_metrics: None,
             font_scale: 1.0,
         }
@@ -157,16 +157,16 @@ impl Theme {
             discount: hex(0x4C6B22),
             radius: 12,
             weight_preset: WeightPreset::Heavy,
-            widget_style: WidgetStyle::Aurora,
+            widget_style: WidgetStyle::Altess,
             native_metrics: None,
             font_scale: 1.0,
         }
     }
 
     /// Deep teal with a mint-to-cyan accent.
-    pub fn aurora() -> Self {
+    pub fn altess() -> Self {
         Self {
-            name: "Aurora".into(),
+            name: "Altess".into(),
             bg: hex(0x081112),
             chrome: hex(0x0B1718),
             surface: hex(0x0F1E20),
@@ -245,7 +245,7 @@ impl Theme {
             discount: hex(0x4D7C0F),
             radius: 12,
             weight_preset: WeightPreset::Heavy,
-            widget_style: WidgetStyle::Aurora,
+            widget_style: WidgetStyle::Altess,
             native_metrics: None,
             font_scale: 1.0,
         }
@@ -670,7 +670,7 @@ mod linux_fonts {
                     let line = stdout.lines().next()?;
                     parse_fc_match_line(line, None, false)
                 };
-                match std::thread::Builder::new().name("aurora-fc-match".into()).spawn_scoped(s, job) {
+                match std::thread::Builder::new().name("altess-fc-match".into()).spawn_scoped(s, job) {
                     Ok(h) => slots.push(Slot::Pending(h)),
                     Err(_) => slots.push(Slot::Ready(job())),
                 }
@@ -681,7 +681,7 @@ mod linux_fonts {
                     let line = stdout.lines().next()?;
                     parse_fc_match_line(line, Some(expected), is_emoji)
                 };
-                match std::thread::Builder::new().name("aurora-fc-match".into()).spawn_scoped(s, job) {
+                match std::thread::Builder::new().name("altess-fc-match".into()).spawn_scoped(s, job) {
                     Ok(h) => slots.push(Slot::Pending(h)),
                     Err(_) => slots.push(Slot::Ready(job())),
                 }
@@ -1103,7 +1103,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_dir_discovery_deduplicates_prefers_regular_and_caps() {
-        let tmp = std::env::temp_dir().join(format!("aurora-font-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("altess-font-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let sub = tmp.join("noto-cjk");
         std::fs::create_dir_all(&sub).unwrap();
@@ -1152,7 +1152,7 @@ mod tests {
         // Verify fonts load cleanly and text layout works for Latin, CJK, and symbols without panic.
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let galley = ui.painter().layout_no_wrap(
-                "Aurora 永劫无间 コール オブ デューティ 한국어 ★".into(),
+                "Altess 永劫无间 コール オブ デューティ 한국어 ★".into(),
                 egui::FontId::proportional(14.0),
                 Color32::WHITE,
             );
@@ -1184,7 +1184,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn map_font_caches_mapped_slice_and_rejects_empty() {
-        let tmp = std::env::temp_dir().join(format!("aurora-map-font-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("altess-map-font-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
@@ -1276,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_from_adwaita_restores_aurora_style() {
+    fn switching_from_adwaita_restores_altess_style() {
         let ctx = egui::Context::default();
         Theme::adwaita(false).apply(&ctx);
         Theme::midnight().apply(&ctx);
@@ -1287,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_from_steam_restores_aurora_style() {
+    fn switching_from_steam_restores_altess_style() {
         let (fresh, ctx) = (egui::Context::default(), egui::Context::default());
         Theme::nevko().apply(&fresh);
         Theme { widget_style: WidgetStyle::Steam, ..Theme::nevko() }.apply(&ctx);

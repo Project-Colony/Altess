@@ -117,7 +117,7 @@ fn starting(ui: &mut Ui, all: Rect, id: AppId, name: &str, status: &(String, Opt
 
     let mut inner = ui.new_child(UiBuilder::new().id_salt("steam-launch-buttons").max_rect(row).layout(egui::Layout::left_to_right(Align::Min)));
     inner.spacing_mut().item_spacing.x = 14.0;
-    let open = s::button_sized(&mut inner, t!("Open Aurora"), s::Look::Grey, 32.0, 14.0, 140.0).clicked();
+    let open = s::button_sized(&mut inner, t!("Open Altess"), s::Look::Grey, 32.0, 14.0, 140.0).clicked();
     // Steam has no way to stop the start here. A game that is up is not ended
     // from this window: its page asks first.
     let (other, does) = if matches!(stage, Stage::Launching) { (t!("Cancel"), Pick::Stop) } else { (t!("Close"), Pick::Close) };
@@ -144,7 +144,7 @@ pub fn activate_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
 }
 
 /// Steam's title for a refusal, and what it says about it where that helps more
-/// than Aurora's own sentence.
+/// than Altess's own sentence.
 fn refusal(error: &str) -> (&'static str, Option<&'static str>) {
     match error {
         "That key isn't valid" => (
@@ -214,8 +214,8 @@ fn key_dialog(ui: &mut Ui, dialog: &mut Activate, send: &mut Option<String>) -> 
 // ---------- before exiting ----------
 
 /// The question before exiting while something downloads or a game runs whose
-/// saves Aurora sends, then what the exit waits for. Steam stops the download
-/// and exits; Aurora can go on without its window.
+/// saves Altess sends, then what the exit waits for. Steam stops the download
+/// and exits; Altess can go on without its window.
 pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
     if let Some(wait) = &app.exit_wait {
         if app.exit_wait_hidden(wait) {
@@ -250,7 +250,7 @@ pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
 }
 
 /// Steam's window "Shutdown". Its text names only what goes on; which saves
-/// these are, and what happens to them otherwise, is Aurora's. `couch`: it opens
+/// these are, and what happens to them otherwise, is Altess's. `couch`: it opens
 /// with the keyboard on "Cancel", for a controller.
 fn exit_wait(ui: &mut Ui, title: &str, text: &str, skip: &str, couch: bool) -> Option<usize> {
     ui.set_width(s::dialog_width(ui.ctx(), 552.0));
@@ -270,7 +270,7 @@ fn exit_wait(ui: &mut Ui, title: &str, text: &str, skip: &str, couch: bool) -> O
 fn exit_question(ui: &mut Ui, reasons: &[String], tray: bool) -> Option<usize> {
     ui.set_width(s::dialog_width(ui.ctx(), 600.0));
     s::dialog_body(ui, |ui| {
-        s::dialog_title(ui, t!("Exit Aurora"), false);
+        s::dialog_title(ui, t!("Exit Altess"), false);
         for (i, text) in reasons.iter().enumerate() {
             if i > 0 {
                 ui.add_space(12.0);
@@ -332,7 +332,7 @@ mod tests {
             s::dialog_ground(ui.painter(), all);
             assert_eq!(starting(ui, all, 620, "Portal 2", &("Preparing to launch…".into(), None), &Stage::Launching), None);
         });
-        assert!(["Starting game", "Portal 2", "Preparing to launch…", "Open Aurora", "Cancel"].iter().all(|t| texts.iter().any(|s| s == t)), "{texts:?}");
+        assert!(["Starting game", "Portal 2", "Preparing to launch…", "Open Altess", "Cancel"].iter().all(|t| texts.iter().any(|s| s == t)), "{texts:?}");
         assert!(rects.contains(&all));
         assert!(rects.iter().any(|r| r.left_bottom() == pos2(196.0, 244.0) && r.height() == 32.0), "{rects:?}");
     }

@@ -1,5 +1,5 @@
 //! A game on a private version, which was unlocked with a code in the official
-//! client. Aurora can't get its files: any download would make it the public
+//! client. Altess can't get its files: any download would make it the public
 //! version, so it is left alone unless the player says otherwise.
 
 use super::*;
@@ -17,7 +17,7 @@ pub(super) struct Question {
 
 /// Why a private version isn't updated.
 pub(crate) fn why() -> &'static str {
-    t!("This version was unlocked with a code in Steam. Aurora can't download it, so it only updates there.")
+    t!("This version was unlocked with a code in Steam. Altess can't download it, so it only updates there.")
 }
 
 impl Library {
@@ -60,7 +60,7 @@ impl Library {
         let Some(asked) = &self.private_question else { return };
         let title = t!("Replace the private version of {name}?", name = ctx.state.app_name(asked.app).unwrap_or_default());
         let text = [
-            t!("The version “{version}” was unlocked with a code in Steam. Aurora can't download it. If you go on, the default public version takes its place.", version = asked.version),
+            t!("The version “{version}” was unlocked with a code in Steam. Altess can't download it. If you go on, the default public version takes its place.", version = asked.version),
             t!("To keep this version, change or update the game in Steam.").to_owned(),
         ];
         let buttons = [(t!("Get the public version"), Look::Main), (t!("Cancel"), Look::Other)];

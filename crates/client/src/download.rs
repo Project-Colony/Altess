@@ -45,7 +45,7 @@ pub struct InstallRequest {
     /// It took the place of a request for other files, which may have left some.
     #[serde(default)]
     pub recheck: bool,
-    /// An update that Aurora queued by itself: it keeps to the hours that were
+    /// An update that Altess queued by itself: it keeps to the hours that were
     /// chosen for them. What the player asks for never waits.
     #[serde(default)]
     pub auto: bool,
@@ -522,7 +522,7 @@ fn cached(cache: &Path, (depot, gid): Version) -> Option<depot::Manifest> {
 }
 
 /// Keep a manifest in Steam's `depotcache`. One that is there already is
-/// Steam's own or as good, unless an older version of Aurora wrote it: those
+/// Steam's own or as good, unless an older version of Altess wrote it: those
 /// lack the time the manifest was made, among other things.
 fn cache_manifest(cache: &Path, m: &depot::Manifest) {
     let path = cache.join(format!("{}_{}.manifest", m.depot, m.gid));
@@ -898,7 +898,7 @@ mod tests {
         assert_eq!(change("german", true), (vec![11, 13, 15], vec![12, 14]));
         // The files of English have no mark of their own in this game.
         assert_eq!(change("english", true), (vec![11], vec![12, 14]));
-        // Aurora's own language is no reason to remove anything.
+        // Altess's own language is no reason to remove anything.
         assert_eq!(change("english", false), (vec![11, 12, 14], vec![]));
     }
 
@@ -1393,7 +1393,7 @@ mod cancel_tests {
         std::fs::remove_file(&lab.record).unwrap();
         assert_eq!(lab.discard(), all);
 
-        // A new install, which failed in an earlier run of Aurora.
+        // A new install, which failed in an earlier run of Altess.
         std::fs::remove_file(lab.game.join("mod.txt")).unwrap();
         lab.files(&[("game.exe", "2")]);
         lab.note(true, &[(11, 2), (71, 1)]);

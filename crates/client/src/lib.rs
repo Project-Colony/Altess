@@ -475,7 +475,7 @@ pub enum Command {
     /// Install or update a game (queued; one download runs at a time).
     Install(download::InstallRequest),
     PauseDownload { app_id: AppId },
-    /// Go on after a pause that Aurora made by itself. For the player it is
+    /// Go on after a pause that Altess made by itself. For the player it is
     /// `StartDownload`: what was asked for doesn't wait for any hours.
     ResumeDownload { app_id: AppId },
     CancelDownload { app_id: AppId },
@@ -495,7 +495,7 @@ pub enum Command {
     /// Forget these finished or failed downloads.
     ClearDownloads(Vec<AppId>),
     /// Whether downloads may resume by themselves on startup ("Automatic
-    /// updates"), and whether updates that Aurora has queued by itself may run.
+    /// updates"), and whether updates that Altess has queued by itself may run.
     /// Sent at launch and whenever the setting changes.
     SetAutoDownloads(bool),
     /// When these updates may run otherwise.
@@ -524,10 +524,10 @@ pub enum Command {
     /// Move an installed game (and its manifest / workshop content) to another library folder.
     MoveGame { game: model::InstalledGame, dest_library: PathBuf },
     CancelMove { app_id: AppId },
-    /// Look now which games have closed that an earlier Aurora left running, and
+    /// Look now which games have closed that an earlier Altess left running, and
     /// send their saves: somebody waits for them.
     LookAtLeftGames,
-    /// Finish or undo the moves in these libraries that were cut off when Aurora
+    /// Finish or undo the moves in these libraries that were cut off when Altess
     /// or the computer stopped. Each one ends with [`Event::MoveFinished`].
     SettleMoves { libraries: Vec<PathBuf> },
     /// The answer to [`Event::SavesElsewhere`]: move them to the library of the
@@ -536,7 +536,7 @@ pub enum Command {
     /// Back up an installed game's manifest and files into `dest_dir`.
     BackupGame { game: model::InstalledGame, dest_dir: PathBuf },
     CancelBackup { app_id: AppId },
-    /// Restore a game backup (Aurora or standard Steam `.acf` backup) into `dest_library`.
+    /// Restore a game backup (Altess or standard Steam `.acf` backup) into `dest_library`.
     RestoreGame { backup_dir: PathBuf, dest_library: PathBuf },
     CancelRestore,
     /// Add a free-to-play game to the account, like Steam's "Play Game" /
@@ -564,7 +564,7 @@ pub enum Command {
     /// wallet and the wishlist. A few seconds later, as such news comes in bursts.
     MaybePaid,
     /// Pages of Steam's website were left: ask again for what the account may have
-    /// changed there and Aurora shows as well. That is the cart, the wallet, the
+    /// changed there and Altess shows as well. That is the cart, the wallet, the
     /// wishlist, the followed games and `profile`. Steam tells about friends by itself.
     WebPageLeft { profile: SteamId, language: String },
     LoadCart,
@@ -582,11 +582,11 @@ pub enum Command {
     Screenshots(screenshots::Request),
     /// What Steam recorded on this computer, and clips of it.
     Recordings(recordings::Request),
-    /// A page of steamcommunity.com that Aurora draws itself: Workshop, Market, forums.
+    /// A page of steamcommunity.com that Altess draws itself: Workshop, Market, forums.
     WebPage(web_pages::Request),
-    /// Show a page of Steam's website in a window of Aurora, signed in.
+    /// Show a page of Steam's website in a window of Altess, signed in.
     OpenWebPage(web_window::WebPage),
-    /// Show a page of Steam's website inside Aurora's own window, signed in.
+    /// Show a page of Steam's website inside Altess's own window, signed in.
     OpenWebView { door: web_view::Door, page: web_window::WebPage },
     /// Voice chat: calls, its settings and the microphone test.
     Voice(model::voice::VoiceOp),
@@ -845,7 +845,7 @@ pub enum Event {
     /// the page that does what [`Command::HandOver`] can't.
     WebLink(String),
     /// An address for the web window, or for the browser, from a page inside
-    /// Aurora's window: something is paid there, or it is to open beside the page.
+    /// Altess's window: something is paid there, or it is to open beside the page.
     WebBeside(String),
     /// Valve's programs did not get this, and why.
     HandOverFailed { errand: Errand, error: String },
@@ -913,10 +913,10 @@ pub enum Event {
     /// [`Command::StopGame`] called a start off that still waited for Steam Cloud.
     LaunchCancelled { app_id: AppId },
     GameStarted { app_id: AppId },
-    /// The `STEAMINRUST_IPC` value for a game started by hand ([`Command::AttachGame`]).
+    /// The `ALTESS_IPC` value for a game started by hand ([`Command::AttachGame`]).
     GameAttached { app_id: AppId, env: String },
     /// A game asked for Steam's overlay (see `ipc::protocol::Request::Overlay`
-    /// for `dialog` and `target`): Aurora's overlay should open there.
+    /// for `dialog` and `target`): Altess's overlay should open there.
     GameOverlay { app_id: AppId, dialog: String, target: String },
     /// Launch paused before a detected anti-cheat game uses the headless host.
     AntiCheatWarning { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool },
@@ -929,7 +929,7 @@ pub enum Event {
     /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
     SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
     /// Launch paused because the game would start with a new Proton prefix while
-    /// the library `from` still has one: an earlier Aurora moved games without
+    /// the library `from` still has one: an earlier Altess moved games without
     /// it. Send [`Command::BringSaves`], or the launch again with
     /// [`LaunchArgs::without_saves`].
     SavesElsewhere { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, from: PathBuf },
@@ -967,7 +967,7 @@ pub enum Event {
     /// wasn't started because of conflicts (its launch arguments).
     CloudReport { report: model::CloudReport, held_launch: Option<LaunchArgs> },
     GameStopped { app_id: AppId },
-    /// A game was stopped because its Steam DRM refused Aurora's
+    /// A game was stopped because its Steam DRM refused Altess's
     /// steamclient; Play it again (it now starts on Valve's engine).
     RelaunchForSteamDrm { app_id: AppId },
     /// The running game entered (`Some`) or left a matchmaking lobby, so

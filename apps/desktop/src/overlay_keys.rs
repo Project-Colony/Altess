@@ -97,7 +97,7 @@ impl Chord {
         if self.vk == 0x1B {
             Some(t!("Esc already closes the overlay."))
         } else if !known {
-            Some(t!("Aurora can't notice this key in every game. Take a letter, a digit or a key like F10, Insert or Home."))
+            Some(t!("Altess can't notice this key in every game. Take a letter, a digit or a key like F10, Insert or Home."))
         } else if bare && played {
             Some(t!("Games need this key all the time. Hold Ctrl or Alt with it."))
         } else if self.mods == 0 && self.vk == 0x09 {
@@ -256,11 +256,11 @@ mod tests {
     fn each_choice_that_cannot_work_is_refused() {
         let usual = OverlayKeys::default();
         let why = |mods, vk| chord(mods, vk).refusal(usual.screenshot).unwrap_or("");
-        assert!(why(MOD_SHIFT, 0).starts_with("Aurora can't notice"), "Shift alone, in a broken file");
+        assert!(why(MOD_SHIFT, 0).starts_with("Altess can't notice"), "Shift alone, in a broken file");
         assert!(why(0, 0x1B).starts_with("Esc already"));
-        assert!(why(MOD_CTRL, 0xBC).starts_with("Aurora can't notice"), "a comma");
-        assert!(why(MOD_CTRL, 0xFF).starts_with("Aurora can't notice"), "a key without a number");
-        assert!(why(0, 0xC0).starts_with("Aurora can't notice"), "the key left of 1");
+        assert!(why(MOD_CTRL, 0xBC).starts_with("Altess can't notice"), "a comma");
+        assert!(why(MOD_CTRL, 0xFF).starts_with("Altess can't notice"), "a key without a number");
+        assert!(why(0, 0xC0).starts_with("Altess can't notice"), "the key left of 1");
         let system = [(MOD_ALT, 0x09), (MOD_ALT | MOD_SHIFT, 0x09), (MOD_ALT, 0x73), (MOD_CTRL | MOD_ALT, 0x2E), (MOD_CTRL | MOD_ALT, 0x70), (MOD_CTRL | MOD_ALT, 0x7B)];
         for (mods, vk) in system {
             assert!(why(mods, vk).starts_with("The system keeps"), "{}", chord(mods, vk).label());

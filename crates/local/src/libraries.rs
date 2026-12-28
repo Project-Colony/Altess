@@ -3,7 +3,7 @@
 //!
 //! The name and the list are Steam's own (`libraryfolders.vdf`), so both
 //! clients agree. Steam must not be running for a change: it writes that file
-//! from memory. The default folder is Aurora's own setting.
+//! from memory. The default folder is Altess's own setting.
 
 use crate::{dirs, libraries_file, read_vdf, same_library_path, same_path, scan_apps, steam_settings};
 use model::AppId;
@@ -196,7 +196,7 @@ pub struct Parts {
     pub dlc: u64,
     pub workshop: u64,
     /// What Steam has downloaded of updates that aren't installed yet.
-    /// shortcut: Aurora's own unfinished files lie in the folder of the game
+    /// shortcut: Altess's own unfinished files lie in the folder of the game
     /// and are not in here; count them when they get a folder of their own.
     pub updates: u64,
     pub shaders: u64,

@@ -153,7 +153,7 @@ fn client_friends(e: *mut c_void, pipe: HSteamPipe, h_user: HSteamUser) -> Resul
     Ok(cf)
 }
 
-/// Show this session with the status Aurora uses (so Invisible stays
+/// Show this session with the status Altess uses (so Invisible stays
 /// invisible). Needs `-nofriendsui` on our command line: without it the
 /// engine hands the change to the web Friends UI, which the host doesn't run.
 ///
@@ -168,8 +168,8 @@ unsafe fn set_persona(cf: *mut c_void, state: u32) {
     }
 }
 
-/// The persona Aurora is using, an optional line after the credentials
-/// (Online when it's missing, as from an older Aurora).
+/// The persona Altess is using, an optional line after the credentials
+/// (Online when it's missing, as from an older Altess).
 fn read_persona(input: &mut impl std::io::BufRead) -> u32 {
     let mut line = String::new();
     let _ = std::io::BufRead::read_line(&mut std::io::Read::take(&mut *input, 16), &mut line);
@@ -320,7 +320,7 @@ fn sign_in(root: &Path, account: SecretCString, mut token: SecretCString, steam_
             last = s;
         }
         if ok {
-            // Offline means Aurora itself isn't showing a status: leave it.
+            // Offline means Altess itself isn't showing a status: leave it.
             if persona != 0 {
                 match client_friends(e, pipe, h_user) {
                     // SAFETY: from `client_friends`.
@@ -355,7 +355,7 @@ pub fn serve(root: &Path) -> Result<(), String> {
     let mut lines = std::io::stdin().lock();
     let (account, token, steam_id) = read_credentials(&mut lines)?;
     let persona = read_persona(&mut lines);
-    let forward_profiles = std::env::var_os("AURORA_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "1");
+    let forward_profiles = std::env::var_os("ALTESS_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "1");
     let session = sign_in(root, account, token, steam_id, persona, forward_profiles)?;
     println!("{READY}");
     use std::io::Write;

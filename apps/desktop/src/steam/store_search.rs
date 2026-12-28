@@ -325,7 +325,7 @@ impl Store {
     }
 
     /// Steam hides descriptors 3 and 4 from everybody without an account. Somebody who
-    /// lets Aurora show one of them gets all, and Aurora's own filter leaves out the rest.
+    /// lets Altess show one of them gets all, and Altess's own filter leaves out the rest.
     pub(in super::super) fn adult(&self) -> bool {
         !(self.hidden.contains(&3) && self.hidden.contains(&4))
     }

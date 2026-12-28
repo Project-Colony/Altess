@@ -1,9 +1,9 @@
-//! Loads the library art kept on this computer: pictures chosen in Aurora and
+//! Loads the library art kept on this computer: pictures chosen in Altess and
 //! Steam's own `config/grid` folder.
 //!
 //! There is deliberately no general `file://` image loader, because web pages,
 //! chat and profiles can name any picture address. This one only opens files
-//! that Aurora itself found and passed to [`uri`].
+//! that Altess itself found and passed to [`uri`].
 
 use egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
 use std::collections::HashMap;
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn only_known_files_load() {
-        let dir = std::env::temp_dir().join(format!("aurora-local-art-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-local-art-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (known, other) = (dir.join("1p.png"), dir.join("2p.png"));
         std::fs::write(&known, b"known").unwrap();

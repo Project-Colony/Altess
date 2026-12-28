@@ -260,7 +260,7 @@ fn support_shows_what_was_played_last() {
     assert_eq!(shown, ["Game 4", "Game 9", "Game 8", "Game 7"]);
 }
 
-/// The hub at `page` with what the demo has, in the Steam interface or in Aurora's own.
+/// The hub at `page` with what the demo has, in the Steam interface or in Altess's own.
 fn community(page: &'static str, arg: &str, steam: bool) -> Bench<hub::Hub> {
     let mut b = Bench::new(hub::Hub::default(), page, Some(arg));
     if !steam {
@@ -281,7 +281,7 @@ impl Bench<hub::Hub> {
         self.commands().into_iter().filter_map(|c| if let Command::Hub(r) = c { Some(r) } else { None }).filter(|r| matches!(r, Reply { .. } | NewTopic { .. } | GroupComment { .. } | JoinGroup { .. } | LeaveGroup { .. } | AnswerGroupInvite { .. })).collect()
     }
 
-    /// The last button with this label, with a glyph before it in Aurora's own form.
+    /// The last button with this label, with a glyph before it in Altess's own form.
     fn tap(&mut self, label: &str) {
         let face = self.settle().into_iter().rfind(|t| t.0 == label || t.0.ends_with(&format!("  {label}"))).map(|t| t.0);
         self.press(&face.unwrap_or_else(|| panic!("no {label}")));

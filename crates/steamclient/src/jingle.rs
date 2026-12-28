@@ -356,7 +356,7 @@ impl Jingle {
             username: p.frag.clone(),
             password: p.pwd.clone(),
             kind: kind.into(),
-            network: "SteamInRust".into(),
+            network: "Altess".into(),
             generation: 0,
             extra: 0,
         };
@@ -412,7 +412,7 @@ impl Jingle {
         }
     }
 
-    /// Forget a player (they turned out to run Aurora).
+    /// Forget a player (they turned out to run Altess).
     /// `None` for somebody we don't know, else whether the game was told about them.
     pub fn forget(&mut self, id: u64) -> Option<bool> {
         self.peers.remove(&id).map(|p| p.announced)
