@@ -166,7 +166,9 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     crate::links::take_page_url(ui.ctx());
     let mut inner = ui.new_child(UiBuilder::new().id_salt("steam-page").max_rect(page));
     inner.set_clip_rect(page.intersect(ui.clip_rect()));
+    let before = actions.len();
     crate::shell::show_active_page(app, &mut inner, &t, actions);
+    let steps = within(actions, before, &place.0);
     if place.0 == "library" {
         follow_library(app, actions);
     } else if place.0 == community_home::PAGE {
@@ -177,7 +179,20 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
         ui.ctx().request_repaint();
     }
     app.steam.shell.told = told;
+    for (page, arg) in steps {
+        if crate::parental::may_go(app, &page, arg.as_deref()) {
+            app.open_page(page, arg);
+        }
+    }
     true
+}
+
+/// The steps that `page`, one of Altess's own, makes within itself, out of
+/// `actions` from `from` on. They stay with Altess's pages for people who have
+/// chosen Steam's too: they have come to this one for a while.
+fn within(actions: &mut Vec<Action>, from: usize, page: &str) -> Vec<(String, Option<String>)> {
+    let inside = |action: &mut Action| matches!(action, Action::Navigate { page: to, arg } if to == page && crate::links::instead(to, arg.as_deref()).is_some());
+    actions.extract_if(from.., inside).filter_map(|action| if let Action::Navigate { page, arg } = action { Some((page, arg)) } else { None }).collect()
 }
 
 /// The library opens games and collections by itself, without a link. Each one
@@ -1236,6 +1251,24 @@ mod tests {
         assert_eq!(show(&mut state, &known, "https://steamcommunity.com/id/shellnobody/"), ("community_home".into(), true));
         state.forget_account();
         assert!(state.seen.is_empty() && state.tab.is_empty());
+    }
+
+    #[test]
+    fn a_step_within_altess_page_stays_with_altess_pages() {
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, _asked) = tokio::sync::mpsc::unbounded_channel();
+        crate::links::use_web_window(Some(&client::Client::from_sender(tx)));
+        let go = |page: &str, arg: &str| Action::Navigate { page: page.into(), arg: Some(arg.into()) };
+        for (choice, kept) in [(crate::links::WebPages::Steam, vec!["app:620".to_owned()]), (crate::links::WebPages::Own, vec![])] {
+            crate::links::use_web(crate::links::Web { choice, main: true, me: ME });
+            // A tab, then what the store asks for: a game, its hub, and something else.
+            let mut actions = vec![go("store", "specials"), go("store", "app:620"), go("hub", "620"), Action::ReloadLocal];
+            let steps = within(&mut actions, 1, "store");
+            assert_eq!(steps.into_iter().filter_map(|step| step.1).collect::<Vec<_>>(), kept);
+            assert_eq!(actions.len(), 4 - kept.len());
+        }
+        crate::links::use_web(Default::default());
+        crate::links::use_web_window(None);
     }
 
     #[test]

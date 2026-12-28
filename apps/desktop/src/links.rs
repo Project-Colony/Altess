@@ -230,6 +230,8 @@ fn instead_with(page: &str, arg: Option<&str>, web: Web, online: bool) -> Option
         // A chat, or the link of a friend.
         ("community", arg) => !matches!(arg, "" | "friends" | "invites" | "players" | "add"),
         ("support", arg) => arg.starts_with("ticket:"),
+        // Steam has no address for a place in the queue.
+        ("store", arg) => arg.starts_with("discovery/"),
         _ => false,
     };
     let url = crate::steam::shell::address(page, arg, web.me).filter(|_| !only_here)?;
@@ -1594,6 +1596,8 @@ mod tests {
             ("community", "76561197960287930", None),
             ("community", "add:https://s.team/p/fcvd-whbd/kjqgknfr", None),
             ("support", "ticket:HT-1", None),
+            ("store", "discovery", store("explore/")),
+            ("store", "discovery/3", None),
             ("store", "cart", None),
             ("library", "620", None),
             ("downloads", "", None),
