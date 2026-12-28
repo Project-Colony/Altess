@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.0-rc9](https://github.com/Project-Colony/Altess/compare/v1.0.0-rc8...v1.0.0-rc9) (2026-12-28)
+
+
+### New
+
+* Family View, controller layouts, group chat settings and the Workshop ([#6](https://github.com/Project-Colony/Altess/issues/6)) ([fbd3c1a](https://github.com/Project-Colony/Altess/commit/fbd3c1a470fa3b59381604887afefddda79567a6))
+
+
+### Fixes
+
+* **deps:** update wry, tao and tray-icon ([#4](https://github.com/Project-Colony/Altess/issues/4)) ([160a7c2](https://github.com/Project-Colony/Altess/commit/160a7c2fba3cbf224232017ea61466312ebd67d5))
+
 ## [1.0.0-rc8](https://github.com/mollie2999/Aurora/compare/v1.0.0-rc7...v1.0.0-rc8) (2026-12-24)
 
 ### New
