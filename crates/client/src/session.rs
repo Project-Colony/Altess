@@ -2486,9 +2486,12 @@ async fn online(
                 Some(Command::WorkshopSubscribe { app_id, file_id }) => st.workshop_subscribe(app_id, file_id, sink),
                 Some(Command::WorkshopChange { app_id, add, remove, only }) => st.workshop_change(app_id, add, remove, only, sink),
                 Some(Command::LoadSubscriptions { app_id, language }) => {
-                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    let (conn, me, sink, root) = (st.conn.clone(), st.me, sink.clone(), list_root(&st.steam_root));
                     tokio::spawn(async move {
                         let result = crate::workshop::list(&conn, me, app_id, &language).await;
+                        if let Ok(list) = &result {
+                            crate::game_ugc::refresh_list(&root, app_id, me, list.iter().map(|s| (s.entry.id, s.since)).collect()).await;
+                        }
                         sink(Event::Subscriptions { app_id, result });
                     });
                 }
@@ -5688,13 +5691,14 @@ impl Online {
                 });
             }
             Request::UgcSubscribed => {
-                let root = self.steam_root.clone().unwrap_or_else(|| store::config_dir().join("steam"));
+                let root = list_root(&self.steam_root);
+                let dir = self.launched_dirs.get(&app_id).cloned().unwrap_or_default();
                 tokio::spawn(async move {
-                    let _ = reply.send(crate::game_ugc::subscribed(&conn, app_id, me, &root).await);
+                    let _ = reply.send(crate::game_ugc::subscribed(&conn, app_id, me, &root, &dir).await);
                 });
             }
             Request::UgcSaveSubscriptions { items } => {
-                let root = self.steam_root.clone().unwrap_or_else(|| store::config_dir().join("steam"));
+                let root = list_root(&self.steam_root);
                 tokio::task::spawn_blocking(move || {
                     let _ = reply.send(crate::game_ugc::save_subscriptions(&root, app_id, me, items, launch::steam_or_host_running()));
                 });
@@ -6725,6 +6729,11 @@ async fn unsubscribe_from(conn: &Connection, app_id: AppId, file_id: u64) -> Res
     let ask = CPublishedFileUnsubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true) };
     let r: Result<CPublishedFileUnsubscribeResponse, _> = conn.call("PublishedFile.Unsubscribe#1", &ask).await;
     r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Where Steam's folder `userdata` is, with the lists of `local::subscriptions`.
+fn list_root(steam_root: &Option<std::path::PathBuf>) -> std::path::PathBuf {
+    steam_root.clone().unwrap_or_else(|| store::config_dir().join("steam"))
 }
 
 /// Workshop downloads for a game, if it's installed (found in the Steam libraries).

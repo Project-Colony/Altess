@@ -868,6 +868,8 @@ fn put_in_order(list: &mut [UgcSubscription], ids: &[u64]) {
         place.entry(*id).or_insert(i);
     }
     list.sort_by_key(|s| (place.get(&s.id).copied().unwrap_or(usize::MAX), s.since));
+    // The order is a choice from now on, also for items without a time.
+    list.iter_mut().for_each(|s| s.since = s.since.max(1));
 }
 
 /// EItemState: 1 subscribed, 2 legacy, 4 installed, 16 downloading, 32
@@ -1114,6 +1116,9 @@ mod tests {
         assert_eq!(listed(&list, false), [3, 1, 4]);
         put_in_order(&mut list, &[]);
         assert_eq!(listed(&list, true), [4, 3, 2, 1]);
+        let mut found = vec![sub(1, 0, false), sub(2, 0, true)];
+        put_in_order(&mut found, &[2, 1]);
+        assert_eq!(found, [sub(2, 1, true), sub(1, 1, false)], "a time of 0 would say that nobody chose the place");
     }
 
     type Altess = std::rc::Rc<dyn Fn(Request) -> Option<Reply>>;

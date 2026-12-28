@@ -231,23 +231,47 @@ pub async fn query(conn: &Connection, app_id: AppId, q: &UgcQuery) -> Reply {
 }
 
 /// Every item the player subscribed to for this game, in the order it loads
-/// them. Without an answer from Steam it is the list as it was last kept here.
-pub async fn subscribed(conn: &Connection, app_id: AppId, me: u64, root: &Path) -> Reply {
+/// them. Without an answer from Steam it is the list as it was last kept here,
+/// and what is installed beside that.
+pub async fn subscribed(conn: &Connection, app_id: AppId, me: u64, root: &Path, install_dir: &Path) -> Reply {
     let now = crate::workshop::subscribed(conn, me, app_id).await;
-    subscriptions(local::subscriptions::load(root, model::account_id(me), app_id), now)
+    if let Ok(now) = &now {
+        refresh_list(root, app_id, me, now.clone()).await;
+    }
+    let here = crate::workshop::library_of(install_dir).map(|library| local::manage::workshop_items_in(&library, app_id)).unwrap_or_default();
+    subscriptions(local::subscriptions::load(root, model::account_id(me), app_id), now, here.iter().map(|i| i.id))
 }
 
-fn subscriptions(list: Vec<Subscription>, now: Result<Vec<(u64, u32)>, String>) -> Reply {
+fn subscriptions(list: Vec<Subscription>, now: Result<Vec<(u64, u32)>, String>, installed: impl Iterator<Item = u64>) -> Reply {
     let list = match now {
         Ok(now) => local::subscriptions::follow(list, &now),
         // The game then takes what is installed.
         Err(message) if list.is_empty() => return Reply::Err { message },
         Err(e) => {
             tracing::info!("workshop subscriptions: {e}");
-            list
+            local::subscriptions::with_installed(list, installed)
         }
     };
     Reply::UgcSubscriptions { items: list.iter().map(|s| UgcSubscription { id: s.id, since: s.since, disabled: s.disabled }).collect() }
+}
+
+/// Keep what Steam says `now`, for a start without a connection.
+pub async fn refresh_list(root: &Path, app_id: AppId, me: u64, now: Vec<(u64, u32)>) {
+    change_list(root, app_id, me, move |list| local::subscriptions::refresh(list, &now)).await;
+}
+
+/// Change the list that this computer keeps. Not while Steam runs: it has the
+/// list in memory, knows by itself what changed, and would write over the file.
+pub async fn change_list(root: &Path, app_id: AppId, me: u64, edit: impl FnOnce(&mut Vec<Subscription>) + Send + 'static) {
+    let root = root.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        if !crate::launch::steam_or_host_running()
+            && let Err(e) = local::subscriptions::change(&root, model::account_id(me), app_id, edit)
+        {
+            tracing::warn!("workshop subscriptions of {app_id}: {e}");
+        }
+    })
+    .await;
 }
 
 /// The game has turned items off or on, or changed their order. `locked`: Steam
@@ -741,7 +765,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let me = (1 << 56) + 5;
         let sub = |id, since, disabled| UgcSubscription { id, since, disabled };
-        let ask = |now: Result<Vec<(u64, u32)>, String>| match subscriptions(local::subscriptions::load(root.path(), 5, 620), now) {
+        let ask = |now: Result<Vec<(u64, u32)>, String>| match subscriptions(local::subscriptions::load(root.path(), 5, 620), now, [3, 7].into_iter()) {
             Reply::UgcSubscriptions { items } => Some(items),
             Reply::Err { .. } => None,
             other => panic!("{other:?}"),
@@ -754,8 +778,10 @@ mod tests {
         assert!(matches!(save_subscriptions(root.path(), 620, me, choice.clone(), true), Reply::Err { .. }), "Steam would write over it");
         assert_eq!(ask(Err("offline".into())), None);
         assert!(matches!(save_subscriptions(root.path(), 620, me, choice.clone(), false), Reply::Ok));
-        // The same with an answer from Steam and without, and a new item comes last.
-        assert_eq!((ask(now()).unwrap(), ask(Err("offline".into())).unwrap()), (choice.clone(), choice));
+        assert_eq!(ask(now()).unwrap(), choice);
+        // Without an answer it is the same, and an item that came since then and is installed.
+        assert_eq!(ask(Err("offline".into())).unwrap(), [&choice[..], &[sub(7, 0, false)]].concat());
+        // A new item comes last.
         assert_eq!(ask(Ok(vec![(4, 40), (3, 30), (1, 10)])).unwrap(), [sub(1, 10, false), sub(3, 30, true), sub(4, 40, false)]);
         // Another game and another account have lists of their own.
         assert!(local::subscriptions::load(root.path(), 5, 621).is_empty() && local::subscriptions::load(root.path(), 6, 620).is_empty());

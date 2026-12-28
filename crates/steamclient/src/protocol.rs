@@ -286,7 +286,8 @@ pub struct UgcUpdate {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UgcSubscription {
     pub id: u64,
-    /// Unix seconds, 0 when it isn't known.
+    /// Unix seconds, 0 when it isn't known, 1 when only its place is known
+    /// (`local::subscriptions::PLACED`).
     pub since: u32,
     /// Turned off on this computer.
     pub disabled: bool,
