@@ -45,14 +45,20 @@ pub fn toggle_maximized(ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::Maximized(!fills_screen(ctx)));
 }
 
+/// Hyprland reports every window as maximized, and takes each wish about that as
+/// a switch: `Maximized(false)` maximizes a window that isn't.
+pub fn on_hyprland() -> bool {
+    static HYPRLAND: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_lowercase().contains("hyprland")));
+    *HYPRLAND
+}
+
 /// Whether the window is maximized or fullscreen. On Hyprland the system
 /// reports every window as maximized. The Steam interface looks different when
 /// it is, so there the width of the window has to agree.
 /// shortcut: a maximized window keeps its border on Hyprland, so up to 8 points
 /// may be missing. A border over 4 needs the state that `hyprctl` tells.
 pub fn fills_screen(ctx: &egui::Context) -> bool {
-    static HYPRLAND: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_lowercase().contains("hyprland")));
-    let reliable = !*HYPRLAND || !ui::steam_in(ctx);
+    let reliable = !on_hyprland() || !ui::steam_in(ctx);
     ctx.input(|i| {
         let v = i.viewport();
         let whole = reliable || v.monitor_size.is_some_and(|m| i.content_rect().width() >= m.x - 8.0);
