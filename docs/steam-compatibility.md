@@ -22,10 +22,12 @@ between builds. It therefore looks at the installed engine before loading it. On
 Linux it reads from the file which method each number stands for: the methods
 carry their names in the code (`crates/steamhost/src/sys/slots.rs`). A Steam
 update that keeps the numbers is accepted without a new Altess. Builds whose
-SHA-256 is listed in `crates/steamhost/src/sys/mod.rs` skip this, and on Windows
-only those are accepted. With any other build the host stays off: Altess asks it
-with `steamhost check` before it picks a route, and games start the way they do
-without a host. The game page says so under **Steam features**.
+SHA-256 is listed in `crates/steamhost/src/sys/mod.rs` skip this. With any other
+build the host stays off on Linux: Altess asks it with `steamhost check` before
+it picks a route, and games start the way they do without a host. The game page
+says so under **Steam features**. On Windows the numbers can't be read yet. A
+build that isn't listed is used there too, with a line in the log, and the host
+checks only the class names and that the methods lie inside the engine's code.
 
 The engine doesn't sync saves on the host: in the official client `steamui` asks
 it to, and the host doesn't load that. Altess downloads newer saves before the
