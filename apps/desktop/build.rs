@@ -28,7 +28,7 @@ fn icon() {
         .set("ProductName", "Altess")
         .set("FileDescription", "Altess")
         .set("CompanyName", "Altess")
-        .set("LegalCopyright", "MIT License. Not affiliated with Valve.");
+        .set("LegalCopyright", "GPL-3.0-or-later. Not affiliated with Valve.");
     if let Err(e) = res.compile() {
         println!("cargo:warning=icon not embedded: {e}");
     }

@@ -3,6 +3,7 @@
 //! We never modify Steam's files. Actions such as launching or installing are
 //! handed to the official client through `steam://` URLs.
 
+mod adopt;
 pub mod shortcuts;
 pub mod libraries;
 pub mod manage;
@@ -14,6 +15,7 @@ pub mod recordings;
 pub mod screenshots;
 pub mod steam_settings;
 
+pub use adopt::{adopt_settings, data_part};
 use model::{AppId, InstallState, InstalledGame, LocalAccount};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -150,7 +152,7 @@ fn dirs() -> Option<directories::ProjectDirs> {
 /// Where games and Steam's caches go when no Steam is installed (a folder
 /// shaped like a Steam install), created on first use.
 pub fn own_root() -> Option<PathBuf> {
-    let root = dirs()?.data_local_dir().join("Steam");
+    let root = data_part("Steam")?;
     fs::create_dir_all(root.join("steamapps")).ok()?;
     Some(root)
 }

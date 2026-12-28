@@ -41,8 +41,8 @@ fn own_folder() -> PathBuf {
     #[cfg(test)]
     let dir: Option<PathBuf> = None;
     #[cfg(not(test))]
-    let dir = directories::ProjectDirs::from("dev", "Altess", "Altess").map(|d| d.data_dir().to_path_buf());
-    dir.unwrap_or_else(crate::store::config_dir).join("recordings")
+    let dir = local::data_part("recordings");
+    dir.unwrap_or_else(|| crate::store::config_dir().join("recordings"))
 }
 
 /// Do what was asked in these two folders. `closed` tells whether nothing of

@@ -21,7 +21,7 @@ fn main() {
             .set("ProductName", "Altess")
             .set("FileDescription", "Altess Setup")
             .set("CompanyName", "Altess")
-            .set("LegalCopyright", "MIT License. Not affiliated with Valve.");
+            .set("LegalCopyright", "GPL-3.0-or-later. Not affiliated with Valve.");
         // Per-user install: never ask for administrator rights.
         res.set_manifest(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">

@@ -137,7 +137,7 @@ jobs:
           cp target/release/altess target/release/steamhost target/release/libVkLayer_altess_overlay.so \
              target/release/libaltess_htmlsurface.so target/release/altess-html-helper \
              "$RUNNER_TEMP/libSDL3.so.0" "$RUNNER_TEMP/SDL3-LICENSE.txt" \
-             README.md LICENSE assets/icon-256.png dist/$name/
+             README.md LICENSE LICENSE-MIT assets/icon-256.png assets/brand/altess-icon.svg dist/$name/
           tar -C dist -czf dist/$name.tar.gz $name
           (cd dist && sha256sum $name.tar.gz > $name.tar.gz.sha256)
 
@@ -178,7 +178,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: SDL3 (reads PlayStation/Switch controllers for games)
         shell: pwsh
@@ -273,7 +273,7 @@ jobs:
         run: |
           name=Altess-Linux-x86_64
           src=work-deb/$name
-          package=altess-steam-client
+          package=altess
           root=deb/$package
           # Debian sorts X.Y.Z-rcN above X.Y.Z, but X.Y.Z~rcN below it. A numeric
           # suffix is a later revision and stays as it is.
@@ -290,7 +290,8 @@ jobs:
           done
           ln -s /opt/altess/altess $root/usr/bin/altess
           if [ -f $src/icon-256.png ]; then install -m644 $src/icon-256.png $root/usr/share/icons/hicolor/256x256/apps/altess.png; fi
-          install -m644 $src/LICENSE $root/usr/share/doc/$package/copyright
+          if [ -f $src/altess-icon.svg ]; then install -Dm644 $src/altess-icon.svg $root/usr/share/icons/hicolor/scalable/apps/altess.svg; fi
+          cat $src/LICENSE-MIT $src/LICENSE > $root/usr/share/doc/$package/copyright
           # StartupWMClass: the window's app id, which still names the settings folder.
           printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Altess' 'GenericName=Steam client' \
             'Comment=Unofficial Steam client written in Rust' 'Exec=altess' 'Icon=altess' 'Terminal=false' \
@@ -299,18 +300,14 @@ jobs:
             echo "Package: $package"
             echo "Version: $deb_version"
             echo "Architecture: amd64"
-            echo "Maintainer: Altess <mollie2999@users.noreply.github.com>"
+            echo "Maintainer: Altess <MotherSphere@users.noreply.github.com>"
             echo "Installed-Size: $(du -sk $root | cut -f1)"
             echo "Depends: libc6 (>= 2.35), libgcc-s1, libssl3, libudev1, libdbus-1-3, libgl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0"
             echo "Recommends: ffmpeg, libpulse0, libwebkit2gtk-4.1-0"
             echo "Suggests: steam-installer | steam"
-            # Both packages called "altess" own /usr/bin/altess, so neither can stay.
-            # Only ours is replaced: its last version was 1.0.0-rc7, Ubuntu's is 1.9.4.
-            echo "Conflicts: altess"
-            echo "Replaces: altess (<< 1.0.1~)"
             echo "Section: games"
             echo "Priority: optional"
-            echo "Homepage: https://github.com/mollie2999/Aurora"
+            echo "Homepage: https://github.com/Project-Colony/Altess"
             echo "Description: Unofficial Steam client written in Rust"
             echo " Altess is a native Steam client: store, library, downloads, friends"
             echo " and chat, and games launched with Steam features (Proton on Linux)."

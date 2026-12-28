@@ -6790,7 +6790,9 @@ mod reorder_tests {
     async fn a_question_to_the_market_ends_with_the_session() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
-        let mut st = session(&net::Connection::loopback().0, 76561198000000128, 76561198000000999);
+        // The other end stays: a connection that is closed would be an answer.
+        let (conn, _steam) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000128, 76561198000000999);
         // It waits for a sign-in to the website that nobody answers.
         st.market_price(730, "Case".into(), 3, String::new(), false, &sink);
         drop(sink);
@@ -7212,7 +7214,7 @@ mod reorder_tests {
         let sink: crate::Sink = std::sync::Arc::new(|_| {});
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let (old, new) = (library("follow-old", &[1, 2]), library("follow-new", &[]));
-        std::fs::write(old.join("steamapps/libraryfolders.vdf"), format!(r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{}" }} }}"#, old.display(), new.display())).unwrap();
+        std::fs::write(old.join("steamapps/libraryfolders.vdf"), format!(r#""libraryfolders" {{ "0" {{ "path" {old:?} }} "1" {{ "path" {new:?} }} }}"#)).unwrap(); // quoted, and with two backslashes on Windows
         let move_record = |id: u32| std::fs::rename(old.join(format!("steamapps/appmanifest_{id}.acf")), new.join(format!("steamapps/appmanifest_{id}.acf"))).unwrap();
         let (mut st, auto) = waiting(&old);
         st.update_rules.hours = Some((22, 6));

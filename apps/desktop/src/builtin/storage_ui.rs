@@ -12,6 +12,8 @@ use ui::{Theme, icons, widgets as w};
 #[path = "../steam/storage.rs"]
 mod steam;
 pub(crate) use steam::{Folder, Folders, LibraryDialog, YELLOW};
+#[cfg(test)]
+pub(crate) use steam::folder_name;
 use steam::saves_note;
 
 /// Modal state for moving, backing up, or restoring a game.

@@ -121,7 +121,9 @@ mod tests {
             // puts the game on the private one again.
             bench.library.auto_queued.clear();
             for (version, state) in [("public", model::InstallState::Installed), ("secret", model::InstallState::UpdateRequired)] {
-                std::fs::write(top.join(format!("steamapps/appmanifest_{APP}.acf")), record.replace("secret", version)).unwrap();
+                // Of another length each time: on Windows two files written at once can have the same time.
+                let record = record.replace("secret", version) + if version == "public" { "\n" } else { "" };
+                std::fs::write(top.join(format!("steamapps/appmanifest_{APP}.acf")), record).unwrap();
                 bench.local.games[0].state = state;
                 bench.library.builds.clear();
                 bench.with(|library, ctx| _ = library.steam_updates(ctx));

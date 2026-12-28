@@ -1354,7 +1354,7 @@ mod tests {
         let usual = root.0.join("userdata/7/gamerecordings");
         assert_eq!(folder(&root.0, 7), usual);
         let other = root.0.join("films");
-        let write = |path: &str| fs::write(config.join("localconfig.vdf"), format!("\"UserLocalConfigStore\"\n{{\n\t\"system\"\n\t{{\n\t\t\"BackgroundRecordPath\"\t\t\"{path}\"\n\t}}\n}}\n")).unwrap();
+        let write = |path: &str| fs::write(config.join("localconfig.vdf"), format!("\"UserLocalConfigStore\"\n{{\n\t\"system\"\n\t{{\n\t\t\"BackgroundRecordPath\"\t\t{path:?}\n\t}}\n}}\n")).unwrap();
         write(other.to_str().unwrap());
         assert_eq!(folder(&root.0, 7), usual, "nothing is there");
         fs::create_dir_all(other.join("clips")).unwrap();
