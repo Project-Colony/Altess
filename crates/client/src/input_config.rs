@@ -141,6 +141,8 @@ pub struct InputConfigReport {
     pub available: Vec<BindingOption>,
     pub config_dir: Option<PathBuf>,
     pub document: Option<LayoutDocument>,
+    /// The chosen layout is not on this computer (yet). What the report tells is about another one, which the game gets meanwhile.
+    pub missing: bool,
 }
 
 #[derive(Default)]
@@ -436,12 +438,14 @@ pub(crate) struct ResolvedLayout {
     pub source: String,
     path: Option<PathBuf>,
     workshop_id: Option<u64>,
+    /// The layout of the player's choice, not one that was found in its place.
+    chosen: bool,
 }
 
 impl ResolvedLayout {
     fn file(text: String, path: PathBuf, label: &str) -> Self {
         let source = format!("{label} ({})", path.display());
-        Self { text, source, path: Some(path), workshop_id: None }
+        Self { text, source, path: Some(path), ..Self::default() }
     }
 }
 
@@ -472,7 +476,7 @@ fn explicit_local(choice: &BindingChoice, steam_root: &Path, account: u32, app_i
     let source = doc.title().map(str::to_owned).or_else(|| {
         path.as_ref()?.file_name()?.to_str().map(str::to_owned)
     }).unwrap_or_default();
-    Some(ResolvedLayout { text, source, path, workshop_id })
+    Some(ResolvedLayout { text, source, path, workshop_id, chosen: true })
 }
 
 /// The canonical precedence for Settings, launch-time IPC and live updates.
@@ -487,7 +491,7 @@ pub(crate) async fn resolve_layout(
     if let (BindingChoice::Workshop(id), Some(conn)) = (choice, conn)
         && let Some(text) = workshop_file(conn, app_id, *id).await
     {
-        return ResolvedLayout { text, source: format!("Workshop #{id}"), workshop_id: Some(*id), path: None };
+        return ResolvedLayout { text, source: format!("Workshop #{id}"), workshop_id: Some(*id), path: None, chosen: true };
     }
     if !steam_root.as_os_str().is_empty() {
         if let Some((text, path)) = player_config(steam_root, account, app_id) {
@@ -496,7 +500,7 @@ pub(crate) async fn resolve_layout(
         if let Some(conn) = conn {
             for (id, _) in player_workshop_choices(steam_root, account, app_id, true).into_iter().take(8) {
                 if let Some(text) = workshop_file(conn, app_id, id).await {
-                    return ResolvedLayout { text, source: format!("User Workshop #{id}"), workshop_id: Some(id), path: None };
+                    return ResolvedLayout { text, source: format!("User Workshop #{id}"), workshop_id: Some(id), ..Default::default() };
                 }
             }
         }
@@ -517,7 +521,7 @@ pub(crate) async fn resolve_layout(
         };
         for (_, id, _) in list.iter().take(8) {
             if let Some(text) = workshop_file(conn, app_id, *id).await {
-                return ResolvedLayout { text, source: format!("Official Workshop #{id}"), workshop_id: Some(*id), path: None };
+                return ResolvedLayout { text, source: format!("Official Workshop #{id}"), workshop_id: Some(*id), ..Default::default() };
             }
         }
     }
@@ -820,6 +824,7 @@ pub fn managed_options(steam_root: &Path, account: u32, app_id: AppId) -> Vec<Bi
 
 fn populate(report: &mut InputConfigReport, resolved: ResolvedLayout) {
     let (kind, sets) = parse_vdf_summary(&resolved.text);
+    report.missing = !resolved.chosen && report.active_choice != BindingChoice::Auto;
     report.active_source = resolved.source;
     report.active_path = resolved.path;
     report.active_workshop_id = resolved.workshop_id;
@@ -915,6 +920,14 @@ mod tests {
         set_app_binding(620, BindingChoice::LocalFile(game_vdf.clone()));
         let picked = inspect_local(&steam, 42, 620, &game);
         assert_eq!(picked.active_path.as_ref(), Some(&game_vdf));
+        assert!(!report.missing && !picked.missing);
+
+        // Without a connection another layout takes the place of one from the Workshop, or of a file that is gone.
+        for gone in [BindingChoice::Workshop(5), BindingChoice::LocalFile(game.join("gone.vdf"))] {
+            set_app_binding(620, gone);
+            let stand_in = inspect_local(&steam, 42, 620, &game);
+            assert!(stand_in.missing && stand_in.active_path.as_ref() == Some(&user_vdf));
+        }
 
         set_app_binding(620, BindingChoice::Auto);
         let _ = std::fs::remove_dir_all(&root);
