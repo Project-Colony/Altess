@@ -13,7 +13,8 @@ use ui::{Theme, icons, widgets as w};
 #[path = "../steam/support.rs"]
 mod steam;
 
-const HELP: &str = "https://help.steampowered.com/en/wizard/";
+/// Without a language Steam takes that of the session.
+const HELP: &str = "https://help.steampowered.com/wizard/";
 
 #[derive(Default)]
 pub struct Support {

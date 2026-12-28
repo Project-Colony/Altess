@@ -40,6 +40,8 @@ pub struct Session {
     theme: Option<ui::Theme>,
     fps: Option<u32>,
     shot_buf: Option<(u32, u32, Vec<u8>)>,
+    /// Menus of the controller layout that are open.
+    pub menus: Vec<wire::Menu>,
 }
 
 impl Session {
@@ -77,6 +79,7 @@ impl Session {
             theme: Some(theme.clone()),
             fps: None,
             shot_buf: None,
+            menus: Vec::new(),
         }
     }
 
@@ -155,6 +158,10 @@ impl Session {
                         res.screenshot_rgb = Some((w, h, rgb));
                         self.wake_now();
                     }
+                }
+                Ok(FromGame::Menus(menus)) => {
+                    self.menus = menus;
+                    self.wake_now();
                 }
                 Ok(FromGame::Hello { .. }) => {}
                 Err(std::sync::mpsc::TryRecvError::Empty) => return res,

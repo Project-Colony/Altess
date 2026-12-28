@@ -16,7 +16,10 @@ pub mod hub;
 pub mod read_cache;
 pub mod ingame;
 pub mod ipc;
+#[cfg(target_os = "linux")]
+mod background_steam;
 mod launch;
+pub use launch::{AFTER_GAME, close_steam_after_game, leave_steam_to_close, take_steam_back};
 #[cfg(not(windows))]
 pub mod shaders;
 mod installscript;
@@ -53,6 +56,8 @@ pub mod broadcast;
 pub mod client_comm;
 mod notify;
 mod notify_prefs;
+#[cfg_attr(windows, allow(dead_code))] // the reader on Windows leaves layouts to the game's library
+mod host_input;
 pub mod pads;
 pub(crate) mod vpad;
 
@@ -78,33 +83,37 @@ mod session;
 pub mod tools;
 pub mod state;
 pub mod store;
+pub mod parental;
 
 pub use auth::Guard;
 pub use cloud_game::machine_name;
+pub use host_input::{controller_menus, controller_screenshot, set_front_probe, set_game_covered};
 pub use input_config::{
     ActionSetSummary, BindingChoice, BindingOption, BindingOrigin, BuiltInTemplate, CommunityCursor, CommunityLayout,
     CommunityPage, Control, InputConfigReport, LayoutDocument, LayoutId, LayoutRequest, Output, TemplateChoice,
     TemplateFileName, app_binding, app_bindings, binding_document, controller_key_name,
-    inspect_local as inspect_input_config_local,
+    delete_layout, inspect_local as inspect_input_config_local, layout_address, layout_at, update_custom_layout,
     managed_bindings_dir, managed_options, parse_vdf_summary, player_config_dir, read_layout, save_custom_layout,
     set_app_binding, set_app_bindings,
 };
 pub use pads::{
     ConnectedPadSummary, ConnectionKind, ControllerFamily, ControllerSettings, DetectedController, DetectionSnapshot,
-    FamilyToggles, HapticSide, TouchpadHaptic, LauncherPadFrame, LauncherPadSample, LiveInput, PadCalibration, SteamInputDecision, TouchpadFinger,
+    FamilyToggles, HapticSide, TouchpadHaptic, LauncherPadFrame, LauncherPadSample, LiveInput, PadCalibration, PadParts, SteamInputDecision, TouchpadFinger,
     app_controller, connected_summary as connected_pad_summary, effective_controller_override, poll_ui as poll_controllers,
     refresh_ui as refresh_controllers, resolve_steam_input, set_app_controller, set_app_controllers,
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{Errand, choose_launch_entry, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{Errand, choose_launch_entry, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_or_host_running, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
+/// The layouts of Steam Input: what a file says, and the engine that carries it out.
+pub use vdf::controller;
 pub use store::SavedAccount;
 pub use session::set_startup_status;
 
 use model::{
-    AppId, ChatGroup, ChatGroupMember, ChatMessage, ChatRoomChannel, ChatRoomId, GroupBanInfo, GroupChatId, GroupInviteInfo, GroupInviteLink,
-    GroupInviteRef, GroupMessage, OwnedApp, Persona, PersonaState, ProfileInfo, Relationship, SteamId,
+    AppId, ChatGroup, ChatGroupMember, ChatMessage, ChatRoomChannel, ChatRoomId, GroupBanInfo, GroupChange, GroupChatId, GroupInviteInfo, GroupInviteLink,
+    GroupInviteRef, GroupInvited, GroupMessage, OwnedApp, Persona, PersonaState, ProfileInfo, Relationship, SteamId,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -270,9 +279,14 @@ pub enum Command {
     LoadGroupInviteLinks { group_id: GroupChatId },
     DeleteGroupInviteLink { group_id: GroupChatId, code: String },
     ResolveGroupInvite { invite: GroupInviteRef },
+    /// `expiration_secs`: how long they cannot come back.
     KickGroupMember { group_id: GroupChatId, steam_id: SteamId, expiration_secs: i32 },
     BanGroupMember { group_id: GroupChatId, steam_id: SteamId, ban: bool },
     LoadGroupBanList { group_id: GroupChatId },
+    LoadGroupInvited { group_id: GroupChatId },
+    /// Roles, their rights, who has them, the order of the channels, what a group tells of.
+    ChangeGroup { group_id: GroupChatId, change: GroupChange },
+    SetGroupPicture { group_id: GroupChatId, picture: ChatPicture },
     UpdateGroupReaction { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
     /// Asks who gave a reaction in a group, for the first few of them.
     LoadReactors { group_id: GroupChatId, reaction: GroupReaction, reaction_type: i32 },
@@ -507,16 +521,19 @@ pub enum Command {
     DownloadRegion { cell_id: Option<u32>, host: Option<String> },
     /// Speed limit (KB/s, 0 = none) and parallel chunk downloads.
     DownloadLimits { limit_kbps: u64, concurrency: u32 },
-    /// Unsubscribe from a workshop item (Steam removes it from the game).
-    UnsubscribeWorkshop { app_id: AppId, file_id: u64 },
     /// Browse a game's Workshop. `query_type` is Steam's
     /// EPublishedFileQueryType (0 top rated, 1 newest, 3 trending, 9 most subscribed, 12 text search).
     WorkshopQuery { request_id: u64, app_id: AppId, query_type: u32, page: u32, search: String, days: u32, tags: Vec<String> },
     WorkshopSubscribe { app_id: AppId, file_id: u64 },
-    /// Subscribe to the items `add` of a game's Workshop, and unsubscribe from
-    /// `remove`, which also deletes their files. With `only`, every other
-    /// subscription of the game goes too.
-    WorkshopChange { app_id: AppId, add: Vec<u64>, remove: Vec<u64>, only: bool },
+    /// Change many subscriptions of a game at once. The files of items that the
+    /// account leaves are deleted, once Steam has agreed.
+    WorkshopChange { app_id: AppId, change: workshop::Change },
+    /// The items of a game's Workshop that the account subscribes to:
+    /// [`Event::Subscriptions`].
+    LoadSubscriptions { app_id: AppId, language: String },
+    /// The player turned items off or on, or put them in another order
+    /// ([`local::subscriptions`]): a running game is told.
+    SubscriptionsSaved { app_id: AppId },
     /// Check an installed game's files against Steam's manifests, shown on
     /// the Downloads page like Steam's "Verify integrity of game files".
     VerifyGame { game: model::InstalledGame, steam_root: PathBuf },
@@ -563,6 +580,11 @@ pub enum Command {
     /// Something may have been paid in the web window: ask again for the cart, the
     /// wallet and the wishlist. A few seconds later, as such news comes in bursts.
     MaybePaid,
+    /// Pages of Steam's website were left: ask again for what the account may have
+    /// changed there and Altess shows as well. That is the cart, the wallet, the
+    /// wishlist, the followed games and `profiles`. Steam tells about friends by itself.
+    /// [`Event::WebPageLeft`] follows for those who have asked for more.
+    WebPageLeft { profiles: Vec<SteamId>, language: String },
     LoadCart,
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
@@ -586,6 +608,17 @@ pub enum Command {
     OpenWebView { door: web_view::Door, page: web_window::WebPage },
     /// Voice chat: calls, its settings and the microphone test.
     Voice(model::voice::VoiceOp),
+    /// End Family View with its PIN, until the next start or [`Command::LockParental`].
+    UnlockParental(model::Secret),
+    LockParental,
+    /// The limits of the account could not be read: try again.
+    ReadParental,
+    /// Ask the adults of the family to open a part of Steam.
+    AskForFeature(model::parental::Feature),
+    /// Ask them for more time to play today.
+    AskForPlaytime,
+    /// What the family plays, and what its children have asked for.
+    LoadFamilyActivity { family_id: u64, language: String },
     LogOut,
 }
 
@@ -665,6 +698,9 @@ impl std::fmt::Debug for Command {
             Command::KickGroupMember { group_id, steam_id, expiration_secs } => f.debug_struct("KickGroupMember").field("group_id", group_id).field("steam_id", steam_id).field("expiration_secs", expiration_secs).finish(),
             Command::BanGroupMember { group_id, steam_id, ban } => f.debug_struct("BanGroupMember").field("group_id", group_id).field("steam_id", steam_id).field("ban", ban).finish(),
             Command::LoadGroupBanList { group_id } => f.debug_struct("LoadGroupBanList").field("group_id", group_id).finish(),
+            Command::LoadGroupInvited { group_id } => f.debug_struct("LoadGroupInvited").field("group_id", group_id).finish(),
+            Command::ChangeGroup { group_id, change } => f.debug_struct("ChangeGroup").field("group_id", group_id).field("change", change).finish(),
+            Command::SetGroupPicture { group_id, picture } => f.debug_struct("SetGroupPicture").field("group_id", group_id).field("picture", picture).finish(),
             Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateGroupReaction").field("group_id", group_id).field("chat_id", chat_id).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
             Command::LoadReactors { group_id, reaction, reaction_type } => f.debug_struct("LoadReactors").field("group_id", group_id).field("reaction", reaction).field("reaction_type", reaction_type).finish(),
             Command::DeleteGroupMessages { group_id, chat_id, messages } => f.debug_struct("DeleteGroupMessages").field("group_id", group_id).field("chat_id", chat_id).field("messages", messages).finish(),
@@ -786,10 +822,11 @@ impl std::fmt::Debug for Command {
             Command::ProbeRegions => f.write_str("ProbeRegions"),
             Command::DownloadRegion { cell_id, host } => f.debug_struct("DownloadRegion").field("cell_id", cell_id).field("host", host).finish(),
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),
-            Command::UnsubscribeWorkshop { app_id, file_id } => f.debug_struct("UnsubscribeWorkshop").field("app_id", app_id).field("file_id", file_id).finish(),
             Command::WorkshopQuery { request_id, app_id, query_type, page, search, days, tags } => f.debug_struct("WorkshopQuery").field("request_id", request_id).field("app_id", app_id).field("query_type", query_type).field("page", page).field("search", search).field("days", days).field("tags", tags).finish(),
-            Command::WorkshopChange { app_id, add, remove, only } => f.debug_struct("WorkshopChange").field("app_id", app_id).field("add", add).field("remove", remove).field("only", only).finish(),
+            Command::WorkshopChange { app_id, change } => f.debug_struct("WorkshopChange").field("app_id", app_id).field("change", change).finish(),
             Command::WorkshopSubscribe { app_id, file_id } => f.debug_struct("WorkshopSubscribe").field("app_id", app_id).field("file_id", file_id).finish(),
+            Command::LoadSubscriptions { app_id, language } => f.debug_struct("LoadSubscriptions").field("app_id", app_id).field("language", language).finish(),
+            Command::SubscriptionsSaved { app_id } => f.debug_struct("SubscriptionsSaved").field("app_id", app_id).finish(),
             Command::VerifyGame { game, steam_root } => f.debug_struct("VerifyGame").field("game", game).field("steam_root", steam_root).finish(),
             Command::CancelVerify { app_id } => f.debug_struct("CancelVerify").field("app_id", app_id).finish(),
             Command::MoveGame { game, dest_library } => f.debug_struct("MoveGame").field("app_id", &game.app_id).field("dest_library", dest_library).finish(),
@@ -814,6 +851,7 @@ impl std::fmt::Debug for Command {
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
             Command::MaybePaid => f.write_str("MaybePaid"),
+            Command::WebPageLeft { profiles, .. } => f.debug_struct("WebPageLeft").field("profiles", profiles).finish(),
             Command::LoadCart => f.write_str("LoadCart"),
             Command::CartAdd { article, gift, gift_to } => f.debug_struct("CartAdd").field("article", article).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
@@ -829,6 +867,12 @@ impl std::fmt::Debug for Command {
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::OpenWebView { .. } => f.write_str("OpenWebView"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
+            Command::UnlockParental(pin) => f.debug_tuple("UnlockParental").field(pin).finish(),
+            Command::LockParental => f.write_str("LockParental"),
+            Command::ReadParental => f.write_str("ReadParental"),
+            Command::AskForFeature(feature) => f.debug_tuple("AskForFeature").field(feature).finish(),
+            Command::AskForPlaytime => f.write_str("AskForPlaytime"),
+            Command::LoadFamilyActivity { family_id, language } => f.debug_struct("LoadFamilyActivity").field("family_id", family_id).field("language", language).finish(),
             Command::LogOut => f.write_str("LogOut"),
         }
     }
@@ -850,6 +894,8 @@ pub enum Event {
     WebPageWaits,
     /// Something may have been paid in the web window: the cart and the wallet can be old.
     MaybePaid,
+    /// The player has closed the web window.
+    WebWindowClosed,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
     ChatUpload { id: u64, state: ChatUpload },
@@ -981,7 +1027,8 @@ pub enum Event {
     ChatGroupUpdated(ChatGroup),
     GroupHeaderUpdated(ChatGroup),
     GroupMembersUpdated { group_id: GroupChatId, members: Vec<ChatGroupMember>, total: Option<u32>, virtualized: bool },
-    ChatGroupRemoved(GroupChatId),
+    /// I am no longer in it. `change`: 2 I left, 3 I was kicked, 10 I was banned.
+    ChatGroupRemoved { group_id: GroupChatId, change: i32 },
     GroupJoined(GroupChatId),
     GroupHistory { group_id: GroupChatId, chat_id: ChatRoomId, prepend: bool, more: bool, messages: Vec<GroupMessage> },
     GroupMessage(GroupMessage),
@@ -993,7 +1040,13 @@ pub enum Event {
     GroupRoomsChanged { group_id: GroupChatId, default_chat_id: ChatRoomId, rooms: Vec<ChatRoomChannel> },
     GroupInviteResolved { key: String, result: Result<GroupInviteInfo, String> },
     GroupInviteLinks { group_id: GroupChatId, result: Result<Vec<GroupInviteLink>, String> },
+    /// The answer to [`Command::CreateGroupInviteLink`]: the code of the new link, or the whole sentence about what went wrong.
+    GroupLinkMade { group_id: GroupChatId, result: Result<String, String> },
     GroupBanList { group_id: GroupChatId, result: Result<Vec<GroupBanInfo>, String> },
+    GroupInvited { group_id: GroupChatId, result: Result<Vec<GroupInvited>, String> },
+    /// Steam has made the change, or why not.
+    GroupChanged { group_id: GroupChatId, change: GroupChange, result: Result<(), String> },
+    GroupPictureSet { group_id: GroupChatId, result: Result<(), String> },
     GroupMemberSearch { group_id: GroupChatId, results: Vec<Persona> },
     /// Your Steam level.
     Level(u32),
@@ -1016,6 +1069,8 @@ pub enum Event {
     ItemListed { asset_id: u64, result: Result<bool, String> },
     MyListings(Result<model::MyListings, String>),
     ProfileEdit(Result<model::ProfileEdit, String>),
+    /// Pages of Steam's website were left, those of these profiles among them.
+    WebPageLeft { profiles: Vec<SteamId> },
     ProfileSaved { what: model::ProfileSave, result: Result<(), String> },
     /// (code, name) for [`Command::LoadLocations`].
     Locations { country: Option<String>, state: Option<String>, result: Result<Vec<(String, String)>, String> },
@@ -1142,7 +1197,6 @@ pub enum Event {
     /// These are no downloads any more: cleared, or back in the queue.
     DownloadsCleared(Vec<AppId>),
     DownloadFinished { app_id: AppId, result: Result<String, String> },
-    WorkshopUnsubscribed { file_id: u64, result: Result<(), String> },
     WorkshopResults { request_id: u64, total: u64, items: Vec<model::WorkshopEntry> },
     WorkshopSubscribed { file_id: u64, result: Result<(), String> },
     /// A part of a [`Command::WorkshopChange`] is done: items that are
@@ -1151,6 +1205,8 @@ pub enum Event {
     /// All of it is done: how many came and went, and how many Steam refused,
     /// with its last reason.
     WorkshopChangeDone { on: usize, off: usize, failed: usize, why: String },
+    /// Answer to [`Command::LoadSubscriptions`], the newest subscription first.
+    Subscriptions { app_id: AppId, result: Result<Vec<workshop::Subscribed>, String> },
     /// A verification ended (its row leaves the Downloads page).
     VerifyFinished { app_id: AppId, result: Result<local::manage::VerifyReport, String> },
     /// `to`: the library folder that gets the game.
@@ -1199,6 +1255,19 @@ pub enum Event {
     /// Answer to a [`Command::WebPage`] request.
     WebPage(web_pages::Response),
     Voice(model::voice::VoiceEvent),
+    /// The limits of the account, each time that something about them changes.
+    Parental(model::parental::Parental),
+    /// The limits don't allow what was asked for.
+    ParentalBlocked(model::parental::Blocked),
+    /// Answer to [`Command::UnlockParental`].
+    ParentalUnlocked(Result<(), model::parental::BadPin>),
+    /// Answers to [`Command::AskForFeature`] and [`Command::AskForPlaytime`],
+    /// with Steam's number for the error, 0 without a connection.
+    FeatureAskedFor { feature: model::parental::Feature, result: Result<(), i32> },
+    PlaytimeAskedFor(Result<(), i32>),
+    /// How many minutes the running game may still run, once a minute.
+    PlaytimeLeft(Option<u32>),
+    FamilyActivity { family_id: u64, activity: model::parental::FamilyActivity },
 }
 
 /// How the client is connected to Steam right now.

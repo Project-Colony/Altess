@@ -60,6 +60,9 @@ pub struct AccountCache {
     pub personas: Vec<Persona>,
     /// Unix seconds of the snapshot.
     pub saved: u64,
+    /// The account had limits (see [`crate::parental`]).
+    #[serde(default)]
+    pub limited: bool,
 }
 
 pub fn load_account(steam_id: SteamId) -> Option<AccountCache> {
@@ -193,6 +196,20 @@ pub fn add_cloud_open(steam_id: SteamId, app_id: AppId, install_dir: &Path) {
 /// Returns whether the game was in the list.
 pub fn remove_cloud_open(steam_id: SteamId, app_id: AppId) -> bool {
     note_game(&cloud_open_path(steam_id), app_id, None)
+}
+
+/// Games that were started under limits and have not ended: (app, install folder).
+fn limited_open_path(steam_id: SteamId) -> PathBuf {
+    dir(steam_id).join("parental-open.json")
+}
+
+pub(crate) fn limited_open(steam_id: SteamId) -> Vec<(AppId, PathBuf)> {
+    read(&limited_open_path(steam_id)).unwrap_or_default()
+}
+
+/// The game has started in this folder, or it has ended.
+pub(crate) fn note_limited_open(steam_id: SteamId, app_id: AppId, install_dir: Option<&Path>) {
+    note_game(&limited_open_path(steam_id), app_id, install_dir);
 }
 
 /// The game was moved: its waiting saves are in this folder now. A sign-in of

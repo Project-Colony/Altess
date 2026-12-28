@@ -11,13 +11,14 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use crate::market::{STEAM_WEB_HOSTS, Web};
-use crate::web_window::{CHECKOUT, SIGN_IN, WebPage, cookies, load};
+use crate::web_window::{CHECKOUT, WebPage, cookies, hosts, load};
 use crate::{Event, Sink};
 use std::collections::BTreeMap;
 use std::fmt::{self, Display};
 use std::fs::File;
 use std::io::{BufRead, Write};
 use std::process::ChildStdin;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The part of a page that has changed, in pixels.
@@ -84,7 +85,8 @@ pub enum End {
     Failed(String),
     /// No page can be seen here on this computer.
     Unseen(String),
-    /// It needs another [`View`]: it crashed while it filled the whole screen.
+    /// It needs another [`View`]: it crashed while it filled the whole screen, or
+    /// other limits apply to the account now.
     Again,
 }
 
@@ -118,6 +120,9 @@ pub struct Seen {
     /// Pages that came after one another in the history, by a click or a script:
     /// the address that was left and the new one. Not what the app has asked for.
     pub steps: Vec<[String; 2]>,
+    /// Where a server has led the page instead of the address that was asked for: that
+    /// one, and the new one. Told right after the new address.
+    pub led: Vec<[String; 2]>,
     /// How many times something has finished loading, or could not.
     pub loads: u32,
     /// For the clipboard.
@@ -241,6 +246,7 @@ impl Seen {
                 self.loads += u32::from(before && !self.loading);
             }
             "STEP" => self.steps.push([first.into(), rest.into()]),
+            "LED" => self.led.push([first.into(), rest.into()]),
             "TITLE" => self.title = plain(about),
             "CURSOR" => self.cursor = about.into(),
             "HINT" => self.hint = plain(about),
@@ -401,6 +407,8 @@ struct Session {
     /// What a helper leaves for the next one: host, name and value of the cookies
     /// with the answer to the question about cookies, and with the age.
     cookies: Mutex<BTreeMap<[String; 2], String>>,
+    /// See [`Views::renew`].
+    over: AtomicBool,
 }
 
 struct Kept(Arc<Shared>);
@@ -416,26 +424,40 @@ impl Drop for Kept {
 }
 
 impl Views {
+    /// The limits of the account have changed, and with them what the cookies open.
+    /// The helpers end, and the pages ask for others.
+    pub fn renew(&mut self) {
+        let old = std::mem::take(self);
+        // A page may still wait for the sign-in with a copy of this.
+        old.0.over.store(true, Relaxed);
+        old.0.open.lock().unwrap().drain(..).for_each(|kept| kept.0.end(End::Again));
+    }
+
     /// Show `page` in the view behind `door`. It says itself when that fails later on.
-    pub fn open(&self, web: &Web, door: &Door, page: &WebPage, sink: &Sink) {
-        let helper = crate::web_window::helper_bin().ok_or("altess-html-helper is missing");
-        if let Err(why) = helper.map_err(String::from).and_then(|helper| self.open_with(&helper, web, door, page, sink)) {
+    /// `closed`: as for the window.
+    pub fn open(&self, web: &Web, closed: u32, door: &Door, page: &WebPage, sink: &Sink) {
+        let Some(helper) = crate::web_window::helper_bin() else { return door.0.end(End::Unseen("altess-html-helper is missing".into())) };
+        if let Err(why) = self.open_with(&helper, web, closed, door, page, sink) {
             door.fail(why);
         }
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn open_with(&self, _: &std::path::Path, _: &Web, _: &Door, _: &WebPage, _: &Sink) -> Result<(), String> {
+    fn open_with(&self, _: &std::path::Path, _: &Web, _: u32, _: &Door, _: &WebPage, _: &Sink) -> Result<(), String> {
         Err("only on Linux".into())
     }
 
     #[cfg(target_os = "linux")]
-    fn open_with(&self, helper: &std::path::Path, web: &Web, door: &Door, page: &WebPage, sink: &Sink) -> Result<(), String> {
+    fn open_with(&self, helper: &std::path::Path, web: &Web, closed: u32, door: &Door, page: &WebPage, sink: &Sink) -> Result<(), String> {
         use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
         let shared = &door.0;
+        if self.0.over.load(Relaxed) {
+            shared.end(End::Again);
+            return Ok(());
+        }
         let mut pipe = shared.pipe.lock().unwrap();
         if pipe.left {
             return Ok(());
@@ -444,9 +466,8 @@ impl Views {
             // A fresh token, but the first `sessionid`: the page sends it along with its forms.
             return input.write_all((cookies(web, &HOSTS, false) + &load(page, &HOSTS)).as_bytes()).map_err(|e| e.to_string());
         }
-        let hosts: String = HOSTS.iter().chain([&SIGN_IN]).map(|host| format!("HOST {host}\n")).collect();
         let before: String = self.0.cookies.lock().unwrap().iter().map(|([host, name], value)| format!("COOKIE {host} {name} {value}\n")).collect();
-        let first = hosts + &pipe.waiting + &before + &cookies(web, &HOSTS, true) + &load(page, &HOSTS);
+        let first = hosts(&HOSTS, closed, web.me) + &pipe.waiting + &before + &cookies(web, &HOSTS, true) + &load(page, &HOSTS);
 
         let pixels = shared.pixels.as_raw_fd();
         let mut command = Command::new(helper);
@@ -465,6 +486,7 @@ impl Views {
         self.0.open.lock().unwrap().push(Kept(shared.clone()));
         let (shared, sink, session) = (shared.clone(), sink.clone(), Arc::downgrade(&self.0));
         std::thread::spawn(move || {
+            let mut heard = false;
             for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
                 match line.split_once(' ') {
                     Some(("LINK", url)) if url.strip_prefix("https://").is_some_and(|rest| rest.split(['/', '?', '#']).next() == Some(CHECKOUT)) => sink(Event::WebBeside(url.into())),
@@ -477,13 +499,15 @@ impl Views {
                     }
                     _ => {
                         if shared.seen.lock().unwrap().hear(&line) {
+                            heard = true;
                             (shared.wake)();
                         }
                     }
                 }
             }
             shared.pipe.lock().unwrap().input = None;
-            shared.end(End::Failed("the helper has ended".into()));
+            // Without WebKitGTK it ends before it has said anything about a page.
+            shared.end(if heard { End::Failed("the helper has ended".into()) } else { End::Unseen("the helper could not start".into()) });
             // The memory of the picture goes with the last one that has it.
             let ended = session.upgrade().and_then(|session| {
                 let mut open = session.open.lock().unwrap();
@@ -546,6 +570,7 @@ mod tests {
         let none = hear("CARET");
         assert_eq!((none.caret, none.secret), (None, false));
         assert_eq!(hear("STEP https://store.steampowered.com/\thttps://store.steampowered.com/app/620/").steps, [["https://store.steampowered.com/".to_string(), "https://store.steampowered.com/app/620/".into()]]);
+        assert_eq!(hear("LED https://steamcommunity.com/profiles/5/\thttps://steamcommunity.com/id/ada/").led, [["https://steamcommunity.com/profiles/5/".to_string(), "https://steamcommunity.com/id/ada/".into()]]);
         assert_eq!(hear("FRAME 1266 1240 27 213 808 455").frame, Some(Frame { page: [1266, 1240], at: [27, 213], size: [808, 455] }));
         for outside in ["FRAME 10 10 5 5 6 5", "FRAME 10 10 0 0 0 5", "FRAME 9000 10 0 0 1 1", "FRAME 10 10 0 0 10"] {
             let mut seen = Seen::default();
@@ -601,7 +626,7 @@ mod tests {
             let web = Web { login: "765%7C%7Csecret-token".into(), session_id: "secret-session".into(), ..Web::anonymous() };
             let (views, (view, woken)) = (Views::default(), view());
             view.say(Input::Size { width: 4, height: 3, zoom: 1.0 });
-            views.open_with(&helper, &web, &view.door(), &page("https://store.steampowered.com/app/620/"), &sink).unwrap();
+            views.open_with(&helper, &web, 0, &view.door(), &page("https://store.steampowered.com/app/620/"), &sink).unwrap();
 
             woken.recv_timeout(WAIT).unwrap();
             assert_eq!(view.frame(), Some((Frame { page: [4, 3], at: [1, 2], size: [2, 1] }, b"abcdefgh".to_vec())));
@@ -609,7 +634,7 @@ mod tests {
             assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebLink(url)) if url == "https://example.com/"));
             assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebBeside(url)) if url == "https://checkout.steampowered.com/checkout/?a=1"));
             assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebBeside(url)) if url == "https://store.steampowered.com/app/400/"));
-            views.open_with(Path::new("/nonexistent"), &web, &view.door(), &page("https://steamcommunity.com/market/"), &sink).unwrap();
+            views.open_with(Path::new("/nonexistent"), &web, 0, &view.door(), &page("https://steamcommunity.com/market/"), &sink).unwrap();
             let door = view.door();
             drop(view);
             until("the helper goes on after the page was left", || dir.path().join("ended").exists());
@@ -618,7 +643,7 @@ mod tests {
             assert!(read("args").starts_with("--pages --hidden "));
             assert!(!read("args").contains("secret") && !read("env").contains("secret"));
             let input = read("input");
-            assert!(input.starts_with("HOST steamcommunity.com\nHOST store.steampowered.com\nHOST help.steampowered.com\nHOST login.steampowered.com\nSIZE 4 3 1\n"), "{input}");
+            assert!(input.starts_with("HOST steamcommunity.com\nHOST store.steampowered.com\nHOST help.steampowered.com\nHOST login.steampowered.com\nLIMITS 0 0\nSIZE 4 3 1\n"), "{input}");
             assert!(!input.contains("checkout") && !input.contains("PAYING") && !input.contains("COOKIE login"), "a payment goes to the window");
             assert_eq!(input.matches("steamLoginSecure 765%7C%7Csecret-token\n").count(), 2 * HOSTS.len());
             assert_eq!(input.matches("sessionid secret-session\n").count(), HOSTS.len());
@@ -628,10 +653,28 @@ mod tests {
             until("the picture stays in memory", || views.0.open.lock().unwrap().is_empty());
             let dir = tempfile::tempdir().unwrap();
             let next = View::new(|| ()).unwrap();
-            views.open_with(&stand_in(dir.path(), "cat > input"), &web, &next.door(), &page("https://store.steampowered.com/"), &sink).unwrap();
+            views.open_with(&stand_in(dir.path(), "cat > input"), &web, 0, &next.door(), &page("https://store.steampowered.com/"), &sink).unwrap();
             until("the cookie is lost", || std::fs::read_to_string(dir.path().join("input")).is_ok_and(|input| input.contains("COOKIE store.steampowered.com birthtime 1 2\n")));
             // A page that was left before the session could open it starts nothing.
-            views.open_with(Path::new("/nonexistent"), &web, &door, &page("https://steamcommunity.com/"), &sink).unwrap();
+            views.open_with(Path::new("/nonexistent"), &web, 0, &door, &page("https://steamcommunity.com/"), &sink).unwrap();
+        }
+
+        #[test]
+        fn other_limits_end_the_helper_and_the_page_asks_for_another() {
+            let dir = tempfile::tempdir().unwrap();
+            let (sink, _rx) = sink();
+            let (mut views, (shown, _woken), (waits, _)) = (Views::default(), view(), view());
+            let helper = stand_in(dir.path(), "cat > input\ntouch ended");
+            let web = Web { me: 5, ..Web::anonymous() };
+            views.open_with(&helper, &web, 34814, &shown.door(), &page("https://store.steampowered.com/news/"), &sink).unwrap();
+            // This one still waits for the sign-in.
+            let before = views.clone();
+            views.renew();
+            until("the helper goes on with the limits from before", || dir.path().join("ended").exists());
+            assert!(std::fs::read_to_string(dir.path().join("input")).unwrap().contains("\nLIMITS 34814 5\n"));
+            assert_eq!(shown.seen().end, Some(End::Again));
+            before.open_with(Path::new("/nonexistent"), &web, 34814, &waits.door(), &page("https://store.steampowered.com/news/"), &sink).unwrap();
+            assert_eq!(waits.seen().end, Some(End::Again));
         }
 
         #[test]
@@ -640,17 +683,19 @@ mod tests {
             let (sink, _rx) = sink();
             let (views, (page_of_view, _woken)) = (Views::default(), view());
             let helper = stand_in(dir.path(), "cat > input\ntouch ended");
-            views.open_with(&helper, &Web::anonymous(), &page_of_view.door(), &page("https://steamcommunity.com/"), &sink).unwrap();
+            views.open_with(&helper, &Web::anonymous(), 0, &page_of_view.door(), &page("https://steamcommunity.com/"), &sink).unwrap();
             drop(views);
             until("the helper goes on after the sign-out", || dir.path().join("ended").exists());
             assert_eq!(page_of_view.seen().end, Some(End::Closed));
 
-            let dir = tempfile::tempdir().unwrap();
-            let (views, (lost, _woken)) = (Views::default(), view());
-            let helper = stand_in(dir.path(), "kill -ABRT $$");
-            views.open_with(&helper, &Web::anonymous(), &lost.door(), &page("https://steamcommunity.com/"), &sink).unwrap();
-            until("nobody says that the helper is lost", || lost.seen().end.is_some());
-            assert!(matches!(&lost.seen().end, Some(End::Failed(_))));
+            // One that never spoke of a page cannot do so on this computer.
+            for (says, spoke) in [("echo 'AT 1 0 0 1 https://steamcommunity.com/'\nkill -ABRT $$", true), ("kill -ABRT $$", false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let (views, (lost, _woken)) = (Views::default(), view());
+                views.open_with(&stand_in(dir.path(), says), &Web::anonymous(), 0, &lost.door(), &page("https://steamcommunity.com/"), &sink).unwrap();
+                until("nobody says that the helper is lost", || lost.seen().end.is_some());
+                assert!(matches!((&lost.seen().end, spoke), (Some(End::Failed(_)), true) | (Some(End::Unseen(_)), false)), "{says}");
+            }
         }
     }
 }

@@ -11,6 +11,7 @@
 use crate::app::SteamApp;
 use egui::{Align2, Color32, CornerRadius, Pos2, Sense, Stroke, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 use i18n::t;
+use model::parental::Feature;
 use model::{Persona, PersonaState};
 use std::sync::{Arc, Mutex, mpsc};
 #[cfg(windows)]
@@ -63,6 +64,8 @@ struct MenuData {
     online: usize,
     download: Option<String>,
     theme: Theme,
+    /// Parts of Steam that are closed for this account.
+    closed: Vec<Feature>,
 }
 
 /// Shared between the app and the menu window (which paints on its own).
@@ -224,7 +227,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
         let mut actions = Vec::new();
         let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut actions };
         let recent = app.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.recent_installed(cx, RECENT)).filter(|_| d.signed_in).unwrap_or_default();
-        let info = crate::tray_linux::MenuInfo { signed_in: d.signed_in, name: d.name, state: d.me.state, online: d.online, download: d.download, language: format!("{:?}", i18n::language()), recent };
+        let info = crate::tray_linux::MenuInfo { signed_in: d.signed_in, name: d.name, state: d.me.state, online: d.online, download: d.download, language: format!("{:?}", i18n::language()), recent, closed: d.closed };
         if let Some(l) = &mut app.tray.linux {
             l.set_info(info);
         }
@@ -310,6 +313,7 @@ fn snapshot(app: &SteamApp) -> MenuData {
             format!("{pct:.0}%")
         }),
         theme: app.prefs.theme.clone(),
+        closed: [Feature::Store, Feature::Friends, Feature::Profile].into_iter().filter(|part| app.state.closed(*part)).collect(),
     }
 }
 
@@ -330,7 +334,7 @@ fn contents(d: &MenuData, ui: &mut Ui, t: &Theme) -> Option<TrayCmd> {
             ui.label(w::text_semibold("Altess", 14.0, t.text));
         }
     });
-    if d.signed_in {
+    if d.signed_in && !d.closed.contains(&Feature::Friends) {
         ui.add_space(6.0);
         // Statuses in a 2×2 grid, with their full names.
         let states = [(PersonaState::Online, t.online), (PersonaState::Away, t.away), (PersonaState::Busy, t.danger), (PersonaState::Invisible, t.text_faint)];
@@ -366,6 +370,15 @@ fn contents(d: &MenuData, ui: &mut Ui, t: &Theme) -> Option<TrayCmd> {
         (icons::GEAR, t!("Settings"), TrayCmd::Page("settings")),
     ];
     for (icon, label, cmd) in items {
+        let part = match cmd {
+            TrayCmd::Page("store") => Some(Feature::Store),
+            TrayCmd::Friends => Some(Feature::Friends),
+            TrayCmd::Page("profile") => Some(Feature::Profile),
+            _ => None,
+        };
+        if part.is_some_and(|part| d.closed.contains(&part)) {
+            continue;
+        }
         let extra = match cmd {
             TrayCmd::Friends => (d.online > 0).then(|| t!("{n} online", n = d.online)),
             TrayCmd::Page("downloads") => d.download.clone(),

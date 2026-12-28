@@ -15,7 +15,7 @@ use model::{AppId, SteamId};
 use net::Connection;
 use proto::*;
 use sha1::{Digest, Sha1};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,28 +61,110 @@ pub fn library_of(install_dir: &Path) -> Option<PathBuf> {
     (named(common, "common") && named(steamapps, "steamapps")).then(|| steamapps.parent().map(Path::to_path_buf)).flatten()
 }
 
-/// Every item this account subscribes to for `app`.
-pub async fn subscribed(conn: &Connection, me: SteamId, app: AppId) -> Result<Vec<u64>, String> {
+/// An item that the account subscribes to, for the page of its game.
+#[derive(Debug, Clone, Default)]
+pub struct Subscribed {
+    pub entry: crate::hub::FileEntry,
+    /// When the account subscribed, in Unix seconds. 0 when Steam doesn't say.
+    pub since: u32,
+    /// The items that it needs, whether the account has them or not.
+    pub needs: Vec<u64>,
+    /// The game looks after it by itself, and Steam doesn't show it in its list.
+    pub by_game: bool,
+}
+
+/// What [`crate::Command::WorkshopChange`] does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Unsubscribe from these items.
+    Leave(Vec<u64>),
+    /// Subscribe to all items of a collection. `only`: every other subscription
+    /// of the game goes. `count`: how many items it has, for the message when
+    /// Steam refuses.
+    Collection { id: u64, count: usize, only: bool },
+}
+
+/// Every item this account subscribes to for `app` with the time it did (0 when
+/// Steam doesn't say), the newest first.
+pub async fn subscribed(conn: &Connection, me: SteamId, app: AppId) -> Result<Vec<(u64, u32)>, String> {
     let mut ids = Vec::new();
-    for page in 1..=20 {
+    // shortcut: 20,000 items at most, so that a wrong total can't ask for ever.
+    for page in 1..=200 {
         let req = CPublishedFileGetUserFilesRequest {
             steamid: Some(me),
             appid: Some(app),
             page: Some(page),
             numperpage: Some(100),
             r#type: Some("mysubscriptions".into()),
+            sortmethod: Some("subscriptiondate".into()),
             ids_only: Some(true),
             return_vote_data: Some(false),
             ..Default::default()
         };
         let r: CPublishedFileGetUserFilesResponse = conn.call("PublishedFile.GetUserFiles#1", &req).await.map_err(|e| e.to_string())?;
         let got = r.publishedfiledetails.len();
-        ids.extend(r.publishedfiledetails.iter().map(|d| d.publishedfileid()));
+        ids.extend(r.publishedfiledetails.iter().map(|d| (d.publishedfileid(), d.time_subscribed())));
         if got < 100 || ids.len() as u32 >= r.total() {
             break;
         }
     }
     Ok(ids)
+}
+
+/// Subscribe to a collection: [`Change::Collection`]. Steam does it in one step,
+/// so a connection that breaks can't leave half of it. Returns the items that
+/// came and those that went.
+pub async fn take_collection(conn: &Connection, me: SteamId, app: AppId, id: u64, only: bool) -> Result<(Vec<u64>, Vec<u64>), String> {
+    let before = subscribed(conn, me, app).await?;
+    let req = CPublishedFileSetSubscriptionListFromCollectionRequest { appid: Some(app), list_type: Some(1), publishedfileid: Some(id), add_only: Some(!only) };
+    let _: CPublishedFileSetSubscriptionListFromCollectionResponse = conn.call("PublishedFile.SetSubscriptionListFromCollection#1", &req).await.map_err(|e| e.to_string())?;
+    // It is done. Without this answer nobody knows what changed, and no files are deleted.
+    let after = subscribed(conn, me, app).await.unwrap_or_else(|_| before.clone());
+    let new = |from: &[(u64, u32)], to: &[(u64, u32)]| {
+        let from: HashSet<u64> = from.iter().map(|n| n.0).collect();
+        to.iter().map(|n| n.0).filter(|id| !from.contains(id)).collect()
+    };
+    Ok((new(&before, &after), new(&after, &before)))
+}
+
+/// What Steam says of these items, a hundred in each question.
+async fn details(conn: &Connection, ids: &[u64], language: i32) -> Result<Vec<PublishedFileDetails>, String> {
+    let mut all = Vec::new();
+    for ids in ids.chunks(100) {
+        let req = CPublishedFileGetDetailsRequest {
+            publishedfileids: ids.to_vec(),
+            includechildren: Some(true),
+            includetags: Some(true),
+            short_description: Some(true),
+            strip_description_bbcode: Some(true),
+            language: Some(language),
+            ..Default::default()
+        };
+        let r: CPublishedFileGetDetailsResponse = conn.call("PublishedFile.GetDetails#1", &req).await.map_err(|e| e.to_string())?;
+        all.extend(r.publishedfiledetails);
+    }
+    Ok(all)
+}
+
+/// The subscriptions of the account for `app`, the newest first, in words of `language`.
+pub async fn list(conn: &Connection, me: SteamId, app: AppId, language: &str) -> Result<Vec<Subscribed>, String> {
+    let now = subscribed(conn, me, app).await?;
+    let ids: Vec<u64> = now.iter().map(|n| n.0).collect();
+    let mut known: BTreeMap<u64, PublishedFileDetails> = details(conn, &ids, crate::hub::language_id(language)).await?.into_iter().map(|d| (d.publishedfileid(), d)).collect();
+    Ok(now.into_iter().map(|(id, since)| listed(id, since, &known.remove(&id).unwrap_or_default())).collect())
+}
+
+fn listed(id: u64, since: u32, d: &PublishedFileDetails) -> Subscribed {
+    /// k_EWorkshopFileTypeGameManagedItem
+    const GAME_MANAGED: u32 = 15;
+    // Steam may no longer say anything about an item that was taken away. The account still has it.
+    let entry = if d.result() == 1 { crate::hub::entry(d) } else { Default::default() };
+    Subscribed {
+        entry: crate::hub::FileEntry { id, ..entry },
+        since: if since > 0 { since } else { d.time_subscribed() },
+        needs: d.children.iter().map(|c| c.publishedfileid()).collect(),
+        by_game: d.file_type() == GAME_MANAGED,
+    }
 }
 
 /// One change at a time to a game's items in a library: each one reads the
@@ -126,18 +208,17 @@ pub async fn sync(
     items: Vec<u64>,
     options: SyncOptions,
 ) -> Result<Report, String> {
-    let ids = if items.is_empty() { subscribed(conn, me, app).await? } else { items };
+    let ids = if items.is_empty() { subscribed(conn, me, app).await?.into_iter().map(|n| n.0).collect() } else { items };
     let mut report = Report::default();
     if ids.is_empty() {
         return Ok(report);
     }
-    let req = CPublishedFileGetDetailsRequest { publishedfileids: ids, includechildren: Some(true), ..Default::default() };
-    let details: CPublishedFileGetDetailsResponse = conn.call("PublishedFile.GetDetails#1", &req).await.map_err(|e| e.to_string())?;
+    let details = details(conn, &ids, 0).await?;
     let ws = library.join("steamapps").join("workshop");
     let _turn = turn(library, app).lock_owned().await;
     let mut record = Record::load(&ws, app);
     let mut cdn: Option<Arc<depot::Cdn>> = None;
-    for d in details.publishedfiledetails.iter().filter(|d| d.result() == 1) {
+    for d in details.iter().filter(|d| d.result() == 1) {
         let id = d.publishedfileid();
         let title = d.title().to_string();
         let manifest = d.hcontent_file();
@@ -585,6 +666,154 @@ mod tests {
             assert_eq!(library_of(wp), Some(PathBuf::from(r"D:\Games\SteamLibrary")));
             assert_eq!(library_of(Path::new(r"C:\Games\Somewhere")), None);
         }
+    }
+
+    #[test]
+    fn a_subscription_has_what_the_page_of_a_game_shows() {
+        let child = |id| published_file_details::Child { publishedfileid: Some(id), ..Default::default() };
+        let d = PublishedFileDetails { result: Some(1), publishedfileid: Some(7), title: Some("A mod".into()), file_size: Some(9), time_subscribed: Some(20), children: vec![child(3), child(4)], ..Default::default() };
+        let one = listed(7, 0, &d);
+        assert_eq!((one.entry.id, one.entry.title.as_str(), one.entry.size, one.since, &one.needs[..], one.by_game), (7, "A mod", 9, 20, &[3, 4][..], false));
+        assert_eq!(listed(7, 30, &d).since, 30, "the list of the account knows best");
+        // Taken away, and nothing is said of it: the account has it still.
+        let gone = listed(8, 5, &PublishedFileDetails { result: Some(9), title: Some("?".into()), ..Default::default() });
+        assert_eq!((gone.entry.id, gone.entry.title.as_str(), gone.since), (8, "", 5));
+        assert!(listed(7, 0, &PublishedFileDetails { file_type: Some(15), ..d }).by_game);
+    }
+
+    /// What Steam's servers hold, and the changes they were asked for.
+    #[cfg(target_os = "linux")]
+    #[derive(Default)]
+    struct Servers {
+        list: Vec<(u64, u32)>,
+        refuse: bool,
+        asked: Vec<String>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Servers {
+        const COLLECTION: [u64; 2] = [1, 4];
+
+        fn answer(&mut self, method: &str, body: &[u8]) -> (i32, Vec<u8>) {
+            use prost::Message;
+            match method {
+                "PublishedFile.GetUserFiles#1" => {
+                    let item = |n: &(u64, u32)| PublishedFileDetails { publishedfileid: Some(n.0), time_subscribed: Some(n.1), ..Default::default() };
+                    return (1, CPublishedFileGetUserFilesResponse { total: Some(self.list.len() as u32), publishedfiledetails: self.list.iter().map(item).collect(), ..Default::default() }.encode_to_vec());
+                }
+                "PublishedFile.GetDetails#1" => return (1, Vec::new()),
+                "PublishedFile.Unsubscribe#1" => {
+                    let id = CPublishedFileUnsubscribeRequest::decode(body).unwrap().publishedfileid();
+                    self.asked.push(format!("leave {id}"));
+                    // Nobody knows item 9.
+                    if id == 9 {
+                        return (9, Vec::new());
+                    }
+                    self.list.retain(|n| n.0 != id);
+                }
+                "PublishedFile.SetSubscriptionListFromCollection#1" => {
+                    let ask = CPublishedFileSetSubscriptionListFromCollectionRequest::decode(body).unwrap();
+                    self.asked.push(format!("{} of {} in list {}, add only: {}", ask.publishedfileid(), ask.appid(), ask.list_type(), ask.add_only()));
+                    if self.refuse {
+                        return (2, Vec::new());
+                    }
+                    self.list.retain(|n| ask.add_only() || Self::COLLECTION.contains(&n.0));
+                    let new: Vec<u64> = Self::COLLECTION.into_iter().filter(|id| self.list.iter().all(|n| n.0 != *id)).collect();
+                    new.into_iter().for_each(|id| self.list.insert(0, (id, 100)));
+                }
+                m if m.starts_with("PublishedFile.") => self.asked.push(m.into()),
+                _ => {}
+            }
+            (1, Vec::new())
+        }
+    }
+
+    /// The commands of a page, up to Steam and to what is on the disk.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn subscriptions_change_at_steam_and_on_this_computer() {
+        use crate::{Command, Event};
+        use local::subscriptions::{Subscription, change, load};
+        use std::sync::Mutex;
+        use tokio::sync::mpsc;
+        const APP: AppId = 4_000_700_001;
+        const ME: SteamId = 76561197960265728 + 700_001;
+        let root = tempfile::tempdir().unwrap();
+        let (steam, ws) = (root.path().to_path_buf(), root.path().join("steamapps/workshop"));
+        std::fs::create_dir_all(steam.join("steamapps/common/Invented")).unwrap();
+        std::fs::write(steam.join(format!("steamapps/appmanifest_{APP}.acf")), format!("\"AppState\" {{ \"appid\" \"{APP}\" \"name\" \"Invented\" \"installdir\" \"Invented\" \"StateFlags\" \"4\" }}")).unwrap();
+        let mut record = Record { installed: BTreeMap::new() };
+        for id in 1..=3 {
+            record.installed.insert(id, Installed { size: 1, updated: 5, manifest: 7, subscribed_by: ME, legacy: false });
+            std::fs::create_dir_all(ws.join(format!("content/{APP}/{id}"))).unwrap();
+        }
+        record.save(&ws, APP).unwrap();
+        let sub = |id, since, disabled| Subscription { id, since, disabled };
+        change(&steam, 700_001, APP, |list| *list = vec![sub(2, 20, true), sub(1, 10, false)]).unwrap();
+        // While Steam runs on the computer of this test, the list stays as it is.
+        let free = !crate::launch::steam_or_host_running();
+        let listed = || load(&steam, 700_001, APP);
+        let files = || (1..=3).filter(|id| ws.join(format!("content/{APP}/{id}")).exists()).collect::<Vec<_>>();
+
+        let servers = Arc::new(Mutex::new(Servers { list: vec![(3, 30), (2, 20), (1, 10)], ..Default::default() }));
+        let (conn, mut sent) = Connection::loopback();
+        conn.set_session(1, 1);
+        let (_notes, notes) = mpsc::unbounded_channel();
+        let (server, answers) = (conn.clone(), servers.clone());
+        tokio::spawn(async move {
+            while let Some(bytes) = sent.recv().await {
+                let p = net::Packet::decode(&bytes).unwrap().unwrap();
+                let (code, body) = answers.lock().unwrap().answer(p.header.target_job_name(), &p.body);
+                if p.header.jobid_source.is_some() {
+                    let header = CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+                    server.receive(net::Packet { header, body, ..p });
+                }
+            }
+        });
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let (out, mut events) = mpsc::unbounded_channel();
+        let session = tokio::spawn(async move {
+            let sink: crate::Sink = Arc::new(move |e| _ = out.send(e));
+            let _ = crate::session::signed_in(Some((conn, notes)), inbox, sink, ME).await;
+        });
+        let mut ask = async |command| {
+            commands.send(command).unwrap();
+            let answer = async {
+                loop {
+                    match events.recv().await.expect("the session goes on") {
+                        Event::Subscriptions { result, .. } => return (result.unwrap().len(), 0, 0),
+                        Event::WorkshopChangeDone { on, off, failed, .. } => return (on, off, failed),
+                        _ => {}
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), answer).await.expect("an answer")
+        };
+        let asked = || std::mem::take(&mut servers.lock().unwrap().asked);
+
+        commands.send(Command::CloudSettings { steam_root: Some(steam.clone()), disabled: Vec::new() }).unwrap();
+        assert_eq!(ask(Command::LoadSubscriptions { app_id: APP, language: "english".into() }).await, (3, 0, 0));
+        if free {
+            assert_eq!(listed(), [sub(3, 30, false), sub(2, 20, true), sub(1, 10, false)], "a start without a connection has the new item too");
+        }
+
+        assert_eq!(ask(Command::WorkshopChange { app_id: APP, change: Change::Leave(vec![2, 9]) }).await, (0, 1, 1));
+        assert_eq!((asked(), files()), (vec!["leave 2".to_owned(), "leave 9".into()], vec![1, 3]));
+        if free {
+            assert_eq!(listed(), [sub(3, 30, false), sub(1, 10, false)]);
+        }
+
+        // A collection is one question, whatever it changes, and nothing goes when Steam refuses.
+        let collection = |only| Command::WorkshopChange { app_id: APP, change: Change::Collection { id: 77, count: 2, only } };
+        servers.lock().unwrap().refuse = true;
+        assert_eq!(ask(collection(true)).await, (0, 0, 2));
+        assert_eq!((asked(), files()), (vec![format!("77 of {APP} in list 1, add only: false")], vec![1, 3]));
+        servers.lock().unwrap().refuse = false;
+        assert_eq!(ask(collection(false)).await, (1, 0, 0));
+        assert_eq!((asked(), files()), (vec![format!("77 of {APP} in list 1, add only: true")], vec![1, 3]));
+        assert_eq!(ask(collection(true)).await, (0, 1, 0));
+        assert_eq!((asked().len(), files()), (1, vec![1]));
+        session.abort();
     }
 
     #[test]

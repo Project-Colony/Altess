@@ -3,17 +3,20 @@
 
 use client::Event;
 use model::{
-    ChatGroup, ChatGroupMember, ChatMessage, ChatRole, ChatRoleActions, ChatRoomChannel, GroupInviteInfo, GroupInviteLink, GroupInviteRef, GroupMessage,
+    ChatGroup, ChatGroupMember, ChatMessage, ChatRoomChannel, GroupInviteInfo, GroupInviteLink, GroupInviteRef, GroupMessage,
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
 mod account;
+mod parental;
 mod chat;
 mod cloud;
 mod extras;
 mod friends;
 mod game_page;
 pub mod groups;
+mod layouts;
+mod roles;
 mod profile_page;
 mod recordings;
 mod remote;
@@ -194,13 +197,13 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
     let my_acc = steam_id_to_account(me);
     let members = vec![
         ChatGroupMember { steam_id: me, account_id: my_acc, rank: 50, state: 2, time_kick_expire: 0, role_ids: vec![1] },
-        ChatGroupMember { steam_id: ferris, account_id: steam_id_to_account(ferris), rank: 40, state: 2, time_kick_expire: 0, role_ids: vec![2] },
-        ChatGroupMember { steam_id: nova, account_id: steam_id_to_account(nova), rank: 30, state: 2, time_kick_expire: 0, role_ids: vec![3] },
-        ChatGroupMember { steam_id: pixel, account_id: steam_id_to_account(pixel), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![4] },
-        ChatGroupMember { steam_id: quartz, account_id: steam_id_to_account(quartz), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![4] },
-        ChatGroupMember { steam_id: juniper, account_id: steam_id_to_account(juniper), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![4] },
+        ChatGroupMember { steam_id: ferris, account_id: steam_id_to_account(ferris), rank: 40, state: 2, time_kick_expire: 0, role_ids: vec![2, 1] },
+        ChatGroupMember { steam_id: nova, account_id: steam_id_to_account(nova), rank: 30, state: 2, time_kick_expire: 0, role_ids: vec![3, 1] },
+        ChatGroupMember { steam_id: pixel, account_id: steam_id_to_account(pixel), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![4, 1] },
+        ChatGroupMember { steam_id: quartz, account_id: steam_id_to_account(quartz), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![1] },
+        ChatGroupMember { steam_id: juniper, account_id: steam_id_to_account(juniper), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![1] },
     ];
-    let squad = ChatGroup {
+    let mut squad = ChatGroup {
         id: gid1,
         name: "Altess Co-op Squad".into(),
         tagline: "Weekend co-op nights & speedruns".into(),
@@ -240,18 +243,11 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
         active_voice_member_count: 3,
         my_rank: 50,
         my_role_ids: vec![1],
-        roles: vec![
-            ChatRole { role_id: 1, name: "Owner".into(), ordinal: 1 },
-            ChatRole { role_id: 2, name: "Officer".into(), ordinal: 2 },
-            ChatRole { role_id: 3, name: "Moderator".into(), ordinal: 3 },
-            ChatRole { role_id: 4, name: "Member".into(), ordinal: 4 },
-        ],
-        role_actions: vec![ChatRoleActions { role_id: 1, ..ChatRoleActions::all() }],
-        default_role_id: 4,
         time_joined: (now - 86_400) as u32,
         full_loaded: true,
         ..Default::default()
     };
+    roles::roles(&mut squad);
 
     let party = ChatGroup {
         id: gid2,
@@ -539,6 +535,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             cat("Language", true, &["English", "Spanish", "French", "German", "Russian", "Italian", "Chinese", "Japanese", "Korean", "Polish", "Portuguese", "Vietnamese"]),
         ]),
     });
+    out.push(Event::Subscriptions { app_id: 620, result: Ok(portal_subscriptions(now)) });
     // Your badges, reviews and groups (`--page=profile --arg=<id>/reviews`).
     let me = 76561197960265729;
     out.push(Event::ProfileEdit(Ok(demo_profile_edit())));
@@ -815,14 +812,20 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
     let mut demo_edit = demo_profile_edit();
     let mut people = friends::People::new(&initial);
     let mut community = groups::Community::new(&initial);
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut chats = roles::Groups::new(ME, &initial, now());
     // The group that has voice channels.
     let rooms = initial.iter().find_map(|e| if let Event::ChatGroups(groups) = e { groups.iter().find(|g| g.voice_channels().next().is_some()).map(|g| (g.id, g.rooms.clone())) } else { None });
-    for e in initial {
+    let mut limits = parental::Limits::new(std::env::args(), &initial);
+    // Before anything that they close.
+    limits.events().into_iter().for_each(|e| sink(e));
+    for e in initial.into_iter().filter(|e| !matches!(e, Event::Apps(_))) {
         sink(e);
     }
     // Calls are acted out, so that none opens a browser.
     sink(Event::Voice(model::voice::VoiceEvent::Ready(true)));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let again = tx.downgrade();
     rt.spawn(async move {
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
@@ -830,7 +833,9 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let (group, rooms) = rooms.unwrap_or_default();
         let mut voice = voice::Voice::new(me, group, rooms);
         let start = tokio::time::Instant::now();
-        let (web_window, web_views) = (client::web_window::Window::default(), client::web_view::Views::default());
+        let (mut web_window, mut web_views) = (client::web_window::Window::default(), client::web_view::Views::default());
+        let mut web = client::market::Web::anonymous();
+        web.me = me;
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let mut pcs = remote::Pcs::new(now());
         let mut shots = screenshots::Screenshots::new(now());
@@ -846,7 +851,17 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
             };
             let Some(cmd) = cmd else { break };
-            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).chain(account.answer(&cmd, now())).for_each(|e| sink(e));
+            if let Some(answer) = limits.answer(&cmd) {
+                // As in the engine: the pages of the website and what was put off.
+                if answer.iter().any(|e| matches!(e, Event::Parental(_))) {
+                    web_window = Default::default();
+                    web_views.renew();
+                    limits.guard.again().into_iter().for_each(|cmd| _ = again.upgrade().map(|tx| tx.send(cmd)));
+                }
+                answer.into_iter().for_each(|e| sink(e));
+                continue;
+            }
+            people.answer(&cmd).into_iter().chain(layouts::answer(&cmd)).chain(chat::events(&cmd, now())).chain(chats.answer(&cmd, now())).chain(account.answer(&cmd, now())).for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
                     ordinal += 1;
@@ -888,11 +903,11 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     });
                 }
                 Command::OpenWebPage(page) => {
-                    if web_window.open(&client::market::Web::anonymous(), &page, &sink).is_err() {
+                    if web_window.open(&web, limits.guard.closed(), &page, &sink).is_err() {
                         sink(Event::WebPageFailed(page.url));
                     }
                 }
-                Command::OpenWebView { door, page } => web_views.open(&client::market::Web::anonymous(), &door, &page, &sink),
+                Command::OpenWebView { door, page } => web_views.open(&web, limits.guard.closed(), &door, &page, &sink),
                 Command::Screenshots(request) => sink(shots.answer(request)),
                 Command::Recordings(request) => {
                     let sink = sink.clone();
@@ -923,6 +938,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         server_msg: None,
                         reactions: Vec::new(),
                         mentioned_me: false,
+                        named_me: false,
                         media: parsed.media,
                     }));
                 }
@@ -1047,6 +1063,35 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         }
     });
     client::Client::from_sender(tx)
+}
+
+/// Items of Portal 2's Workshop, for the page in its properties. One needs an
+/// item that the account doesn't have.
+fn portal_subscriptions(now: u64) -> Vec<client::workshop::Subscribed> {
+    let item = |id: u64, title: &str, tags: &[&str], needs: &[u64], app: u32, days: u64| client::workshop::Subscribed {
+        entry: client::hub::FileEntry {
+            id,
+            app_id: 620,
+            title: title.into(),
+            preview: Some(model::art::header(app)),
+            description: "Two chambers, one laser and a cube that does not want to be moved. For one player".into(),
+            size: (id % 7 + 1) * 11 << 20,
+            updated: now - days * 86_400,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        },
+        since: (now - (2000 - id) * 86_400) as u32,
+        needs: needs.to_vec(),
+        by_game: false,
+    };
+    vec![
+        item(1006, "The Long Way Down", &["Singleplayer"], &[1001, 1999], 400, 3),
+        item(1005, "Gel and Sunlight", &["Singleplayer", "Custom Visuals"], &[], 620, 12),
+        item(1004, "Two Doors, One Button", &["Cooperative"], &[1002], 413150, 40),
+        item(1003, "Aperture Offices at Night", &["Singleplayer", "Custom Textures"], &[1001], 1145360, 41),
+        item(1002, "Better Test Elements", &["Custom Elements"], &[], 292030, 90),
+        item(1001, "Old Aperture Textures", &["Custom Textures"], &[], 570, 200),
+    ]
 }
 
 #[cfg(test)]

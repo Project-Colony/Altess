@@ -4,6 +4,7 @@
 use super::*;
 use egui::Order;
 use store::query::Filters;
+use store::search::Search;
 
 pub(super) const HEIGHT: f32 = 46.0;
 /// The field with the button behind it.
@@ -44,6 +45,76 @@ const GENRES: [(f32, &[u32]); 7] = [
     (852.0, &[701, 699, 1100687]),
     (1033.0, &[1667, 3942, 1755]),
 ];
+
+/// The address on Steam's website of the page with this argument. The front page
+/// stands for lists that have no address of their own.
+pub(crate) fn address(arg: Option<&str>, me: model::SteamId) -> String {
+    let arg = arg.unwrap_or_default();
+    let (kind, about) = arg.split_once(':').unwrap_or((arg, ""));
+    let search = |name: &str| crate::links::with_query("https://store.steampowered.com/search/", &[(name, about)]);
+    let path = match (kind, about) {
+        ("app", id) => format!("app/{id}/"),
+        (id, "") if id.parse::<AppId>().is_ok() => format!("app/{id}/"),
+        ("section", "specials") => "specials".into(),
+        ("section", "top_sellers") => "charts/topselling".into(),
+        ("section", "new_releases") => "explore/new/".into(),
+        ("section", "coming_soon") => "explore/upcoming/".into(),
+        ("search", _) => return search("term"),
+        ("developer" | "publisher" | "franchise", _) => return search(kind),
+        ("results", query) => format!("search/?{query}"),
+        ("tag", _) => return search("tags"),
+        ("browse", _) => "search/".into(),
+        ("points", "") => "points/shop".into(),
+        ("points", id) => format!("points/shop/app/{id}"),
+        ("wishlist", _) => format!("wishlist/profiles/{me}/"),
+        ("cart", _) => "cart/".into(),
+        // The website has no address of its own for the daily players.
+        ("charts", path) => format!("charts/{}", path.trim_end_matches("/daily")),
+        _ if arg.starts_with("discovery") => "explore/".into(),
+        _ if arg.starts_with("wishlist/") => format!("wishlist/profiles/{}/", &arg["wishlist/".len()..]),
+        _ => String::new(),
+    };
+    format!("https://store.steampowered.com/{path}")
+}
+
+/// The other way round: the argument for an address of the store. `None`: only
+/// Steam has that page.
+pub(crate) fn arg_of_url(url: &reqwest::Url, me: model::SteamId) -> Option<Option<String>> {
+    let path: Vec<&str> = url.path_segments()?.filter(|part| !part.is_empty()).collect();
+    let arg = match path[..] {
+        [] => return Some(None),
+        // The question for the age comes before the page of the game.
+        ["app", id, ..] | ["agecheck", "app", id, ..] => format!("app:{}", id.parse::<AppId>().ok()?),
+        ["specials"] => "section:specials".into(),
+        ["explore"] => "discovery".into(),
+        ["explore", "new"] => "section:new_releases".into(),
+        ["explore", "upcoming"] => "section:coming_soon".into(),
+        ["wishlist"] => "wishlist".into(),
+        ["wishlist", "profiles", id] if me != 0 && id == me.to_string() => "wishlist".into(),
+        ["wishlist", "profiles", id] => format!("wishlist/{}", id.parse::<model::SteamId>().ok()?),
+        ["cart"] => "cart".into(),
+        ["points"] | ["points", "shop"] => "points".into(),
+        ["points", "shop", "app", id] => format!("points:{}", id.parse::<AppId>().ok()?),
+        ["charts", ref chart @ ..] if crate::links::steam_pages() => format!("charts:{}", store::charts::Chart::from_path(&chart.join("/"))?.path()),
+        ["search"] => {
+            // These name the language, where the link was and how far somebody has read.
+            let asked = url.query_pairs().filter(|(name, value)| !value.is_empty() && !["snr", "l", "cc", "ndl", "page"].contains(&&**name));
+            let asked: Vec<_> = asked.map(|(name, value)| (name.into_owned(), value.into_owned())).collect();
+            let known = |(name, value): &(String, String)| Search::from_params([(name, value)]).params() == [(name.as_str(), value.clone())];
+            match &asked[..] {
+                [] => "browse".into(),
+                [(name, text)] if name == "term" => format!("search:{text}"),
+                [(kind, name)] if matches!(&**kind, "developer" | "publisher" | "franchise") => format!("{kind}:{name}"),
+                [(name, tag)] if name == "tags" && tag.parse::<u32>().is_ok() => format!("tag:{tag}"),
+                // Only the Steam interface has filters beside the results.
+                _ if crate::links::steam_pages() && asked.iter().all(known) => format!("results:{}", search::query(&Search::from_params(asked))),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(Some(arg))
+}
 
 impl Store {
     pub(super) fn steam_bar(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {

@@ -12,7 +12,7 @@ use egui::{
 // ---------- focus ----------
 
 /// Give a text field keyboard focus on the frame it appears (when `want`),
-/// and not again while it stays on screen.
+/// and not again while it stays on screen. True on that frame.
 ///
 /// Never call `request_focus` on every frame, or until the field reports
 /// focus: each call makes egui-winit recreate the X11 input context, winit
@@ -20,7 +20,7 @@ use egui::{
 /// that loop, and the field asks again. winit then never reads X events again,
 /// so on X11 the window ignores input and the window manager's ping ("not
 /// responding").
-pub fn autofocus(r: &Response, want: bool) {
+pub fn autofocus(r: &Response, want: bool) -> bool {
     let key = r.id.with("autofocus-seen");
     let pass = r.ctx.cumulative_pass_nr();
     let last = r.ctx.data_mut(|d| {
@@ -30,9 +30,11 @@ pub fn autofocus(r: &Response, want: bool) {
     });
     // Shown on the previous pass too: it has been on screen, leave focus alone.
     let shown_before = last.is_some_and(|l| l + 1 >= pass);
-    if want && !shown_before {
+    let ask = want && !shown_before;
+    if ask {
         r.request_focus();
     }
+    ask
 }
 
 // ---------- text ----------

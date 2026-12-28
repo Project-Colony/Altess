@@ -14,6 +14,7 @@ pub mod compat;
 pub mod recordings;
 pub mod screenshots;
 pub mod steam_settings;
+pub mod subscriptions;
 
 pub use adopt::{adopt_settings, data_part};
 use model::{AppId, InstallState, InstalledGame, LocalAccount};

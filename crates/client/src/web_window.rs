@@ -41,6 +41,12 @@ pub fn is_steam_page(url: &reqwest::Url) -> bool {
     HOSTS.contains(&url.host_str().unwrap_or_default()) && matches!(url.scheme(), "https" | "http") && url.port().is_none() && url.username().is_empty() && url.password().is_none()
 }
 
+/// Whether a payment begins on this page or below it.
+pub fn is_payment(url: &reqwest::Url) -> bool {
+    let page = format!("{}{}", url.host_str().unwrap_or_default(), url.path());
+    PAYING.iter().any(|first| page.strip_prefix(first).is_some_and(|more| more.is_empty() || more.starts_with('/')))
+}
+
 struct Helper {
     pid: u32,
     input: ChildStdin,
@@ -57,14 +63,18 @@ pub struct Window(Arc<Mutex<Option<Helper>>>);
 impl Window {
     /// Show `page`, in the window that is open if there is one. A helper that
     /// starts and cannot show the page says so later, with [`Event::WebPageFailed`].
-    pub fn open(&self, web: &Web, page: &WebPage, sink: &Sink) -> Result<(), String> {
+    /// `closed`: what the limits of the account close, see [`Parental::closed`].
+    /// It has to be the same for as long as the window is open.
+    ///
+    /// [`Parental::closed`]: model::parental::Parental::closed
+    pub fn open(&self, web: &Web, closed: u32, page: &WebPage, sink: &Sink) -> Result<(), String> {
         if !cfg!(target_os = "linux") {
             return Err("only on Linux".into());
         }
-        self.open_with(&helper_bin().ok_or("altess-html-helper is missing")?, web, page, sink)
+        self.open_with(&helper_bin().ok_or("altess-html-helper is missing")?, web, closed, page, sink)
     }
 
-    fn open_with(&self, helper: &Path, web: &Web, page: &WebPage, sink: &Sink) -> Result<(), String> {
+    fn open_with(&self, helper: &Path, web: &Web, closed: u32, page: &WebPage, sink: &Sink) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
         let load = load(page, &HOSTS);
         if let Some(open) = slot.as_mut() {
@@ -76,9 +86,8 @@ impl Window {
                 return Ok(());
             }
         }
-        let hosts: String = HOSTS.iter().chain([&SIGN_IN]).map(|host| format!("HOST {host}\n")).collect();
         let paying: String = PAYING.iter().map(|page| format!("PAYING {page}\n")).collect();
-        let first = hosts + &paying + &cookies(web, &HOSTS, true) + &load;
+        let first = hosts(&HOSTS, closed, web.me) + &paying + &cookies(web, &HOSTS, true) + &load;
 
         let mut child = Command::new(helper)
             .arg("--pages")
@@ -92,10 +101,12 @@ impl Window {
         let mut helper = Helper { pid, input, waiting: waiting.clone() };
         let (window, sink) = (Arc::downgrade(&self.0), sink.clone());
         std::thread::spawn(move || {
+            let mut used = false;
             for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
                 let (verb, about) = line.split_once(' ').unwrap_or((&line, ""));
                 match verb {
                     "SHOWN" | "FAILED" => {
+                        used |= verb == "SHOWN";
                         // A page takes the place of those asked for before it.
                         let mut waiting = waiting.lock().unwrap();
                         if let Some(last) = waiting.iter().rposition(|url| url == about) {
@@ -117,6 +128,9 @@ impl Window {
                     *slot = None;
                 }
                 waiting.lock().unwrap().drain(..).for_each(|url| sink(Event::WebPageFailed(url)));
+                if used {
+                    sink(Event::WebWindowClosed);
+                }
             }
             let _ = child.wait();
         });
@@ -125,6 +139,11 @@ impl Window {
         *slot = Some(helper);
         Ok(())
     }
+}
+
+/// The lines that say which pages a helper may show.
+pub(crate) fn hosts(names: &[&str], closed: u32, me: model::SteamId) -> String {
+    names.iter().chain([&SIGN_IN]).map(|host| format!("HOST {host}\n")).collect::<String>() + &format!("LIMITS {closed} {me}\n")
 }
 
 /// The lines that show a page.
@@ -141,16 +160,26 @@ pub(crate) fn cookies(web: &Web, hosts: &[&str], first: bool) -> String {
         if first {
             lines += &format!("COOKIE {host} sessionid {}\n", web.session_id);
         }
+        if !web.parental.is_empty() {
+            lines += &format!("COOKIE {host} steamparental {}\n", web.parental);
+        }
     }
     lines
 }
 
 /// The helper is shipped beside the app. In dev both are in target/<profile>/.
 pub(crate) fn helper_bin() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(stand_in) = STAND_IN.with_borrow(Clone::clone) {
+        return Some(stand_in);
+    }
     let named = std::env::var_os("ALTESS_HTML_HELPER").map(PathBuf::from);
     let beside = || Some(std::env::current_exe().ok()?.parent()?.join("altess-html-helper"));
     named.filter(|p| p.is_file()).or_else(|| beside().filter(|p| p.is_file()))
 }
+
+#[cfg(test)]
+thread_local!(pub(crate) static STAND_IN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) });
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -174,6 +203,17 @@ pub(crate) mod tests {
             "https://login.steampowered.com/",
         ] {
             assert!(!shown(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_payment_begins_where_the_helper_says() {
+        let pays = |url: &str| is_payment(&url.parse().unwrap());
+        for page in ["https://store.steampowered.com/cart", "https://store.steampowered.com/cart/?snr=1", "https://store.steampowered.com/checkout/", "https://store.steampowered.com/steamaccount/addfunds#x", "https://checkout.steampowered.com/checkout/?purchasetype=self"] {
+            assert!(pays(page), "{page}");
+        }
+        for page in ["https://store.steampowered.com/", "https://store.steampowered.com/carts", "https://store.steampowered.com/account/", "https://steamcommunity.com/cart", "https://store.steampowered.com/app/620/cart"] {
+            assert!(!pays(page), "{page}");
         }
     }
 
@@ -210,12 +250,12 @@ pub(crate) mod tests {
         let web = Web { login: "765%7C%7Csecret-token".into(), session_id: "secret-session".into(), ..Web::anonymous() };
 
         let window = Window::default();
-        window.open_with(&helper, &web, &page("https://steamcommunity.com/market/"), &sink).unwrap();
+        window.open_with(&helper, &web, 6, &page("https://steamcommunity.com/market/"), &sink).unwrap();
         assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebLink(url)) if url == "https://example.com/a b"));
         assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::MaybePaid)));
         // The second page goes to the same helper.
         let second = WebPage { language: "german", code: "de", words: "Zurück\tVor".into(), ..page("https://help.steampowered.com/") };
-        window.open_with(Path::new("/nonexistent"), &web, &second, &sink).unwrap();
+        window.open_with(Path::new("/nonexistent"), &web, 6, &second, &sink).unwrap();
         drop(window);
         let ended = std::time::Instant::now() + WAIT;
         while !dir.path().join("ended").exists() {
@@ -231,7 +271,7 @@ pub(crate) mod tests {
             assert_eq!(input.matches(&format!("COOKIE {host} steamLoginSecure 765%7C%7Csecret-token\n")).count(), 2, "{host}");
             assert_eq!(input.matches(&format!("COOKIE {host} sessionid secret-session\n")).count(), 1, "{host}");
         }
-        assert!(input.contains("HOST login.steampowered.com\n") && !input.contains("COOKIE login"));
+        assert!(input.contains("HOST login.steampowered.com\nLIMITS 6 0\n") && !input.contains("COOKIE login"));
         assert!(input.contains("PAYING store.steampowered.com/cart\n") && input.contains("PAYING checkout.steampowered.com\n"));
         assert!(input.contains("LANGUAGES fr en\nWORDS Précédent\tSuivant\nLOAD https://steamcommunity.com/market/\n"));
         assert!(input.contains("COOKIE steamcommunity.com Steam_Language german\n"));
@@ -239,7 +279,8 @@ pub(crate) mod tests {
         assert!(rx.try_recv().is_err(), "nothing has failed when Altess closes the window itself");
     }
 
-    /// The helper is told about three pages and says `says` before it dies.
+    /// The helper is told about three pages and says `says` before it dies. The pages
+    /// that failed, and "closed" when the window had shown one.
     #[cfg(unix)]
     fn failed_of_three(says: &str) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
@@ -247,14 +288,17 @@ pub(crate) mod tests {
         let (sink, rx) = sink();
         let window = Window::default();
         for n in 1..=3 {
-            window.open_with(&helper, &Web::anonymous(), &page(&format!("https://steamcommunity.com/{n}")), &sink).unwrap();
+            window.open_with(&helper, &Web::anonymous(), 0, &page(&format!("https://steamcommunity.com/{n}")), &sink).unwrap();
         }
         let mut failed = Vec::new();
         // The last sender goes with the thread that reads what the helper says.
         drop(sink);
         while let Ok(event) = rx.recv_timeout(WAIT) {
-            let Event::WebPageFailed(url) = event else { panic!("{event:?}") };
-            failed.push(url.trim_start_matches("https://steamcommunity.com/").to_string());
+            failed.push(match event {
+                Event::WebPageFailed(url) => url.trim_start_matches("https://steamcommunity.com/").to_string(),
+                Event::WebWindowClosed => "closed".into(),
+                event => panic!("{event:?}"),
+            });
         }
         failed
     }
@@ -262,11 +306,11 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn pages_that_were_not_shown_come_back() {
-        assert!(Window::default().open_with(Path::new("/nonexistent"), &Web::anonymous(), &page("https://steamcommunity.com/"), &sink().0).is_err());
+        assert!(Window::default().open_with(Path::new("/nonexistent"), &Web::anonymous(), 0, &page("https://steamcommunity.com/"), &sink().0).is_err());
         assert_eq!(failed_of_three("echo CLOSED"), ["1", "2", "3"], "WebKit is missing");
         assert_eq!(failed_of_three("kill -ABRT $$"), ["1", "2", "3"], "WebKit cannot start its processes");
-        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/2'\nkill -ABRT $$"), ["3"], "the second took the place of the first");
-        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/3'\nkill -ABRT $$"), [""; 0]);
+        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/2'\nkill -ABRT $$"), ["3", "closed"], "the second took the place of the first");
+        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/3'\nkill -ABRT $$"), ["closed"]);
         assert_eq!(failed_of_three("echo 'FAILED https://steamcommunity.com/3'\necho CLOSED"), ["3"]);
     }
 }

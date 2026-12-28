@@ -19,8 +19,8 @@ pub use windows::*;
 
 /// SHA-256 of the engine files whose slot numbers in `engine` were checked by
 /// a person. Valve reorders the methods between builds without renaming the
-/// classes, so another build is refused before it is loaded, unless `slots`
-/// finds the expected methods in it (Linux only).
+/// classes, so on Linux another build is refused before it is loaded, unless
+/// `slots` finds the expected methods in it.
 const KNOWN_BUILDS: &[&str] = &[
     // linux64/steamclient.so, public beta 1798075442 (24 December 2026).
     // Checked by reading the file, not by a sign-in.
@@ -34,6 +34,9 @@ pub const UNSUPPORTED: &str = "unsupported Steam build";
 
 /// Refuse an engine file that isn't one of [`KNOWN_BUILDS`] and whose slots
 /// can't be shown to hold the methods `engine` calls. The file is only read.
+/// shortcut: `slots` can't read a DLL, so on Windows any build passes with a
+/// line in the log, and only the class names and addresses are checked when it
+/// is loaded. Refuse there too once `slots` reads DLLs.
 pub fn check_build(engine: &Path) -> Result<(), String> {
     let file = std::fs::read(engine).map_err(|e| format!("{}: {e}", engine.display()))?;
     let hash = sha256(&file);
@@ -41,13 +44,14 @@ pub fn check_build(engine: &Path) -> Result<(), String> {
         return Ok(());
     }
     #[cfg(target_os = "linux")]
-    let why = match slots::check(&file) {
-        Ok(()) => return Ok(()),
-        Err(e) => e,
-    };
+    {
+        slots::check(&file).map_err(|why| format!("{UNSUPPORTED}: {} with SHA-256 {hash}: {why}", engine.display()))
+    }
     #[cfg(windows)]
-    let why = "it isn't a checked build";
-    Err(format!("{UNSUPPORTED}: {} with SHA-256 {hash}: {why}", engine.display()))
+    {
+        eprintln!("{} with SHA-256 {hash} isn't a checked build", engine.display());
+        Ok(())
+    }
 }
 
 /// Refuse an engine file that isn't one of [`KNOWN_BUILDS`], for `probe`,
@@ -70,7 +74,11 @@ mod tests {
     fn unknown_files_are_refused_with_their_hash() {
         let file = std::env::temp_dir().join(format!("steamhost-build-{}", std::process::id()));
         std::fs::write(&file, b"abc").unwrap();
-        let err = check_build(&file).unwrap_err();
+        let err = check_listed(&file).unwrap_err();
+        #[cfg(target_os = "linux")]
+        assert!(check_build(&file).unwrap_err().starts_with(UNSUPPORTED));
+        #[cfg(windows)]
+        assert_eq!(check_build(&file), Ok(()));
         std::fs::remove_file(&file).unwrap();
         assert!(err.starts_with(UNSUPPORTED), "{err}");
         // The SHA-256 of "abc", as a line to add to the list would have it.

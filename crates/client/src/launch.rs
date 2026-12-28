@@ -664,17 +664,24 @@ pub fn spawn(app: &OwnedApp, install_dir: &Path, args: &LaunchArgs, overlay: Opt
 }
 
 /// Environment variables controlling Steam Input and controller bridging for
-/// a launch with our `steamclient`.
+/// a launch with our `steamclient`. `virtual_pads`: the game sees the virtual
+/// pads of Altess, which have the player's dead zones and button order already.
+/// An Xbox pad that has no virtual one beside them then keeps its raw sticks.
 pub(crate) fn steam_input_env_vars(
     app_override: u8,
     settings: &crate::pads::ControllerSettings,
     pads: Option<&str>,
+    virtual_pads: bool,
 ) -> Vec<(&'static str, String)> {
     let decision = crate::pads::resolve_steam_input(app_override, &settings.families);
+    let mut calibration = settings.calibration;
+    if virtual_pads {
+        calibration = crate::pads::PadCalibration { left_deadzone: 0.0, right_deadzone: 0.0, trigger_threshold: 0.0, nintendo_layout: false, ..calibration };
+    }
     let mut env = vec![
         (crate::pads::ENV_STEAM_INPUT, if decision.enabled { "1" } else { "0" }.to_string()),
         (crate::pads::ENV_INPUT_FAMILIES, format!("0x{:x}", decision.families_mask)),
-        (crate::pads::ENV_INPUT_CALIBRATION, settings.calibration.encode()),
+        (crate::pads::ENV_INPUT_CALIBRATION, calibration.encode()),
     ];
     if decision.enabled
         && decision.use_shm_bridge
@@ -686,8 +693,8 @@ pub(crate) fn steam_input_env_vars(
 }
 
 /// Pass Altess's SDL3 controller mappings (`SDL_GAMECONTROLLERCONFIG`) and,
-/// when an external OS virtual Xbox 360 pad is translating non-Xbox controllers,
-/// suppress raw physical non-Xbox VID:PIDs in SDL games (`SDL_GAMECONTROLLER_IGNORE_DEVICES`)
+/// when an external OS virtual Xbox 360 pad is translating controllers,
+/// suppress the raw physical VID:PIDs of those in SDL games (`SDL_GAMECONTROLLER_IGNORE_DEVICES`)
 /// to prevent double input without any DLL injection.
 fn apply_sdl_controller_env(cmd: &mut Command, ignore_translated_physical: bool) {
     let summary = crate::pads::connected_summary();
@@ -703,12 +710,13 @@ fn apply_sdl_controller_env(cmd: &mut Command, ignore_translated_physical: bool)
         }
         cmd.env("SDL_GAMECONTROLLERCONFIG", lines.join("\n"));
     }
-    if ignore_translated_physical && !summary.non_xbox_vid_pids.is_empty() {
+    let xbox: &[_] = if crate::pads::vpad_include_xbox() { &summary.xbox_vid_pids } else { &[] };
+    if ignore_translated_physical && !(summary.non_xbox_vid_pids.is_empty() && xbox.is_empty()) {
         let mut entries: Vec<String> = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES")
             .ok()
             .map(|s| s.split(',').map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
             .unwrap_or_default();
-        for (vid, pid) in &summary.non_xbox_vid_pids {
+        for (vid, pid) in summary.non_xbox_vid_pids.iter().chain(xbox) {
             let item = format!("0x{vid:04X}/0x{pid:04X}");
             if !entries.iter().any(|e| e.eq_ignore_ascii_case(&item)) {
                 entries.push(item);
@@ -741,7 +749,7 @@ pub fn spawn_with_steamclient(app: &OwnedApp, install_dir: &Path, args: &LaunchA
     apply_hotkey_env(&mut cmd);
     let ctrl_override = crate::pads::effective_controller_override(app.app_id, args.controller);
     let ctrl_settings = crate::pads::settings();
-    for (k, v) in steam_input_env_vars(ctrl_override, &ctrl_settings, pads) {
+    for (k, v) in steam_input_env_vars(ctrl_override, &ctrl_settings, pads, ignore_physical_pads) {
         cmd.env(k, v);
     }
     if let Some(log) = std::env::var_os("ALTESS_STEAMCLIENT_LOG") {
@@ -784,6 +792,15 @@ pub fn spawn_with_steamclient(app: &OwnedApp, install_dir: &Path, args: &LaunchA
 /// batch files and programs that need admin rights start through the shell,
 /// which gives no process to wait for (`None`).
 pub fn spawn_non_steam(exe: &str, args: &str, start_dir: &str, steam_app_id: Option<u32>, proton: Option<&str>) -> Result<Option<Child>, String> {
+    crate::parental::may_start_other()?;
+    let child = spawn_program(exe, args, start_dir, steam_app_id, proton)?;
+    if let Some(child) = &child {
+        crate::parental::other_started(child.id());
+    }
+    Ok(child)
+}
+
+fn spawn_program(exe: &str, args: &str, start_dir: &str, steam_app_id: Option<u32>, proton: Option<&str>) -> Result<Option<Child>, String> {
     let exe = PathBuf::from(exe.trim().trim_matches('"'));
     if !exe.exists() {
         return Err(format!("{} doesn't exist", exe.display()));
@@ -1022,6 +1039,11 @@ fn shell_words(s: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_alive(pid: u32) -> bool {
+    win::is_alive(pid)
 }
 
 /// Kill a process and everything it started.
@@ -1517,7 +1539,7 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
     }
     started();
     if ours {
-        close_steam_when_idle(exe);
+        close_steam_when_idle(exe, || true);
     }
     while app_running(app_id) {
         std::thread::sleep(Duration::from_millis(250));
@@ -1597,19 +1619,26 @@ impl Idle {
 
 /// In the background: close the Steam running now once no game has run for a
 /// while. `-shutdown` lets it finish its cloud sync first, like its own Exit.
-///
-/// shortcut: ends with Altess. A Steam whose game closed less than
-/// [`STEAM_IDLE`] before that stays open; close it on exit if that is a bother.
-fn close_steam_when_idle(exe: PathBuf) {
+/// When Altess closes before that, [`leave_steam_to_close`] goes on with it.
+/// It ends early when `mine` says that somebody else does it now.
+fn close_steam_when_idle(exe: PathBuf, mine: impl Fn() -> bool + Send + 'static) {
     let Some(pid) = steam_pid() else { return };
     if std::mem::replace(&mut OUR_STEAM.lock().unwrap().watched, true) {
         return;
     }
     std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        crate::background_steam::step_back();
+        #[cfg(target_os = "linux")]
+        let mut rounds = crate::background_steam::Rounds::default();
         let mut idle = Idle::default();
         // Closed or restarted by the player: it's theirs now.
-        while steam_pid() == Some(pid) {
+        while steam_pid() == Some(pid) && mine() {
             let playing = steam_plays();
+            #[cfg(target_os = "linux")]
+            if rounds.due(playing, Instant::now()) {
+                crate::background_steam::put_away(pid);
+            }
             let mut s = OUR_STEAM.lock().unwrap();
             if s.kept == Some(pid) {
                 break;
@@ -1631,8 +1660,55 @@ fn close_steam_when_idle(exe: PathBuf) {
     });
 }
 
-/// Only there for a game (anti-cheat, Steam DRM): no windows, and its web
-/// layer kept small (about 500 MB in all with Teardown running).
+/// The argument, followed by the process of Steam, with which another Altess
+/// does nothing but close that Steam after its game.
+pub const AFTER_GAME: &str = "--after-game";
+
+/// Where Altess writes which Steam it left to another process. Whoever finds
+/// the file gone has nothing to do any more.
+fn left_steam() -> PathBuf {
+    crate::store::config_dir().join("steam-after-game")
+}
+
+fn left_to_close(file: &Path) -> Option<u32> {
+    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
+/// Altess is open again: it closes the Steam that an earlier one left behind,
+/// because only it knows about the next game. The other process ends.
+pub fn take_steam_back() {
+    let left = left_to_close(&left_steam());
+    let _ = std::fs::remove_file(left_steam());
+    if let Some(exe) = steam_exe().filter(|_| left.is_some() && left == steam_pid()) {
+        close_steam_when_idle(exe, || true);
+    }
+}
+
+/// Altess closes. If the Steam that it started for a game is still open, another
+/// process of Altess, without a window, stays until the game is over.
+pub fn leave_steam_to_close() {
+    let waits = OUR_STEAM.lock().unwrap().watched;
+    let (true, Some(pid), Ok(altess)) = (waits, steam_pid(), std::env::current_exe()) else { return };
+    let written = crate::store::write_private(&left_steam(), pid.to_string().as_bytes());
+    if let Err(e) = written.and_then(|()| quiet(Command::new(altess).arg(AFTER_GAME).arg(pid.to_string())).spawn()) {
+        tracing::warn!("the official Steam client stays open: {e}");
+    }
+}
+
+/// What the process of [`leave_steam_to_close`] does.
+pub fn close_steam_after_game(pid: u32) {
+    // Another Steam than the one that was meant is left alone.
+    if let Some(exe) = steam_exe().filter(|_| steam_pid() == Some(pid)) {
+        close_steam_when_idle(exe, move || left_to_close(&left_steam()) == Some(pid));
+        while OUR_STEAM.lock().unwrap().watched {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// Only there for a game (anti-cheat, Steam DRM): no windows, and less for its
+/// web pages to do. Steam no longer passes `-cef-single-process` on to them on
+/// Linux, see `background_steam`.
 const LEAN: [&str; 6] = ["-silent", "-nofriendsui", "-nochatui", "-cef-single-process", "-cef-disable-gpu", "-cef-disable-gpu-compositing"];
 
 fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str]) -> Result<(), String> {
@@ -1640,7 +1716,11 @@ fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str]) -> Re
         Some(account) => tracing::info!("starting the official Steam client in the background, signed in as {account}"),
         None => tracing::info!("starting the official Steam client in the background (it doesn't remember this account)"),
     }
-    quiet(Command::new(exe).args(options)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
+    #[cfg(target_os = "linux")]
+    let mut cmd = if options == LEAN { crate::background_steam::command(exe) } else { Command::new(exe) };
+    #[cfg(not(target_os = "linux"))]
+    let mut cmd = Command::new(exe);
+    quiet(cmd.args(options)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
     if !wait_until(Duration::from_secs(90), steam_running) {
         return Err("Steam didn't start. Open Steam yourself, then press Play again.".into());
     }
@@ -1829,7 +1909,7 @@ fn official_steam_open() -> bool {
 /// Something runs that keeps Steam's files in memory and writes them back: the
 /// official client or the headless host. A client in a sandbox (Flatpak) leaves
 /// its pid file in a home of its own, so the names of the processes count too.
-pub(crate) fn steam_or_host_running() -> bool {
+pub fn steam_or_host_running() -> bool {
     #[cfg(windows)]
     return steam_settings_locked().is_some();
     #[cfg(not(windows))]
@@ -2662,7 +2742,7 @@ impl Drop for HostRegistry {
 }
 
 /// Steam's output isn't ours to show.
-fn quiet(cmd: &mut Command) -> &mut Command {
+pub(crate) fn quiet(cmd: &mut Command) -> &mut Command {
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
 }
 
@@ -5018,13 +5098,13 @@ mod tests {
     fn steam_input_env_wires_per_game_override_and_global_toggles() {
         let mut cfg = crate::pads::ControllerSettings::default();
         // Disabled per game (2): ALTESS_STEAM_INPUT=0 and ALTESS_PADS omitted even if passed.
-        let disabled = steam_input_env_vars(2, &cfg, Some("Local\\sir-pads-1"));
+        let disabled = steam_input_env_vars(2, &cfg, Some("Local\\sir-pads-1"), false);
         assert!(disabled.contains(&(crate::pads::ENV_STEAM_INPUT, "0".into())));
         assert!(disabled.contains(&(crate::pads::ENV_INPUT_FAMILIES, "0x0".into())));
         assert!(!disabled.iter().any(|(k, _)| *k == crate::pads::ENV_PADS));
 
         // Default (0) or Enable (1) with non-Xbox enabled passes ALTESS_PADS and ALTESS_STEAM_INPUT=1.
-        let enabled = steam_input_env_vars(1, &cfg, Some("Local\\sir-pads-1"));
+        let enabled = steam_input_env_vars(1, &cfg, Some("Local\\sir-pads-1"), false);
         assert!(enabled.contains(&(crate::pads::ENV_STEAM_INPUT, "1".into())));
         assert!(enabled.contains(&(crate::pads::ENV_INPUT_FAMILIES, "0xf".into())));
         assert!(enabled.contains(&(crate::pads::ENV_PADS, "Local\\sir-pads-1".into())));
@@ -5035,15 +5115,25 @@ mod tests {
         cfg.families.playstation = false;
         cfg.families.switch_pro = false;
         cfg.families.generic = false;
-        let xbox_only = steam_input_env_vars(0, &cfg, Some("Local\\sir-pads-1"));
+        let xbox_only = steam_input_env_vars(0, &cfg, Some("Local\\sir-pads-1"), false);
         assert!(xbox_only.contains(&(crate::pads::ENV_STEAM_INPUT, "1".into())));
         assert!(xbox_only.contains(&(crate::pads::ENV_INPUT_FAMILIES, "0x1".into())));
         assert!(xbox_only.contains(&(crate::pads::ENV_PADS, "Local\\sir-pads-1".into())));
 
         cfg.families.xbox = false;
-        let none_enabled = steam_input_env_vars(0, &cfg, Some("Local\\sir-pads-1"));
+        let none_enabled = steam_input_env_vars(0, &cfg, Some("Local\\sir-pads-1"), false);
         assert!(none_enabled.contains(&(crate::pads::ENV_STEAM_INPUT, "0".into())));
         assert!(!none_enabled.iter().any(|(k, _)| *k == crate::pads::ENV_PADS));
+
+        // The dead zone of the player counts once: in the virtual pads, or in the game.
+        cfg.calibration = crate::pads::PadCalibration { left_deadzone: 0.3, nintendo_layout: true, gyro_sensitivity: 2.0, ..Default::default() };
+        let calibration = |virtual_pads| {
+            let env = steam_input_env_vars(1, &cfg, None, virtual_pads);
+            crate::pads::PadCalibration::decode(&env.iter().find(|(k, _)| *k == crate::pads::ENV_INPUT_CALIBRATION).unwrap().1)
+        };
+        assert_eq!(calibration(false), cfg.calibration);
+        let inside = calibration(true);
+        assert_eq!((inside.left_deadzone, inside.trigger_threshold, inside.nintendo_layout, inside.gyro_sensitivity), (0.0, 0.0, false, 2.0));
     }
 
     #[cfg(target_os = "linux")]
@@ -5223,11 +5313,23 @@ mod tests {
         assert_eq!(said(1), ["<steam://install/620>"]);
         // It is not closed after a game any more.
         assert!(steam_pid().is_some() && OUR_STEAM.lock().unwrap().kept == steam_pid());
-        close_steam_when_idle(home.join("bin/steam"));
+        close_steam_when_idle(home.join("bin/steam"), || true);
         assert!(wait_until(Duration::from_secs(5), || !OUR_STEAM.lock().unwrap().watched));
         assert!(steam_running() && said(0).is_empty());
         // SAFETY: it is the script from above.
         unsafe { libc::kill(steam_pid().unwrap() as i32, libc::SIGKILL) };
+    }
+
+    #[test]
+    fn the_next_altess_takes_steam_back() {
+        let file = left_steam();
+        assert_eq!(left_to_close(&file), None);
+        crate::store::write_private(&file, b"4100000").unwrap();
+        assert_eq!(left_to_close(&file), Some(4_100_000));
+        // Not the Steam that runs now, if one does: it is left alone.
+        take_steam_back();
+        assert_eq!(left_to_close(&file), None);
+        assert!(!OUR_STEAM.lock().unwrap().watched);
     }
 
     #[test]

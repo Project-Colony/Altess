@@ -41,6 +41,7 @@
 //!             the part of it that is in the file
 //!             `AT <loading> <back> <forward> <secure> <url>`
 //!             `STEP <url>`, a tab and the address of the page that came after it
+//!             `LED <url>`, a tab and the address that the server leads to instead
 //!             `TITLE <text>` | `CURSOR <name in CSS>` | `HINT <text>`
 //!             `CARET <x> <y> <width> <height> <1: password>` | `CARET`: outside
 //!             a field
@@ -60,7 +61,7 @@
 
 use super::emit;
 use super::linux::{open_webkit, sym, uri_to_string};
-use super::pages::{self, Later, Page, Ptr, Str, api, connect, library};
+use super::pages::{self, Later, Page, Ptr, Rgba, Str, api, connect, library};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fs::File;
@@ -135,6 +136,7 @@ library! { Extra:
     webkit_back_forward_list_get_nth_item(Ptr, c_int) -> Ptr;
     webkit_web_view_go_to_back_forward_list_item(Ptr, Ptr);
     webkit_web_view_get_type() -> usize;
+    webkit_web_view_set_background_color(Ptr, *const Rgba);
     webkit_web_view_evaluate_javascript(Ptr, Str, isize, Str, Str, Ptr, unsafe extern "C" fn(Ptr, Ptr, Ptr), Ptr);
     webkit_web_view_evaluate_javascript_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
     webkit_web_view_execute_editing_command(Ptr, Str);
@@ -529,7 +531,12 @@ pub(super) fn new_context() -> Option<Ptr> {
 pub(super) fn new_view(context: Ptr) -> Option<Ptr> {
     let hidden = hidden()?;
     let no_more: Ptr = std::ptr::null_mut();
-    Some(unsafe { (hidden.varied.g_object_new)(hidden.view, c"web-context".as_ptr(), context, c"is-ephemeral".as_ptr(), 1 as c_int, no_more) })
+    let view = unsafe { (hidden.varied.g_object_new)(hidden.view, c"web-context".as_ptr(), context, c"is-ephemeral".as_ptr(), 1 as c_int, no_more) };
+    // #1f2a35, the ground of Steam's store beside the bar for scrolling. Without it the sales
+    // have a white strip there. Payment pages, which may count on white, never come here.
+    let ground = Rgba { red: 31.0 / 255.0, green: 42.0 / 255.0, blue: 53.0 / 255.0, alpha: 1.0 };
+    unsafe { (hidden.gtk.webkit_web_view_set_background_color)(view, &ground) };
+    Some(view)
 }
 
 pub(super) fn is(page: &Page) -> bool {
@@ -773,6 +780,13 @@ fn say(shown: &Shown, place: usize, line: String) {
 fn tell_step(shown: &Shown) {
     if let Some(from) = shown.step.take() {
         emit(&format!("STEP {from}\t{}", shown.page.at.borrow()));
+    }
+}
+
+/// The server has led the load from the address `from` to another one.
+pub(super) fn led(page: &Page, from: &str) {
+    if is(page) {
+        emit(&format!("LED {from}\t{}", page.began.borrow()));
     }
 }
 

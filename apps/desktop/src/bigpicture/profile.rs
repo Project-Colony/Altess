@@ -114,6 +114,8 @@ pub(crate) enum EditField {
 pub(crate) struct EditState {
     pub section: EditSection,
     pub draft: Option<ProfileEdit>,
+    /// The last answer of Steam, which the draft goes by.
+    known: Option<ProfileEdit>,
     asked: bool,
     reloading: bool,
     pending: usize,
@@ -263,16 +265,30 @@ impl ProfileState {
                 self.comment_open = false;
             }
             Event::ProfileEdit(res) => {
-                if self.edit.reloading || self.edit.draft.is_none() {
-                    self.edit.reloading = false;
-                    if let Ok(e) = res {
-                        self.edit.draft = Some(e.clone());
+                let whole = std::mem::take(&mut self.edit.reloading);
+                if let Ok(e) = res {
+                    match (&mut self.edit.draft, &self.edit.known) {
+                        // What was changed and not saved stays.
+                        (Some(draft), Some(before)) if !whole => draft.follow(before, e),
+                        (draft, _) => *draft = Some(e.clone()),
                     }
+                    self.edit.known = Some(e.clone());
                 }
             }
+            Event::WebPageLeft { profiles } => {
+                self.lists_requested.retain(|(id, ..)| !profiles.contains(id));
+                self.comment_start.retain(|id, _| !profiles.contains(id));
+                if self.edit.asked && profiles.contains(&my_id) {
+                    client.send(Command::LoadProfileEdit { language: lang() });
+                }
+            }
+            Event::LoggedOut { .. } => self.edit = EditState::default(),
             Event::ProfileSaved { what, result } => {
                 if *what == ProfileSave::Privacy && self.edit.pending == 0 {
                     // Privacy toast is handled by desktop Profile broadcast; reload draft on error.
+                    if let (Ok(()), Some(known), Some(draft)) = (result, &mut self.edit.known, &self.edit.draft) {
+                        known.privacy = draft.privacy;
+                    }
                     if result.is_err() {
                         self.edit.reloading = true;
                         client.send(Command::LoadProfileEdit { language: lang() });
@@ -1675,7 +1691,7 @@ pub(super) fn reviews_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top:
     let id = if raw_id == 0 { f.app.state.steam_id } else { raw_id };
     let (mine, _, _) = ensure_profile_loaded(bp, f, id);
     let page = bp.profile.review_page.max(1);
-    if bp.profile.lists_requested.insert((id, 2, page)) {
+    if !f.app.state.reviews.contains_key(&(id, page)) && bp.profile.lists_requested.insert((id, 2, page)) {
         f.app.client.send(Command::LoadReviews { steam_id: id, page });
     }
     let name = profile_display_name(&f.app.state, id);

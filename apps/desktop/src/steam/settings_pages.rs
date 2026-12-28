@@ -109,11 +109,22 @@ impl Settings {
             AccountView::Purchases => (t!("Purchase history"), Some(t!("Account"))),
             AccountView::Licenses => (t!("Licenses and product key activations"), Some(t!("Account"))),
         };
+        let part = self.section.part(self.acct.view != AccountView::Home);
         if self.section == Section::Folders {
+            // As in Steam this page is empty while it is closed, and says so at once.
+            let told = egui::Id::unique("settings-storage-closed");
+            if crate::parental::closed(ui.ctx(), part).is_some() {
+                window::fixed_page(ui, title, |_| {});
+                if !ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(told), true)) {
+                    crate::parental::opens(ui.ctx(), part, None);
+                }
+                return true;
+            }
             window::fixed_page(ui, title, |ui| self.steam.storage.show(ui, t, ctx, &mut self.restore));
             return true;
         }
-        let clicked = window::page(ui, title, back, |ui| match self.section {
+        ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("settings-storage-closed")));
+        let clicked = window::page(ui, title, back, |ui| crate::parental::settings(ui, part, |ui| match self.section {
             Section::Account if self.acct.view != AccountView::Home => self.acct.show(ui, t, ctx),
             Section::Account => account(ui, t, ctx, &mut self.acct),
             Section::Friends => friends(ui, ctx, &self.flags),
@@ -143,7 +154,7 @@ impl Settings {
             Section::Appearance => appearance(ui, t, ctx, &self.themes, &mut self.confirm_uninstall),
             Section::Plugins => _ = ctx.settings_for("plugins", ui),
             Section::About => about(ui),
-        });
+        }));
         if clicked {
             self.acct.open(AccountView::Home);
         }
@@ -386,7 +397,27 @@ fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Opti
         s::setting_switch(ui, t!("Close to tray"), t!("Keep Altess running in the system tray when you close the window."), &mut f.close_to_tray);
         s::setting_switch(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Altess's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
-        s::setting_switch(ui, t!("Open Steam's web pages in Altess"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        {
+            use crate::links::WebPages;
+            let options = [
+                (WebPages::Own, t!("Altess's own pages first")),
+                (WebPages::Steam, t!("Steam's pages")),
+                (WebPages::Window, t!("In a second window")),
+                (WebPages::Browser, t!("In the browser")),
+            ];
+            // Two lines beside the list, as the longest texts of Steam's own settings.
+            let help = match f.web_pages {
+                WebPages::Own => t!("What Altess doesn't draw itself opens in the main window."),
+                WebPages::Steam => t!("Steam's store, community and profiles. An open page takes about 0.7 GB of memory."),
+                WebPages::Window => t!("What Altess doesn't draw itself opens in a second window."),
+                WebPages::Browser => t!("What Altess doesn't draw itself opens in your browser, with a sign-in of its own."),
+            };
+            let row = ui.scope(|ui| s::setting(ui, t!("Steam's web pages"), help, |ui| s::choose(ui, &mut f.web_pages, &options))).response.rect;
+            if f.web_pages != WebPages::Browser {
+                let row = ui.interact(row, ui.scope_id().with("web-pages"), egui::Sense::hover());
+                s::tip_under(row, t!("You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out."));
+            }
+        }
     });
     #[cfg(target_os = "linux")]
     let can_handle = crate::desktop_entry::supported();

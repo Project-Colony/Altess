@@ -39,6 +39,21 @@ enum Section {
     About,
 }
 
+impl Section {
+    /// The part of Steam that has to be open for the controls of this page.
+    /// `inner`: a page behind "Account".
+    fn part(self, inner: bool) -> Option<model::parental::Feature> {
+        use model::parental::Feature;
+        match self {
+            Section::Account if inner => Some(Feature::Always),
+            Section::Friends => Some(Feature::Friends),
+            // Where Family View itself is managed, and what is only Altess's.
+            Section::Family | Section::Music | Section::Appearance | Section::About => None,
+            _ => Some(Feature::Settings),
+        }
+    }
+}
+
 /// Steam's settings list, in Steam's order; `None` draws a divider.
 const SECTIONS: [Option<(Section, &str, &str)>; 20] = [
     Some((Section::Account, icons::USER_CIRCLE, "Account")),
@@ -93,8 +108,8 @@ pub struct AppFlags {
     pub close_to_tray: bool,
     /// The system's title bar and borders instead of our own.
     pub system_title_bar: bool,
-    /// Steam's web pages open in Altess's own window.
-    pub web_window: bool,
+    /// Where the pages of Steam's website open.
+    pub web_pages: crate::links::WebPages,
     pub ask_account: bool,
     /// Big Picture opens by itself after the sign-in.
     pub bigpicture_start: bool,
@@ -262,7 +277,8 @@ impl Extension for Settings {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.bg).corner_radius(round)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(28.0);
-                w::centered(ui, 820.0, 32.0, |ui| match self.section {
+                let part = self.section.part(self.acct.view != Default::default());
+                w::centered(ui, 820.0, 32.0, |ui| crate::parental::settings(ui, part, |ui| match self.section {
                     Section::Account if self.acct.view != Default::default() => self.acct.show(ui, &t, ctx),
                     Section::Account => account(ui, &t, ctx, &mut self.acct),
                     Section::Friends | Section::Voice | Section::RemotePlay => friends_chat(ui, &t, ctx, &self.flags),
@@ -290,7 +306,7 @@ impl Extension for Settings {
                     Section::Controller => self.controller.show(ui, &t, ctx),
                     Section::Folders => folders(ui, &t, ctx, &mut self.restore),
                     Section::About => about(ui, &t, ctx),
-                });
+                }));
                 ui.add_space(40.0);
             });
         });
@@ -1162,7 +1178,15 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
         row(ui, t!("Ask which account to use"), t!("Show the account picker at startup instead of signing in automatically."), &mut f.ask_account);
         row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Altess's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
-        row(ui, t!("Open Steam's web pages in Altess"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        {
+            use crate::links::WebPages;
+            // Without the Steam interface the main window has no place for them.
+            let mut inside = f.web_pages != WebPages::Browser;
+            row(ui, t!("Open Steam's web pages in Altess"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut inside);
+            if inside != (f.web_pages != WebPages::Browser) {
+                f.web_pages = if inside { WebPages::default() } else { WebPages::Browser };
+            }
+        }
         #[cfg(target_os = "linux")]
         if crate::desktop_entry::supported() {
             use crate::desktop_entry::{autostart, set_autostart};

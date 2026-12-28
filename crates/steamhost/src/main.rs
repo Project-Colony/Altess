@@ -14,7 +14,7 @@
 //!                                       stdin closes
 //! `steamhost check <engine-file>`       only read Valve's library: exit code 0
 //!                                       if the host can use this build of it,
-//!                                       3 if not
+//!                                       3 if not (never on Windows)
 
 #[cfg(any(target_os = "linux", windows))]
 mod engine;

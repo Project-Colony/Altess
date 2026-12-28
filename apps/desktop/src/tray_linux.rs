@@ -10,6 +10,7 @@ use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{RadioGroup, RadioItem, StandardItem, SubMenu};
 use ksni::{MenuItem, OfflineReason};
 use model::PersonaState;
+use model::parental::Feature;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -24,6 +25,8 @@ pub struct MenuInfo {
     pub language: String,
     /// The games played last, newest first.
     pub recent: Vec<(model::AppId, String)>,
+    /// Parts of Steam that are closed for this account. The menu leaves them out.
+    pub closed: Vec<model::parental::Feature>,
 }
 
 pub struct LinuxTray {
@@ -151,7 +154,8 @@ impl ksni::Tray for Sni {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let d = &self.info;
         let mut menu = vec![item(t!("Open {brand}", brand = i18n::BRAND), TrayCmd::Show, true)];
-        if d.signed_in {
+        let open = |part| !d.closed.contains(&part);
+        if d.signed_in && open(Feature::Friends) {
             let options = STATES.iter().map(|s| RadioItem { label: label(i18n::tr_dyn(s.label())), ..Default::default() }).collect();
             menu.push(
                 SubMenu {
@@ -175,12 +179,19 @@ impl ksni::Tray for Sni {
             None => text.to_string(),
         };
         let online = (d.online > 0).then(|| t!("{n} online", n = d.online));
+        if open(Feature::Store) {
+            menu.push(item(t!("Store"), TrayCmd::Page("store"), true));
+        }
+        menu.push(item(t!("Library"), TrayCmd::Page("library"), true));
+        // Steam keeps this one in sight. A click says that it is closed.
+        menu.push(item(t!("Community"), TrayCmd::Page("community_home"), true));
+        if open(Feature::Friends) {
+            menu.push(item(with(t!("Friends"), online), TrayCmd::Friends, false));
+        }
+        if open(Feature::Profile) {
+            menu.push(item(t!("Profile"), TrayCmd::Page("profile"), true));
+        }
         menu.extend([
-            item(t!("Store"), TrayCmd::Page("store"), true),
-            item(t!("Library"), TrayCmd::Page("library"), true),
-            item(t!("Community"), TrayCmd::Page("community_home"), true),
-            item(with(t!("Friends"), online), TrayCmd::Friends, false),
-            item(t!("Profile"), TrayCmd::Page("profile"), true),
             item(with(t!("Downloads"), d.download.clone()), TrayCmd::Page("downloads"), true),
             item(t!("Settings"), TrayCmd::Page("settings"), true),
             MenuItem::Separator,
@@ -220,6 +231,20 @@ mod tests {
         let Some(MenuItem::Standard(game)) = sni.menu().into_iter().nth(2) else { panic!("no entry") };
         (game.activate)(&mut sni);
         assert!(matches!(rx.try_recv().unwrap().command, TrayCmd::Play(620)));
+    }
+
+    #[test]
+    fn what_family_view_closes_is_not_in_the_menu() {
+        let texts = |closed: Vec<Feature>| {
+            let (tx, _rx) = mpsc::channel();
+            let info = MenuInfo { signed_in: true, closed, ..Default::default() };
+            let sni = Sni { tx, ctx: egui::Context::default(), info, icons: Vec::new(), wayland: true, online: Default::default() };
+            sni.menu().iter().filter_map(|m| if let MenuItem::Standard(i) = m { Some(i.label.clone()) } else { None }).collect::<Vec<_>>()
+        };
+        let all = texts(Vec::new());
+        let some = texts(vec![Feature::Store, Feature::Friends, Feature::Profile]);
+        assert_eq!(all.len(), some.len() + 3);
+        assert!(["Store", "Friends", "Profile"].iter().all(|l| all.iter().any(|t| t == l) && !some.iter().any(|t| t == l)), "{some:?}");
     }
 
     #[test]

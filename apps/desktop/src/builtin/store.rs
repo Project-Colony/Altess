@@ -28,6 +28,7 @@ mod micro;
 mod points;
 #[path = "../steam/store.rs"]
 mod steam;
+pub(crate) use steam::{address, arg_of_url};
 #[path = "../steam/settings_store.rs"]
 mod steam_settings;
 
@@ -106,6 +107,10 @@ pub struct Store {
     ai_flagged: Arc<Mutex<AiFlagged>>,
     /// Descriptor ids the user chose to hide (incl. the AI pseudo descriptors).
     hidden: std::collections::BTreeSet<u32>,
+    /// Those of `hidden` that the player chose, and those that the family did.
+    /// Nobody can look at one of the family's all the same.
+    chosen: std::collections::BTreeSet<u32>,
+    by_family: std::collections::BTreeSet<u32>,
     /// Mature pages the user chose to view this session.
     allowed: HashSet<AppId>,
     /// Text in the Store subnav search bar.
@@ -222,6 +227,8 @@ impl Store {
             ai_notes: Default::default(),
             ai_flagged: Default::default(),
             hidden: [3, 4].into_iter().collect(),
+            chosen: [3, 4].into_iter().collect(),
+            by_family: Default::default(),
             allowed: Default::default(),
             bar_query: String::new(),
             suggest: Default::default(),
@@ -411,21 +418,44 @@ impl Store {
         if (self.locale.0.as_str(), self.locale.1.as_str()) != (country.as_str(), language) {
             self.api = self.api.with_locale(&country, language);
             self.locale = (country, language.to_string());
-            // The cart has prices too.
-            self.lists_requested = false;
-            self.front = None;
-            self.details.clear();
-            self.browse.clear();
-            self.recent.clear();
-            // Browse results carry prices too: load them again in the new currency.
-            self.query = None;
-            self.tv_search = None;
-            self.tags = None;
-            self.ratings.lock().unwrap().clear();
-            self.ai_notes.lock().unwrap().clear();
-            self.steam.forget_answers();
+            self.forget_answers();
         }
         true
+    }
+
+    /// Ask Steam once more for what the pages show. What the player looks at stays, the
+    /// discovery queue too.
+    pub(crate) fn reload(&mut self, ctx: &Ctx) {
+        self.api.reload();
+        self.forget_answers();
+        self.points.forget_answers();
+        // What goes by the games in it, which stay the same.
+        (self.wish_items, self.cart_names) = Default::default();
+        self.players.clear();
+        self.history.clear();
+        self.recs_asked = false;
+        if let View::WishlistOf(id) = self.view {
+            ctx.send(client::Command::LoadUserWishlist { steam_id: id });
+        }
+        if let Some((_, answer)) = &mut self.search {
+            *answer = None;
+        }
+    }
+
+    fn forget_answers(&mut self) {
+        // The cart has prices too.
+        self.lists_requested = false;
+        self.front = None;
+        self.details.clear();
+        self.browse.clear();
+        self.recent.clear();
+        // Browse results carry prices too: load them again in the new currency.
+        self.query = None;
+        self.tv_search = None;
+        self.tags = None;
+        self.ratings.lock().unwrap().clear();
+        self.ai_notes.lock().unwrap().clear();
+        self.steam.forget_answers();
     }
 
     /// `Some(true)` = fine to show, `Some(false)` = filtered out by the
@@ -568,33 +598,17 @@ impl Store {
 
     /// This view's address on Steam's store (for "Copy page URL").
     fn page_url(&self, me: model::SteamId) -> String {
-        const STORE: &str = "https://store.steampowered.com";
-        let app = |id: AppId| format!("{STORE}/app/{id}/");
         if let (View::Search(_) | View::Creator(..) | View::Browse, Some(url)) = (&self.view, self.steam_results_url()) {
             return url;
         }
-        match &self.view {
-            View::Home => format!("{STORE}/"),
-            View::Section(id) => match id.as_str() {
-                "specials" => format!("{STORE}/specials"),
-                "top_sellers" => format!("{STORE}/charts/topselling"),
-                "new_releases" => format!("{STORE}/explore/new/"),
-                "coming_soon" => format!("{STORE}/explore/upcoming/"),
-                _ => format!("{STORE}/"),
-            },
-            View::Search(q) => crate::links::with_query(&format!("{STORE}/search/"), &[("term", q)]),
-            View::Creator(kind, name) => crate::links::with_query(&format!("{STORE}/search/"), &[(kind, name)]),
-            View::App(id) => app(*id),
-            View::Browse => format!("{STORE}/search/"),
-            View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()).map(app).unwrap_or_else(|| format!("{STORE}/explore/")),
-            View::Points => format!("{STORE}/points/shop"),
-            View::Wishlist => format!("{STORE}/wishlist/profiles/{me}/"),
-            View::WishlistOf(id) => format!("{STORE}/wishlist/profiles/{id}/"),
-            View::Cart => format!("{STORE}/cart/"),
-            // The website has no address of its own for the daily players.
-            View::Charts(store::charts::Chart::Played { .. }) => format!("{STORE}/charts/mostplayed"),
-            View::Charts(chart) => format!("{STORE}/charts/{}", chart.path()),
+        let shown = match &self.view {
+            View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()),
+            _ => None,
+        };
+        if let (View::Points, points::Shelf::Game(id)) = (&self.view, self.points.shelf) {
+            return address(Some(&format!("points:{id}")), me);
         }
+        address(view_arg(&shown.map_or_else(|| self.view.clone(), View::App)).as_deref(), me)
     }
 
     pub(super) fn wishlist_entries(&self, ctx: &Ctx) -> Option<Vec<(AppId, u64)>> {
@@ -708,7 +722,34 @@ impl Store {
     }
 
     pub(crate) fn allow_big_picture_page(&mut self, id: AppId) {
-        self.allowed.insert(id);
+        self.allow(id);
+    }
+
+    /// Show a game although it has what the player chose to hide.
+    fn allow(&mut self, id: AppId) {
+        if !self.family_hides(id) {
+            self.allowed.insert(id);
+        }
+    }
+
+    /// The game has a kind of content that the family has closed.
+    fn family_hides(&mut self, id: AppId) -> bool {
+        let known = self.ratings.lock().unwrap().get(&id).map(|d| d.iter().any(|x| self.by_family.contains(x)));
+        known.unwrap_or_else(|| self.details(id).is_some_and(|d| d.content_descriptors.iter().any(|x| self.by_family.contains(x))))
+    }
+
+    /// The settings have changed `hidden`.
+    fn choose_hidden(&mut self) {
+        // What the family hides stays as it is, and so does the choice behind it.
+        let before = std::mem::take(&mut self.chosen);
+        self.chosen = self.hidden.difference(&self.by_family).chain(before.intersection(&self.by_family)).copied().collect();
+        self.hide_all();
+    }
+
+    /// What the family hides comes to what the player chose in the settings.
+    fn hide_all(&mut self) {
+        self.hidden = self.chosen.union(&self.by_family).copied().collect();
+        super::chat_cards::hide(self.hidden.iter().copied());
     }
 
     pub(crate) fn details_for(&mut self, ctx: &Ctx, id: AppId) -> Option<Arc<Details>> {
@@ -739,6 +780,11 @@ impl Extension for Store {
     fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
+        }
+        if let client::Event::Parental(limits) = event {
+            self.by_family = limits.no_store().iter().copied().collect();
+            self.allowed.clear();
+            self.hide_all();
         }
         self.steam_voted(event);
         self.steam_points_event(event, ctx);
@@ -957,6 +1003,7 @@ impl Extension for Store {
         let t = ctx.theme.clone();
         if ui::steam(&t) {
             self.steam_settings(ui);
+            self.choose_hidden();
             return true;
         }
         ui.label(w::text_semibold(t!("Mature content"), 15.0, t.text));
@@ -1023,6 +1070,7 @@ impl Extension for Store {
                 crate::links::open_http("https://isthereanydeal.com/apps/my/");
             }
         });
+        self.choose_hidden();
         true
     }
 
@@ -1031,10 +1079,9 @@ impl Extension for Store {
     }
 
     fn save(&self) -> Option<String> {
-        super::chat_cards::hide(self.hidden.iter().copied());
         let f = self.ai_flagged.lock().unwrap();
         serde_json::to_string(&Saved {
-            hidden: self.hidden.iter().copied().collect(),
+            hidden: self.chosen.iter().copied().collect(),
             itad_key: self.itad_key.clone(),
             price_log: self.price_log.clone(),
             ai_flagged: f.ids.iter().copied().collect(),
@@ -1046,7 +1093,7 @@ impl Extension for Store {
 
     fn load(&mut self, data: &str) {
         if let Ok(saved) = serde_json::from_str::<Saved>(data) {
-            self.hidden = saved.hidden.into_iter().collect();
+            self.chosen = saved.hidden.into_iter().collect();
             self.itad_key = saved.itad_key;
             self.price_log = saved.price_log;
             self.steam.hide = saved.search_hides;
@@ -1055,9 +1102,9 @@ impl Extension for Store {
             f.fetched_at = saved.ai_flagged_at;
         } else if let Ok(h) = serde_json::from_str(data) {
             // Older format: just the hidden descriptors.
-            self.hidden = h;
+            self.chosen = h;
         }
-        super::chat_cards::hide(self.hidden.iter().copied());
+        self.hide_all();
     }
 }
 
@@ -2344,6 +2391,9 @@ impl Store {
         if !mature && self.hidden.contains(&AI_DISCLOSED) && self.ai_notes.lock().unwrap().contains_key(&id) {
             return t!("This game's store page discloses generative AI, which you chose to hide.").to_string();
         }
+        if self.family_hides(id) {
+            return t!("This game contains kinds of content that your Steam Family has closed.").to_string();
+        }
         t!("This game contains content you chose to hide in your store preferences.").to_string()
     }
 
@@ -2373,8 +2423,8 @@ impl Store {
                     if w::button(ui, t, Some(icons::ARROW_LEFT), t!("Back to the store"), w::Kind::Primary, w::Size::Md).clicked() {
                         self.open(View::Home);
                     }
-                    if w::button(ui, t, None, t!("View page"), w::Kind::Secondary, w::Size::Md).clicked() {
-                        self.allowed.insert(id);
+                    if !self.family_hides(id) && w::button(ui, t, None, t!("View page"), w::Kind::Secondary, w::Size::Md).clicked() {
+                        self.allow(id);
                     }
                 });
             });
@@ -2408,6 +2458,28 @@ pub(super) fn query_card(q: store::query::QueryItem) -> Item {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_a_family_hides_comes_back_only_with_the_limits_gone() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut store = super::Store::new(rt.handle().clone(), egui::Context::default());
+        let hidden = |store: &super::Store| store.hidden.iter().copied().collect::<Vec<_>>();
+        store.by_family = [2, 4].into();
+        store.hide_all();
+        assert_eq!(hidden(&store), [2, 3, 4]);
+        store.ratings.lock().unwrap().extend([(10, vec![2]), (20, vec![3])]);
+        store.allow(10);
+        store.allow(20);
+        assert!(!store.allowed.contains(&10) && store.allowed.contains(&20), "only the player's own choice can be passed over");
+        // The settings show all kinds, and hide one more.
+        store.hidden = [5].into();
+        store.choose_hidden();
+        assert_eq!(hidden(&store), [2, 4, 5]);
+        assert!(super::Extension::save(&store).unwrap().contains("\"hidden\":[4,5]"), "the family's are not saved as the player's");
+        store.by_family.clear();
+        store.hide_all();
+        assert_eq!(hidden(&store), [4, 5]);
+    }
+
     use super::{
         SUBNAV_ITEM_SPACING, SUBNAV_MAX_SEARCH_W, SUBNAV_MIN_SEARCH_W, SUBNAV_RIGHT_GAP,
         SUBNAV_SEARCH_LEADING_SPACE, SubnavMiddleLayout, View, plan_subnav_middle, view_arg,

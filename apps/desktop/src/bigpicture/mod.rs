@@ -604,6 +604,25 @@ impl BigPicture {
         }
     }
 
+    /// The part of Steam that the page on screen belongs to.
+    pub(crate) fn part(&self, state: &client::State) -> Option<model::parental::Feature> {
+        use model::parental::Feature;
+        let profile = |id: &SteamId| if *id == state.steam_id { Feature::Profile } else { Feature::Friends };
+        match self.stack.last().unwrap_or(&Page::Tab(self.tab)) {
+            Page::Tab(Tab::Store) | Page::StoreApp(_) | Page::Shots(..) | Page::Video(..) | Page::Search => Some(Feature::Store),
+            Page::Tab(Tab::Friends) | Page::Friend(_) | Page::Group(_) | Page::Chat(_) => Some(Feature::Friends),
+            Page::Game(id) | Page::GameManage(id) | Page::Controller(id) | Page::Install(id) => state.hides(*id).then_some(Feature::Always),
+            Page::Review(..) => Some(Feature::Community),
+            Page::ProfileEdit => Some(Feature::Profile),
+            Page::Settings => Some(Feature::Settings),
+            Page::Profile(id) | Page::ProfileGames(id) | Page::ProfileBadges(id) | Page::ProfileCards(id, ..) | Page::ProfileReviews(id) | Page::ProfileGroups(id) => Some(profile(id)),
+            Page::Embedded(page, arg) => crate::parental::part_of(page, arg.as_deref(), state.steam_id),
+            #[cfg(target_os = "linux")]
+            Page::Compatibility(id) => state.hides(*id).then_some(Feature::Always),
+            Page::Tab(_) | Page::NonSteam(_) | Page::Notifications | Page::News(..) => None,
+        }
+    }
+
     /// Show another tab. `take_focus`: move focus into it (LB/RB, B), or
     /// leave it on the tab bar (moving along the tabs).
     pub(crate) fn switch_tab(&mut self, tab: Tab, now: f64, take_focus: bool) {

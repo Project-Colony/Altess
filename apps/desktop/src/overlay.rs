@@ -26,6 +26,7 @@ use std::time::Instant;
 use ui::{Theme, icons, widgets as w};
 
 mod achievement_notifications;
+mod controller_menus;
 
 /// The overlay's windows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,6 +46,17 @@ enum Win {
 }
 
 impl Win {
+    /// The part of Steam that has to be open for it.
+    fn part(self) -> Option<model::parental::Feature> {
+        use model::parental::Feature;
+        match self {
+            Win::Friends | Win::Chat => Some(Feature::Friends),
+            Win::Achievements | Win::Screenshots => Some(Feature::Profile),
+            Win::Community => Some(Feature::Community),
+            Win::Overview | Win::Notes | Win::Controller | Win::Pages => None,
+        }
+    }
+
     const ALL: [Win; 9] = [
         Win::Overview,
         Win::Achievements,
@@ -518,6 +530,25 @@ impl Overlay {
         self.win_mut(win).open = true;
     }
 
+    /// Closes what the limits of the account don't allow, and tells of the first
+    /// part that somebody had just opened.
+    pub(crate) fn enforce(&mut self, state: &client::State) -> Option<model::parental::Feature> {
+        let mut told = None;
+        for win in Win::ALL {
+            if self.win(win).open && let Some(part) = win.part().filter(|part| state.closed(*part)) {
+                self.close_panel(win);
+                told = told.or(Some(part));
+            }
+        }
+        let shut = |tab: &PageTab| crate::parental::part_of(&tab.page, tab.arg.as_deref(), state.steam_id).filter(|part| state.closed(*part));
+        told = told.or(self.pages.iter().find_map(shut));
+        self.pages.retain(|tab| shut(tab).is_none());
+        if self.pages.is_empty() && self.win(Win::Pages).open {
+            self.close_panel(Win::Pages);
+        }
+        told
+    }
+
     fn close_panel(&mut self, win: Win) {
         let state = self.win_mut(win);
         state.open = false;
@@ -634,6 +665,17 @@ fn foreground_is_in(dir: &std::path::Path) -> bool {
         let exe = String::from_utf16_lossy(&buf[..len as usize]);
         win_exe_in_dir(&exe, &dir.display().to_string())
     }
+}
+/// Whether a program from `dir` has the window in front.
+/// shortcut: on a Wayland desktop other than Hyprland only a window of X11 can be seen, so a game that is a Wayland
+/// program there is never in front. Each of these desktops would need a question of its own.
+pub(crate) fn in_front(dir: &std::path::Path) -> bool {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) && !crate::hyprland::is_available() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!("controllers: this desktop does not tell which Wayland window is in front; a controller layout types only into games that use X11"));
+    }
+    foreground_probe(dir).in_game
 }
 #[cfg(target_os = "linux")]
 fn foreground_probe(dir: &std::path::Path) -> ForegroundProbe {
@@ -989,7 +1031,12 @@ fn ingame_frame(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Actio
     let has_toasts = !app.toasts.is_empty();
     let draw = active || app.overlay.any_pinned() || fps_visible || has_toasts || app.overlay.achievement_notifications.visible();
     let mut close = false;
-    s.run(ctx, draw, |ui| close |= content(app, ui, &t, actions, active));
+    let menus = controller_menus::open(app, Some(&s));
+    let draw = draw || !menus.is_empty();
+    s.run(ctx, draw, |ui| {
+        controller_menus::show(ui.ctx(), &menus);
+        close |= content(app, ui, &t, actions, active);
+    });
     if !app.overlay.pending_steam_links.is_empty() {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
@@ -1067,6 +1114,18 @@ fn keep_ticking(app: &mut SteamApp, ctx: &egui::Context) {
 
 /// Drive the overlay from `App::logic`, including when the main window is hidden.
 pub fn logic(app: &mut SteamApp, ctx: &egui::Context) {
+    if client::controller_screenshot() {
+        // shortcut: only the overlay that draws inside the game can take one. The window that stands in for it sees nothing of the game.
+        app.overlay.take_shot_requested = app.overlay.ingame.is_some();
+        if app.overlay.ingame.is_none() {
+            tracing::info!("controllers: the layout asks for a screenshot, but the overlay is not inside this game");
+        }
+    }
+    drive(app, ctx);
+    client::set_game_covered(app.overlay.open);
+}
+
+fn drive(app: &mut SteamApp, ctx: &egui::Context) {
     let links = std::mem::take(&mut app.overlay.pending_steam_links);
     if !links.is_empty() {
         let mut routed = Vec::new();
@@ -1362,6 +1421,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
 /// by the window overlay and the in-game one. Returns true to close.
 fn content(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>, active: bool) -> bool {
     let first_action = actions.len();
+    crate::parental::share(&app.state, ui.ctx());
     // Dim the game, like Steam does (nothing but pinned windows when closed).
     let fill = if active { Color32::from_black_alpha(150) } else { Color32::TRANSPARENT };
     egui::CentralPanel::default().frame(egui::Frame::new().fill(fill)).show(ui, |ui| {
@@ -1386,6 +1446,9 @@ fn content(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
     steam_pages_window(app, &ctx, t, actions);
     crate::builtin::group_chat::modals(&ctx, t, &app.state, &app.client, &mut app.overlay.group_ui);
     crate::builtin::chat_render::show_lightbox(&ctx, t);
+    if active {
+        crate::parental::show(app, &ctx, crate::parental::Place::Overlay, actions);
+    }
     if active && ctx.embed_viewports() {
         software_cursor(&ctx);
     }
@@ -1458,7 +1521,11 @@ fn top_strip(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
                 ui.add_space(16.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(w::text_bold(&name, 18.0, t.text));
-                ui.label(w::text(format!("{}  {}", icons::CLOCK, session_text(since)), 12.5, t.text_dim));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.label(w::text(format!("{}  {}", icons::CLOCK, session_text(since)), 12.5, t.text_dim));
+                    crate::parental::time_left(app, ui, 12.5, t.text_dim);
+                });
             });
         }
         None => {
@@ -1474,7 +1541,14 @@ fn top_strip(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
     let unread = app.state.total_unread();
     let mut toggle = |m: &mut Ui, win: Win, icon: &str, label: &str, badge: usize| {
         let on = app.overlay.win(win).open;
-        if strip_button(m, t, icon, label, on, badge).clicked() {
+        // A closed one is dim, and a click says why.
+        let shut = win.part().is_some_and(|part| app.state.closed(part));
+        let badge = if shut { 0 } else { badge };
+        let button = m.scope(|m| {
+            m.multiply_opacity(if shut { 0.5 } else { 1.0 });
+            strip_button(m, t, icon, label, on, badge)
+        }).inner;
+        if button.clicked() && crate::parental::opens(m.ctx(), win.part(), None) {
             let s = app.overlay.win_mut(win);
             s.open = !s.open;
         }
@@ -1848,11 +1922,7 @@ fn achievements_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
 fn open_community(app: &mut SteamApp, view: crate::builtin::hub::View, fresh: bool) {
     use crate::builtin::hub::View;
     match view {
-        View::Page(page, arg) if page == "store" => {
-            if let Some(id) = arg.as_deref().and_then(|a| a.strip_prefix("app:")).and_then(|a| a.parse().ok()) {
-                open_store(app, id);
-            }
-        }
+        View::Page(page, arg) if page == "store" => app.overlay.show_page(page, arg),
         View::Page(..) => {}
         v => {
             app.overlay.community.open(v, fresh);

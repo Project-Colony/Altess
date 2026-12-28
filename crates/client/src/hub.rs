@@ -250,6 +250,8 @@ pub struct FileEntry {
     pub tags: Vec<String>,
     /// Flagged by Steam as sexual content.
     pub mature: bool,
+    /// The kinds of content in it that somebody may not want to see, by Steam's numbers.
+    pub kinds: Vec<u32>,
     pub spoiler: bool,
     /// The awards it was given, by Steam's number, and how many of each. Only
     /// with the page of the file itself.
@@ -426,7 +428,8 @@ fn user_files_url(steam_id: SteamId, kind: FileKind, language: &str) -> String {
         FileKind::Art => ("images", ""),
         FileKind::Videos => ("videos", ""),
         FileKind::Guides => ("myworkshopfiles", "&section=guides"),
-        FileKind::Items | FileKind::Collections => ("myworkshopfiles", ""),
+        FileKind::Collections => ("myworkshopfiles", "&section=collections"),
+        FileKind::Items => ("myworkshopfiles", ""),
     };
     let lang = if language.is_empty() { "english" } else { language };
     format!("{COMMUNITY}/profiles/{steam_id}/{path}/?l={lang}{section}")
@@ -968,6 +971,7 @@ pub(crate) fn entry(d: &PublishedFileDetails) -> FileEntry {
         comments: d.num_comments_public().max(0) as u32,
         tags: d.tags.iter().filter(|t| !t.adminonly()).map(|t| if t.display_name().is_empty() { t.tag() } else { t.display_name() }.to_string()).filter(|t| !t.is_empty()).collect(),
         mature: d.maybe_inappropriate_sex() || d.content_descriptorids.iter().any(|c| MATURE.contains(c)),
+        kinds: d.content_descriptorids.iter().map(|c| *c as u32).collect(),
         spoiler: d.spoiler_tag(),
         awards: d.reactions.iter().map(|r| (r.reactionid(), r.count())).filter(|r| r.1 > 0).collect(),
     }
@@ -1493,6 +1497,18 @@ mod tests {
         state.apply(&Event::Hub(Response::Voted { file_id: 1, up: true, result: Ok(()) }));
         assert_eq!(mark(&state, 1), Mark { subscribed: Some(false), vote: Some(true), reported: false });
         assert_eq!((mark(&state, 2).subscribed, mark(&state, 3).subscribed), (Some(true), None));
+    }
+
+    #[test]
+    fn a_failed_answer_leaves_the_subscriptions_that_are_known() {
+        let mut state = crate::State::default();
+        let mut answer = |result| {
+            state.apply(&Event::Subscriptions { app_id: 620, result });
+            (state.subscriptions.get(&620).map(Vec::len), state.subscription_errors.get(&620).cloned())
+        };
+        assert_eq!(answer(Err("busy".into())), (None, Some("busy".into())));
+        assert_eq!(answer(Ok(vec![Default::default()])), (Some(1), None));
+        assert_eq!(answer(Err("busy".into())), (Some(1), Some("busy".into())));
     }
 
     #[test]

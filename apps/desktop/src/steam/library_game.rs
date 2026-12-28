@@ -2,6 +2,7 @@
 //! is in `library_game_feed.rs` (left) and `library_game_side.rs` (right).
 //! Places and colors were read off pictures of the Steam client at scale 1.
 
+use model::parental::Feature;
 use super::*;
 use crate::steam::glyphs::{self, Glyph};
 use egui::epaint::Vertex;
@@ -844,6 +845,10 @@ impl Library {
         let heart = game.custom.is_none();
         let round = |back: f32| Rect::from_min_size(pos2(row.right() - 32.0 - 42.0 * back, row.center().y - 16.0), Vec2::splat(32.0));
         let last = if heart { 1.0 } else { 0.0 };
+        let pad = game.custom.is_none() && super::controller_layout::offered();
+        if pad && round_button(ui, "pad", round(last + 2.0), glyphs::PAD, t!("Configure Controller"), false, None).clicked() {
+            self.menu_request = Some((game.id, MenuAct::Layout));
+        }
         let private = ctx.state.app_private(game.id) == Some(true);
         let place = round(last + 1.0);
         let badge = Rect::from_min_size(place.min - Vec2::splat(8.0), Vec2::splat(17.0));
@@ -880,7 +885,7 @@ impl Library {
                 self.menu_request = Some((game.id, MenuAct::Favorite));
             }
         }
-        let mut right = place.left() - 10.0;
+        let mut right = place.left() - 10.0 - if pad { 42.0 } else { 0.0 };
         // What plugins add to a game.
         let extras = Rect::from_min_max(pos2(end + 26.0, row.top()), pos2(right, row.bottom()));
         let mut child = ui.new_child(UiBuilder::new().id_salt("extras").max_rect(extras).layout(Layout::right_to_left(Align::Center)));
@@ -1419,11 +1424,18 @@ impl Library {
         let rect = Rect::from_min_size(full.min, vec2(full.width(), 33.0 * rows as f32 + 6.0));
         let soft = Color32::from_rgba_unmultiplied(0x6c, 0x77, 0x86, 0x1a);
         ui.painter().add(glass(rect, [soft, soft, BOX[2]]));
+        // Links into a closed part are dim, and a click asks for it.
+        let part = |i: usize| match links[i].1 {
+            "dlc" => Some(Feature::Store),
+            "market" | "reviews" => Some(Feature::Community),
+            page => crate::parental::part_of(page, links[i].2.as_deref(), ctx.state.steam_id),
+        };
+        let shade = |i: usize| if part(i).is_some_and(|part| ctx.state.closed(part)) { white(0x26) } else { white(0x52) };
         let mut go = None;
         for (i, place) in places.iter().enumerate() {
             if let Some((x, row)) = place {
                 let at = pos2(rect.left() + 10.0 + x, rect.top() + 19.0 + 33.0 * *row as f32);
-                if link(ui, ("link", i), at, false, links[i].0, white(0x52)).clicked() {
+                if link(ui, ("link", i), at, false, links[i].0, shade(i)).clicked() {
                     go = Some(i);
                 }
             }
@@ -1434,7 +1446,7 @@ impl Library {
             glyphs::paint(ui, dots.shrink(4.0), glyphs::MORE, if resp.hovered() || resp.has_focus() { Color32::WHITE } else { white(0x52) });
             s::menu_under(&resp, 4, |ui| {
                 for i in (0..links.len()).filter(|i| places[*i].is_none()) {
-                    if s::menu_item(ui, links[i].0).clicked() {
+                    if crate::parental::menu_item(ui, part(i), None, |ui| s::menu_item(ui, links[i].0)) {
                         go = Some(i);
                         ui.close();
                     }
@@ -1449,6 +1461,7 @@ impl Library {
             Some((_, "market", _)) => {
                 ctx.navigate(crate::steam::market::PAGE, Some(format!("search/{id}/")));
             }
+            Some((_, "reviews", _)) if !crate::parental::opens(ui.ctx(), Some(Feature::Community), None) => {}
             Some((_, "reviews", _)) => self.reviews = Some(crate::builtin::reviews::ReviewWindow::new(id, &game.name, true, false)),
             Some((_, page, arg)) => ctx.navigate(page, arg),
             None => {}
@@ -1808,6 +1821,31 @@ pub(super) mod tests {
         // Its start ends at once, as in Steam.
         bench.apply(client::Event::GameLaunching { app_id: 620 });
         assert_eq!(press(&mut bench), ["StopGame { app_id: 620 }"]);
+    }
+
+    #[test]
+    fn a_connected_controller_brings_the_way_to_the_layout_of_the_game() {
+        let mut bench = Bench::new(true);
+        bench.state.apps.as_mut().unwrap().get_mut(&620).unwrap().categories = vec![28];
+        let at = pos2(834.0, 353.0);
+        bench.frame(vec![]);
+        for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(at, true)], vec![button(at, false)]] {
+            bench.frame(events);
+        }
+        assert!(bench.library.menu_request.is_none(), "Steam shows nothing there without a controller");
+        super::super::controller_layout::CONNECTED.set(Some(client::PadParts::ALL));
+        bench.frame(vec![]);
+        // Left of the cog, and before it for the keyboard too.
+        let mut reached = Vec::new();
+        for _ in 0..3 {
+            bench.frame(vec![key(egui::Key::Tab)]);
+            reached.push(bench.focused().expect("a focus").center());
+        }
+        assert_eq!(reached[1..], [at, pos2(876.0, 353.0)]);
+        for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(at, true)], vec![button(at, false)]] {
+            bench.frame(events);
+        }
+        assert!(matches!(bench.library.menu_request, Some((620, MenuAct::Layout))));
     }
 
     #[test]

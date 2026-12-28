@@ -25,6 +25,7 @@ mod notes;
 mod notify;
 mod offline_ui;
 mod overlay;
+mod parental;
 mod overlay_keys;
 mod power;
 mod shell;
@@ -46,6 +47,14 @@ fn main() -> eframe::Result {
         if let Err(error) = themes::adwaita::run_adwaita_helper() {
             eprintln!("Native Adwaita helper: {error}");
             std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // Left behind by an Altess that closed during a game of the official client.
+    let mut args = std::env::args().skip_while(|arg| arg != client::AFTER_GAME).skip(1);
+    if let Some(steam) = args.next() {
+        if let Ok(pid) = steam.parse() {
+            client::close_steam_after_game(pid);
         }
         return Ok(());
     }
@@ -83,6 +92,9 @@ fn main() -> eframe::Result {
 
     init_logging();
     diagnostics::watch_crashes();
+    if !separate {
+        client::take_steam_back();
+    }
     if adopted {
         client::store::adopt_sign_ins();
     }

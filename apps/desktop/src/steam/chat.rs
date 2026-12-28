@@ -5,7 +5,7 @@
 
 use super::friends::{Cx, HEADER, cut, end_shadows, finish, hand, main_name, name_line, nickname, over, spot, state_line, tone, with_cx};
 use super::picker::{self, Completion, Picked, Whose};
-use super::{chat_report, effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, game_invite, glyphs, settings_window, voice};
+use super::{chat_report, effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, game_invite, glyphs, group_settings, settings_window, voice};
 use crate::app::SteamApp;
 use crate::builtin::{chat_outgoing as outgoing, chat_render};
 use crate::builtin::community::{Attach, Sender, attach};
@@ -75,6 +75,8 @@ pub struct State {
     allowed: HashSet<SteamId>,
     /// The dialog for a group chat that begins in the chat with a friend.
     start: GroupUiState,
+    /// Comes up over the chat in front, whichever that is by then.
+    notice: Option<GroupModal>,
     card: card::State,
 }
 
@@ -153,6 +155,9 @@ pub fn open(app: &mut SteamApp, ctx: &egui::Context, target: ChatTarget) -> bool
     if !ui::steam(&app.prefs.theme) || app.bigpicture.active {
         return false;
     }
+    if !crate::parental::may(app, Some(model::parental::Feature::Friends), None) {
+        return true;
+    }
     let state = &mut app.steam.chat;
     if !state.tabs.contains(&target) {
         state.tabs.push(target);
@@ -173,7 +178,7 @@ pub fn open(app: &mut SteamApp, ctx: &egui::Context, target: ChatTarget) -> bool
 /// for it leaves the keyboard alone: what somebody types in another program must
 /// not get into the chat.
 pub fn ring(app: &mut SteamApp, ctx: &egui::Context, friend: SteamId) {
-    if !ui::steam(&app.prefs.theme) || app.bigpicture.active || app.overlay.ingame.is_some() || app.state.playing.is_some() {
+    if app.state.closed(model::parental::Feature::Friends) || !ui::steam(&app.prefs.theme) || app.bigpicture.active || app.overlay.ingame.is_some() || app.state.playing.is_some() {
         return;
     }
     if app.friends_window.chat.is_none() {
@@ -187,6 +192,31 @@ pub fn ring(app: &mut SteamApp, ctx: &egui::Context, friend: SteamId) {
     app.friends_window.chat.get_or_insert(target);
     ctx.request_repaint_of(ViewportId::ROOT);
     ctx.request_repaint_of(window_id());
+}
+
+/// Shows a notice over the chat in front, or over the list when that has the
+/// keyboard or no chat is open. False where neither window is there.
+pub fn tell(app: &mut SteamApp, ctx: &egui::Context, title: &str, text: &str) -> bool {
+    if !ui::steam(&app.prefs.theme) || app.bigpicture.active {
+        return false;
+    }
+    let modal = Some(GroupModal::Notice { title: title.into(), text: text.into() });
+    // The tab of a group that is gone is still there in this frame.
+    let there = |t: &ChatTarget| if let ChatTarget::Group(id) = t { app.state.chat_groups.contains_key(id) } else { true };
+    let chat = app.steam.chat.tabs.iter().any(there);
+    let in_list = ctx.input(|i| i.raw.viewports.get(&list::window_id()).is_some_and(|v| v.focused == Some(true)));
+    let window = if chat && !(app.friends_window.open && in_list) {
+        app.steam.chat.notice = modal;
+        window_id()
+    } else if app.friends_window.open {
+        app.friends_window.group_ui.modal = modal;
+        list::window_id()
+    } else {
+        return false;
+    };
+    ctx.request_repaint_of(ViewportId::ROOT);
+    ctx.request_repaint_of(window);
+    true
 }
 
 /// Chooses the channel that a chat with a group shows.
@@ -315,7 +345,7 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
                 let ui_state = view.groups.entry(id).or_default();
                 let g = app.state.chat_groups.get(&id);
                 if let Some(g) = g {
-                    group_header(&mut inner, &app.state, &app.client, g, ui_state);
+                    group_header(&mut inner, &app.state, g, ui_state);
                 }
                 let high = left(&inner);
                 let seen = with_group(&mut inner, &theme, &app.state, &app.client, id, ui_state, actions, false, high);
@@ -329,14 +359,26 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
         actions.extend(seen.join);
         // The name over a message has the card and the menu of its author.
         with_cx(app, actions, &mut asked, |cx| {
+            let g = if let ChatTarget::Group(id) = front { cx.state.chat_groups.get(&id) } else { None };
+            let mut asks = None;
             for (p, resp) in seen.people.iter().chain(&seen.voices) {
                 view.card.hover(ui, p.steam_id, resp.rect, resp.hovered(), false);
-                menu::person_in_chat(resp, cx, p, front == ChatTarget::Friend(p.steam_id), |_, _| {});
+                menu::person_in_chat(resp, cx, p, front == ChatTarget::Friend(p.steam_id), g.map(|g| (g, &mut asks)), |_, _| {});
+            }
+            for (p, resp) in &seen.members {
+                menu::person_in_chat(resp, cx, p, false, g.map(|g| (g, &mut asks)), |_, _| {});
+            }
+            if let (Some(g), Some(question)) = (g, asks) {
+                view.groups.entry(g.id).or_default().modal = Some(question);
             }
             card::show(ui, &mut view.card, cx);
         });
     });
     let questions = if let ChatTarget::Group(id) = front { view.groups.entry(id).or_default() } else { &mut view.start };
+    if view.notice.is_some() {
+        questions.modal = view.notice.take();
+    }
+    group_settings::take(&mut app.steam.group_settings, &ctx, questions);
     group_chat::modals(&ctx, &theme, &app.state, &app.client, questions);
     chat_report::show(&ctx, &theme, &app.state, &app.client, None);
     if !open {
@@ -634,7 +676,7 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, lin
     let closed = s::tip_under(hand(cut_off), t!("Close this tab")).clicked() || resp.clicked_by(PointerButton::Middle);
     let mut wish = closed.then_some(Wish::Close);
     match (person, target) {
-        (Some(p), _) => menu::person_in_chat(&resp, cx, &p, true, |rows, _| {
+        (Some(p), _) => menu::person_in_chat(&resp, cx, &p, true, None, |rows, _| {
             if rows.item(t!("Close Tab")) {
                 wish = Some(Wish::Close);
             }
@@ -722,7 +764,7 @@ fn arrange(marks: impl Iterator<Item = Mark>, now: u64, clock: impl Fn(u64) -> i
 /// A time in seconds of the local clock.
 /// shortcut: other systems than Linux get UTC, as `ui::date` gives everywhere;
 /// when that one learns the local time, use it here too.
-fn local(unix: u64) -> i64 {
+pub(super) fn local(unix: u64) -> i64 {
     #[cfg(target_os = "linux")]
     {
         let at = unix as libc::time_t;
@@ -909,6 +951,8 @@ struct Seen {
     people: Vec<(Persona, egui::Response)>,
     /// Who is in a voice chat here, with the places of the names or pictures.
     voices: Vec<(Persona, egui::Response)>,
+    /// The rows of the list of members.
+    members: Vec<(Persona, egui::Response)>,
     /// Something was sent.
     sent: bool,
     /// A game to join, or a page to open.
@@ -1347,7 +1391,7 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
     }
     shown.buttons(ui, messages, &msgs);
     voice::settle(ui, state, whole);
-    Seen { messages, end, people, voices: talks.into_iter().collect(), sent, join }
+    Seen { messages, end, people, voices: talks.into_iter().collect(), members: Vec::new(), sent, join }
 }
 
 // ---------- the field ----------
@@ -1516,7 +1560,7 @@ pub(super) fn sunk(ui: &Ui, rect: Rect) {
 // ---------- a chat with a group ----------
 
 /// Picture, name and motto of a group, and its three buttons.
-fn group_header(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, ui_state: &mut GroupUiState) {
+fn group_header(ui: &mut Ui, state: &Client, g: &ChatGroup, ui_state: &mut GroupUiState) {
     let saved = g.is_saved();
     let high = if saved { 67.0 } else { 45.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
@@ -1548,10 +1592,8 @@ fn group_header(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup
     if button(ui, "group-invite", tip, glyphs::ADD_PERSON, may_invite) {
         ui_state.modal = Some(GroupModal::invite(g.id, ui_state.chat_id));
     }
-    // Steam opens a page with the kinds of notifications. Altess knows on and off.
-    let tip = if g.unread_muted { t!("Unmute notifications") } else { t!("Mute notifications") };
-    if button(ui, "group-notifications", tip, if g.unread_muted { glyphs::BELL_OFF } else { glyphs::BELL }, true) {
-        client.send(Command::SetGroupNotificationPrefs { group_id: g.id, unread_muted: !g.unread_muted, desktop_level: Some(g.desktop_notification_level) });
+    if button(ui, "group-notifications", t!("Manage notification settings"), glyphs::BELL, true) {
+        ui_state.modal = Some(GroupModal::Notifications { group_id: g.id });
     }
     let left = face.right() + 8.0;
     let room = (x - left).max(40.0);
@@ -1578,6 +1620,20 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
             actions.push(Action::OpenChat(p.steam_id));
         }
     }
+    // shortcut: a short menu, because a page lacks what the whole one works with. When it has a `Cx`, use `menu::person_in_chat` as the window does.
+    for (p, resp) in seen.members {
+        let Some(g) = state.chat_groups.get(&group) else { break };
+        menu::plain(&resp, |rows| {
+            if p.steam_id != state.steam_id && rows.item(t!("Send Message")) {
+                actions.push(Action::OpenChat(p.steam_id));
+            }
+            rows.group();
+            if rows.item(t!("View Profile")) {
+                actions.push(Action::Navigate { page: "profile".into(), arg: Some(p.steam_id.to_string()) });
+            }
+            menu::moderation(rows, client, g, steam_id_to_account(state.steam_id), &p, &mut ui_state.modal);
+        });
+    }
     true
 }
 
@@ -1586,7 +1642,7 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
     let Some(g) = state.chat_groups.get(&group) else {
         s::line(ui.painter(), all.center(), Align::Center, t!("Group chat closed"), w::font(14.0), s::TEXT_DIM);
-        return Seen { messages: all, end: false, people: Vec::new(), voices: Vec::new(), sent: false, join: None };
+        return Seen { messages: all, end: false, people: Vec::new(), voices: Vec::new(), members: Vec::new(), sent: false, join: None };
     };
     let channel = group_chat::follow_channel(state, client, g, ui_state);
     let perms = g.effective_permissions(steam_id_to_account(state.steam_id));
@@ -1603,11 +1659,12 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
             channel_row(ui, g, channel, ui_state, all.with_max_y(middle.top()));
         }
     }
+    let mut in_group = Vec::new();
     let with_members = !in_overlay && middle.width() > MEMBERS_WIDE + 240.0;
     if with_members {
         let column = middle.with_min_x(middle.right() - MEMBERS_WIDE);
         middle.max.x = column.left();
-        members(ui, state, client, g, &perms, ui_state, actions, column);
+        in_group = members(ui, state, client, g, ui_state, actions, column);
     }
 
     let id = ui.scope_id().with(("steam-group", group, channel));
@@ -1662,7 +1719,7 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
         ui_state.modal = Some(GroupModal::ConfirmDelete { group_id: g.id, chat_id: channel, message: (time as u32, ordinal), name: state.persona(from).display_name() });
     }
     voice::settle(ui, state, all);
-    Seen { messages, end, people, voices, sent, join: None }
+    Seen { messages, end, people, voices, members: in_group, sent, join: None }
 }
 
 /// The names that "@" offers, over the field.
@@ -1776,9 +1833,10 @@ fn channel_row(ui: &mut Ui, g: &ChatGroup, front: ChatRoomId, ui_state: &mut Gro
     });
 }
 
-/// The column with who is in the group.
+/// The column with who is in the group. Returns the rows that are in sight.
 #[allow(clippy::too_many_arguments)]
-fn members(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, perms: &model::ChatRoleActions, ui_state: &mut GroupUiState, actions: &mut Vec<Action>, rect: Rect) {
+fn members(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, ui_state: &mut GroupUiState, actions: &mut Vec<Action>, rect: Rect) -> Vec<(Persona, egui::Response)> {
+    let mut rows = Vec::new();
     ui.painter().rect_filled(rect, SQUARE, hex(0x1d1f24));
     ui.painter().rect_filled(rect.with_max_x(rect.left() + 1.0), SQUARE, BLOCK);
     let mut inner = ui.new_child(UiBuilder::new().id_salt("members").max_rect(rect.with_min_x(rect.left() + 1.0)));
@@ -1798,7 +1856,7 @@ fn members(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, per
     ScrollArea::vertical().id_salt("member-list").auto_shrink(false).show(&mut below, |ui| {
         if let Some(found) = found {
             for p in &found {
-                member(ui, state, g, None, p, perms, ui_state, actions);
+                rows.extend(member(ui, state, None, p, actions));
             }
             return;
         }
@@ -1820,7 +1878,7 @@ fn members(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, per
             s::line(ui.painter(), pos2(end + 8.0, row.top() + 20.0), Align::Min, &format!("({})", of.len()), w::font(12.0), hex(0x666666));
             for (rank, p) in of {
                 seen.insert(p.steam_id);
-                member(ui, state, g, Some(*rank), p, perms, ui_state, actions);
+                rows.extend(member(ui, state, Some(*rank), p, actions));
             }
         };
         for (_, name, app) in shared {
@@ -1836,16 +1894,16 @@ fn members(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, per
             ui.label(w::text(t!("Showing {n} members · search for more", n = g.members.len()), 11.0, hex(0x666666)));
         }
     });
+    rows
 }
 
-/// One member, with the menu about them.
-#[allow(clippy::too_many_arguments)]
-fn member(ui: &mut Ui, state: &Client, g: &ChatGroup, rank: Option<i32>, p: &Persona, perms: &model::ChatRoleActions, ui_state: &mut GroupUiState, actions: &mut Vec<Action>) {
+/// One member. Nothing for a row out of sight, unless its menu is open.
+fn member(ui: &mut Ui, state: &Client, rank: Option<i32>, p: &Persona, actions: &mut Vec<Action>) -> Option<(Persona, egui::Response)> {
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width() - 14.0, 44.0), Sense::hover());
     let row = all.with_max_y(all.top() + 42.0);
     let id = ui.scope_id().with(("member", p.steam_id));
     if !ui.is_rect_visible(all) && !egui::Popup::is_id_open(ui.ctx(), menu::popup_id(id)) {
-        return;
+        return None;
     }
     let resp = ui.interact(row, id, Sense::click());
     let name = p.display_name();
@@ -1868,26 +1926,10 @@ fn member(ui: &mut Ui, state: &Client, g: &ChatGroup, rank: Option<i32>, p: &Per
         s::arrow_down(ui.painter(), pos2(end + 9.0, y - 6.0), tone(p).line);
     }
     s::focus(ui, &resp, row.shrink(2.0), SQUARE);
-    let me = p.steam_id == state.steam_id;
-    let below_me = !me && g.my_rank > rank.unwrap_or(20);
-    if !me && (resp.double_clicked() || resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+    if p.steam_id != state.steam_id && (resp.double_clicked() || resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
         actions.push(Action::OpenChat(p.steam_id));
     }
-    menu::plain(&resp, |rows| {
-        if !me && rows.item(t!("Send Message")) {
-            actions.push(Action::OpenChat(p.steam_id));
-        }
-        rows.group();
-        if rows.item(t!("View Profile")) {
-            actions.push(Action::Navigate { page: "profile".into(), arg: Some(p.steam_id.to_string()) });
-        }
-        if below_me && perms.can_kick && rows.item(t!("Kick|steam")) {
-            ui_state.modal = Some(GroupModal::ConfirmKick { group_id: g.id, steam_id: p.steam_id, name: name.clone() });
-        }
-        if below_me && perms.can_ban && rows.item(t!("Ban|steam")) {
-            ui_state.modal = Some(GroupModal::ConfirmBan { group_id: g.id, steam_id: p.steam_id, name: name.clone() });
-        }
-    });
+    Some((p.clone(), resp))
 }
 
 #[cfg(test)]
@@ -2456,6 +2498,71 @@ mod tests {
         assert_eq!(b.sent.take(), ["OpenChatGroup { group_id: 7 }", "LoadGroupHistory { group_id: 7, chat_id: 1, before: None }"].map(|s| s.to_owned()).to_vec());
         let narrow = seen(&mut b, 420.0);
         assert!(narrow.iter().any(|t| t == "General") && !narrow.iter().any(|t| t == "Text Channel" || t == "Group members"), "{narrow:?}");
+    }
+
+    #[test]
+    fn a_member_gets_roles_in_their_menu() {
+        let mut b = Bench::new();
+        let role = |role_id, name: &str, ordinal| model::ChatRole { role_id, name: name.into(), ordinal };
+        let member = |id, role_ids: &[u64]| model::ChatGroupMember { steam_id: id, account_id: steam_id_to_account(id), role_ids: role_ids.into(), ..Default::default() };
+        let rights = |role_id, can_kick| model::ChatRoleActions { role_id, can_kick, can_change_user_roles: can_kick, ..Default::default() };
+        let g = ChatGroup {
+            id: 7, name: "Squad".into(), owner_id: model::account_to_steam_id(1), default_role_id: 9, full_loaded: true,
+            roles: vec![role(3, "Captains", 0), role(4, "Referees", 1), role(9, "#ChatRoomRole_Member", 2)],
+            role_actions: vec![rights(3, true), rights(4, false), rights(9, false)],
+            members: vec![member(1, &[9]), member(2, &[4, 9])],
+            ..Default::default()
+        };
+        b.state.chat_groups.insert(7, g);
+        let mut ui_state = GroupUiState::default();
+        let size = vec2(1000.0, 600.0);
+        let mut frame = |b: &mut Bench, events| b.run(size, events, |ui, t, state, client, _| assert!(group(ui, t, state, client, 7, &mut ui_state, &mut Vec::new(), false, 600.0)));
+        let find = |texts: &[(String, Rect)], text: &str| texts.iter().rev().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text:?} in {texts:?}")).1.center();
+        let mut open = |b: &mut Bench, name: &str, entry: &str| {
+            let texts = frame(b, vec![]);
+            let at = find(&texts, name);
+            for events in [vec![egui::Event::PointerMoved(at)], pressed(at, PointerButton::Secondary, true), pressed(at, PointerButton::Secondary, false), vec![]] {
+                frame(b, events);
+            }
+            let texts = frame(b, vec![]);
+            // The entries stand beside the menu, or under theirs where there is no room.
+            let at = find(&texts, entry);
+            for events in [vec![egui::Event::PointerMoved(at)], pressed(at, PointerButton::Primary, true), pressed(at, PointerButton::Primary, false), vec![], vec![]] {
+                frame(b, events);
+            }
+            frame(b, vec![])
+        };
+        let texts = open(&mut b, "Wren", "Edit Roles");
+        assert!(texts.iter().any(|t| t.0 == "Everyone") && texts.iter().any(|t| t.0 == "Kick"), "{texts:?}");
+        b.sent.take();
+        for (name, change) in [("Captains", "GiveRole { steam_id: 2, role: 3 }"), ("Referees", "TakeRole { steam_id: 2, role: 4 }")] {
+            let texts = frame(&mut b, vec![]);
+            let at = find(&texts, name);
+            for events in [vec![egui::Event::PointerMoved(at)], pressed(at, PointerButton::Primary, true), pressed(at, PointerButton::Primary, false)] {
+                frame(&mut b, events);
+            }
+            assert_eq!(b.sent.take(), [format!("ChangeGroup {{ group_id: 7, change: {change} }}")], "the menu stays open");
+        }
+        // Everybody keeps the default role.
+        let texts = frame(&mut b, vec![]);
+        let at = find(&texts, "Everyone");
+        for events in [vec![egui::Event::PointerMoved(at)], pressed(at, PointerButton::Primary, true), pressed(at, PointerButton::Primary, false)] {
+            frame(&mut b, events);
+        }
+        assert!(b.sent.take().is_empty());
+
+        // Who can give no role sees only those that somebody has, and does not kick.
+        let mut b2 = Bench::new();
+        let mut g = b.state.chat_groups[&7].clone();
+        g.owner_id = 5;
+        b2.state.chat_groups.insert(7, g);
+        let texts = frame(&mut b2, vec![]);
+        let at = find(&texts, "Wren");
+        for events in [vec![egui::Event::PointerMoved(at)], pressed(at, PointerButton::Secondary, true), pressed(at, PointerButton::Secondary, false), vec![]] {
+            frame(&mut b2, events);
+        }
+        let texts = frame(&mut b2, vec![]);
+        assert!(texts.iter().any(|t| t.0 == "View Roles") && !texts.iter().any(|t| t.0 == "Kick" || t.0 == "Edit Roles"), "{texts:?}");
     }
 
     #[test]

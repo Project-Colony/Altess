@@ -132,8 +132,9 @@ pub enum View {
     /// A discussion thread by its Steam link.
     Thread(String),
     Achievements { app: AppId, friend: Option<SteamId> },
-    /// Screenshots, artwork, videos, Workshop items or guides someone shared.
-    UserFiles { user: SteamId, kind: FileKind },
+    /// Screenshots, artwork, videos, Workshop items or guides someone shared,
+    /// at first those of one game, or of all for 0.
+    UserFiles { user: SteamId, kind: FileKind, app: AppId },
     /// Another page of the app (store, Workshop browser, profile).
     Page(String, Option<String>),
 }
@@ -172,7 +173,8 @@ impl View {
             View::Thread(url) => (p("thread"), Some(url.clone())),
             View::Achievements { app, friend: None } => (p("achievements"), Some(app.to_string())),
             View::Achievements { app, friend: Some(f) } => (p("achievements"), Some(format!("{app}/{f}"))),
-            View::UserFiles { user, kind } => (p("user_files"), Some(format!("{user}/{}", kind_slug(*kind)))),
+            View::UserFiles { user, kind, app: 0 } => (p("user_files"), Some(format!("{user}/{}", kind_slug(*kind)))),
+            View::UserFiles { user, kind, app } => (p("user_files"), Some(format!("{user}/{}/{app}", kind_slug(*kind)))),
             View::Page(page, arg) => (page.clone(), arg.clone()),
         }
     }
@@ -189,7 +191,10 @@ impl View {
             "group" => View::Group { key: hub::group_path(first).map(|_| first.to_ascii_lowercase())?, tab: GroupTab::from_slug(rest)? },
             "thread" => View::Thread(arg.to_string()).filter_thread()?,
             "achievements" => View::Achievements { app: app?, friend: rest.parse().ok() },
-            "user_files" => View::UserFiles { user: first.parse().ok()?, kind: kind_from_slug(rest) },
+            "user_files" => {
+                let (kind, app) = rest.split_once('/').unwrap_or((rest, ""));
+                View::UserFiles { user: first.parse().ok()?, kind: kind_from_slug(kind), app: app.parse().unwrap_or(0) }
+            }
             _ => return None,
         })
     }
@@ -242,7 +247,7 @@ impl View {
             View::Forum { app, .. } => format!("{} · {}", game(app), t!("Discussions")),
             View::Thread(_) => t!("Discussions").to_string(),
             View::Achievements { app, .. } => format!("{} · {}", game(app), t!("Achievements")),
-            View::UserFiles { user, kind } => format!("{} · {}", state.persona(*user).name, files::kind_title(*kind)),
+            View::UserFiles { user, kind, .. } => format!("{} · {}", state.persona(*user).name, files::kind_title(*kind)),
             View::Page(p, _) => p.clone(),
         }
     }
@@ -253,6 +258,12 @@ impl View {
 pub fn route(url: &str) -> Option<View> {
     let url = rich::unwrap_link(url);
     crate::links::steam_pages().then(|| route_in_steam(&url)).flatten().or_else(|| route_in_all(&url))
+}
+
+/// Where a link in a text of the community goes in the app: one of these pages,
+/// or any other that Altess has.
+pub fn view_of(url: &str) -> Option<View> {
+    route(url).or_else(|| crate::links::in_app(&rich::unwrap_link(url)).map(|(page, arg)| View::Page(page, arg)))
 }
 
 /// Pages that only the Steam interface has: the Market, the front of the
@@ -348,14 +359,17 @@ fn route_in_all(url: &str) -> Option<View> {
                 let kind = match *what {
                     "images" => FileKind::Art,
                     "videos" => FileKind::Videos,
-                    "myworkshopfiles" if param("section").as_deref() == Some("guides") => FileKind::Guides,
-                    "myworkshopfiles" => FileKind::Items,
+                    "myworkshopfiles" => match param("section").as_deref() {
+                        Some("guides") => FileKind::Guides,
+                        Some("collections") => FileKind::Collections,
+                        _ => FileKind::Items,
+                    },
                     _ => FileKind::Screenshots,
                 };
-                Some(View::UserFiles { user: num(Some(id))?, kind })
+                Some(View::UserFiles { user: num(Some(id))?, kind, app: param("appid").and_then(|a| a.parse().ok()).unwrap_or(0) })
             }
             ["profiles", id, "inventory", ..] => Some(View::Page("inventory".into(), Some(num(Some(id))?.to_string()))),
-            ["profiles", id, ..] => Some(View::Page("profile".into(), Some(num(Some(id))?.to_string()))),
+            ["profiles", id] => Some(View::Page("profile".into(), Some(num(Some(id))?.to_string()))),
             _ => None,
         },
         "store.steampowered.com" => match parts.as_slice() {
@@ -483,7 +497,7 @@ pub struct HubView {
     ach_sort: u8,
     show_all_notes: bool,
     /// Game, show and sort picked on someone's files page.
-    user_filters: HashMap<(SteamId, FileKind), hub::UserFilter>,
+    user_filters: HashMap<(SteamId, FileKind, AppId), hub::UserFilter>,
     /// The search in that page's game menu.
     user_game_search: String,
     /// What is written in the search field of a forum or of a thread.
@@ -553,7 +567,7 @@ impl HubView {
                 }
             }
             rich::Click::Link(url) => {
-                if let Some(v) = route(&url) {
+                if let Some(v) = view_of(&url) {
                     io.go(v);
                 } else {
                     crate::links::open_http(&url);
@@ -610,7 +624,7 @@ impl HubView {
                 }
                 View::Group { key, tab } => w::centered(ui, 1100.0, pad, |ui| group::show(self, ui, t, io, key, *tab)),
                 View::Achievements { app, friend } => w::centered(ui, 1100.0, pad, |ui| achievements::show(self, ui, t, io, *app, *friend)),
-                View::UserFiles { user, kind } => w::centered(ui, wide, pad, |ui| files::user_files(self, ui, t, io, *user, *kind)),
+                View::UserFiles { user, kind, app } => w::centered(ui, wide, pad, |ui| files::user_files(self, ui, t, io, *user, *kind, *app)),
                 View::Page(..) => {}
             }
             if ui::steam(t) && !io.overlay {
@@ -820,10 +834,6 @@ impl Extension for Hub {
             self.view.forget_account();
         }
         match event {
-            Event::WorkshopUnsubscribed { result, .. } => match result {
-                Ok(()) => ctx.toast(t!("Unsubscribed. Steam will remove it from the game.")),
-                Err(e) => ctx.toast(e.clone()),
-            },
             Event::WorkshopChangeDone { on, off, failed, why } => {
                 let count = |n: &usize| crate::steam::web_style::count(*n as u64);
                 match (on, off) {
@@ -897,6 +907,9 @@ mod tests {
 
     #[test]
     fn routes_steam_links() {
+        // As in the other themes.
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        crate::links::use_steam_pages(false);
         assert_eq!(route("https://steamcommunity.com/sharedfiles/filedetails/?id=123456&searchtext="), Some(View::Item(123456)));
         assert_eq!(route("https://steamcommunity.com/workshop/filedetails/?id=9"), Some(View::Item(9)));
         assert_eq!(route("https://steamcommunity.com/app/413150/guides/"), Some(View::Guides(413150)));
@@ -914,8 +927,9 @@ mod tests {
         assert_eq!(route("https://steamcommunity.com/app/440/workshop/"), Some(View::Page("workshop".into(), Some("440".into()))));
         assert_eq!(route("https://store.steampowered.com/app/620/Portal_2/"), Some(View::Page("store".into(), Some("app:620".into()))));
         assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729"), Some(View::Page("profile".into(), Some("76561197960265729".into()))));
-        assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/screenshots/"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Screenshots }));
-        assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/myworkshopfiles/?section=guides"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Guides }));
+        assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/screenshots/"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Screenshots, app: 0 }));
+        assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/myworkshopfiles/?section=guides"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Guides, app: 0 }));
+        assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/myworkshopfiles/?section=collections&appid=620"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Collections, app: 620 }));
         assert_eq!(route("https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fstardewvalleywiki.com"), None);
         let group = |tab| Some(View::Group { key: "nightowls".into(), tab });
         assert_eq!(route("https://steamcommunity.com/groups/NightOwls"), group(GroupTab::Overview));
@@ -970,6 +984,29 @@ mod tests {
     }
 
     #[test]
+    fn links_in_texts_lead_to_every_page_that_altess_has() {
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        crate::links::use_steam_pages(true);
+        let state = client::State::default();
+        let local_state = local::LocalState::default();
+        for (url, page, arg) in [
+            ("https://store.steampowered.com/specials", "store", "section:specials"),
+            ("https://store.steampowered.com/points/shop", "store", "points"),
+            ("https://store.steampowered.com/search/?term=hades", "store", "search:hades"),
+            ("https://store.steampowered.com/charts/", "store", "charts:"),
+            ("https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fstore.steampowered.com%2Fwishlist%2F", "store", "wishlist"),
+            ("https://steamcommunity.com/id/hubsomebody/", "profile", "id:hubsomebody"),
+            ("https://steamcommunity.com/profiles/76561197960287930/games/", "profile", "76561197960287930/games"),
+            ("https://steamcommunity.com/app/620/guides/", "guides", "620"),
+        ] {
+            let mut io = Io::new(&state, &local_state, false);
+            HubView::default().follow(&mut io, rich::Click::Link(url.into()));
+            assert_eq!(io.open.first().map(View::to_page), Some((page.into(), Some(arg.into()))), "{url}");
+        }
+        assert_eq!(view_of("https://store.steampowered.com/sale/winter"), None);
+    }
+
+    #[test]
     fn pages_round_trip() {
         for v in [
             View::Hub { app: 1, tab: HubTab::All },
@@ -985,7 +1022,8 @@ mod tests {
             View::Group { key: "103582791429521412".into(), tab: GroupTab::Members },
             View::Achievements { app: 3, friend: None },
             View::Achievements { app: 3, friend: Some(76561197960265729) },
-            View::UserFiles { user: 76561197960265729, kind: FileKind::Guides },
+            View::UserFiles { user: 76561197960265729, kind: FileKind::Guides, app: 0 },
+            View::UserFiles { user: 76561197960265729, kind: FileKind::Collections, app: 620 },
         ] {
             let (page, arg) = v.to_page();
             assert_eq!(View::from_page(&page, arg.as_deref()), Some(v));

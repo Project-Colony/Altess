@@ -164,7 +164,7 @@ fn rules(ui: &mut Ui) {
         ui.painter().galley(rect.min + vec2(20.0, 1.0), text, color);
         s::focus(ui, &resp, rect, CornerRadius::ZERO);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            crate::links::open_http("https://support.steampowered.com/kb_article.php?ref=4045-USHJ-3810");
+            crate::links::open_http("https://help.steampowered.com/faqs/view/4045-USHJ-3810");
         }
     });
 }

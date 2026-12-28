@@ -349,6 +349,8 @@ enum MenuAct {
     Store,
     Help,
     Properties,
+    /// The controller layout, in the Steam interface.
+    Layout,
     ToggleCollection(usize),
     NewCollection,
     /// A picture of the player's own: "capsule", "hero" or "logo".
@@ -1074,6 +1076,8 @@ impl Library {
             }
             ("cdkeys", _) => self.steam_ask_keys(ctx, id),
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
+            ("layout", _) if ui::steam(ctx.theme) => self.steam_layout_of(id),
+            ("layout", _) => ctx.navigate("settings", Some(format!("controller:{id}"))),
             ("news", _) => self.reader = Some(Reader { app: id, index: 0 }),
             ("reviews", _) => {
                 let name = ctx.state.app_name(id).unwrap_or_default().to_string();
@@ -1569,6 +1573,7 @@ impl Library {
             MenuAct::Store => ctx.navigate("store", Some(format!("app:{id}"))),
             MenuAct::Help => ctx.navigate("support", Some(format!("game:{id}"))),
             MenuAct::Properties => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
+            MenuAct::Layout => self.steam_layout_of(id),
             MenuAct::ToggleCollection(i) => {
                 if let Some(c) = self.collections.get_mut(i) {
                     if c.games.contains(&id) {
@@ -2102,6 +2107,16 @@ impl Library {
                 }
                 Err(_) => !self.hide_collections && self.collections.iter().any(|c| collection_key(c) == place),
             },
+        }
+    }
+
+    /// Nothing stays open of a game that the limits of the account close.
+    pub(crate) fn leave_closed(&mut self, ctx: &Ctx) {
+        if self.props.as_ref().is_some_and(|p| ctx.state.hides(p.app)) {
+            self.props = None;
+        }
+        if self.selected.is_some_and(|id| ctx.state.hides(id)) {
+            self.return_home();
         }
     }
 
@@ -3743,18 +3758,13 @@ impl Library {
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
         let language = if s.language.is_empty() { i18n::language().steam_name().to_string() } else { s.language.clone() };
-        // Without a choice of its own a game stays on the version that is installed.
-        let branch = Some(s.branch.clone()).filter(|b| !b.is_empty()).or_else(|| {
-            let installed = local::manage::installed_build(ctx.local.games.iter().find(|g| g.app_id == id)?).1;
-            let app = ctx.state.apps.as_ref()?.get(&id)?;
-            // One that Steam took away isn't there.
-            app.branches.iter().any(|b| b.name == installed).then_some(installed)
-        });
+        let installed = ctx.local.games.iter().find(|g| g.app_id == id).map(|g| local::manage::installed_build(g).1);
+        let branch = branch_to_get(&s.branch, installed.as_deref(), ctx.state.apps.as_ref().and_then(|a| a.get(&id)));
         ctx.send(Command::Install(client::download::InstallRequest {
             app_id: id,
             library,
             steam_root,
-            branch: branch.unwrap_or_else(|| "public".into()),
+            branch,
             language,
             language_chosen: !s.language.is_empty(),
             skip_dlc: s.disabled_dlc.iter().copied().collect(),
@@ -4394,6 +4404,7 @@ impl Library {
         if ui::steam(&t) && !big_picture {
             self.finish_uninstalls(ctx);
             self.properties_window(ui, &t, ctx);
+            self.steam_layout_window(ui, ctx);
             self.over_any_page(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
             self.steam_questions(ui, ctx);
@@ -5272,6 +5283,15 @@ fn merge_activity_times(
         times.entry(id).and_modify(|known| *known = (*known).max(time)).or_insert(time);
     }
     times
+}
+
+/// The version to download: the one the player chose, else the installed one, or
+/// the public one if Steam took that away.
+fn branch_to_get(chosen: &str, installed: Option<&str>, app: Option<&model::OwnedApp>) -> String {
+    if !chosen.is_empty() {
+        return chosen.into();
+    }
+    installed.filter(|name| app.is_some_and(|a| a.branches.iter().any(|b| b.name == *name))).unwrap_or("public").into()
 }
 
 /// Steam's library activity: playing a game counts, and so does acquiring it.
@@ -6400,6 +6420,16 @@ impl crate::theme_renderer::LibraryHost for Library {
 #[cfg(test)]
 mod themed_library_tests {
     use super::*;
+
+    #[test]
+    fn a_game_stays_on_the_installed_version() {
+        let branch = |name: &str, password| model::Branch { name: name.into(), password, ..Default::default() };
+        let app = model::OwnedApp { branches: vec![branch("public", false), branch("beta", false), branch("staff", true)], ..Default::default() };
+        let get = |chosen, installed| branch_to_get(chosen, installed, Some(&app));
+        assert_eq!((get("", Some("beta")), get("", Some("staff"))), ("beta".into(), "staff".into()));
+        assert_eq!(get("public", Some("beta")), "public", "the player's choice counts");
+        assert_eq!((get("", Some("gone")), get("", None)), ("public".into(), "public".into()));
+    }
 
     #[test]
     fn a_link_asks_before_it_checks_a_games_files() {

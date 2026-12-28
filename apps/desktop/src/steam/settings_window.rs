@@ -101,6 +101,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
         let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut asked };
         app.registry.show_page("settings", ui, env);
         super::menus::leaving(app, ui.ctx());
+        crate::parental::show(app, ui.ctx(), crate::parental::Place::Settings, &mut asked);
     });
     (app.steam.settings.open, app.steam.settings.seen) = (open, open);
     for action in asked {
@@ -191,11 +192,20 @@ pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], add: i
 }
 
 /// [`window`] that can be made smaller than it opens, down to `least`.
-pub fn window_from(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], least: [f32; 2], mut add: impl FnMut(&mut Ui)) -> bool {
+pub fn window_from(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], least: [f32; 2], add: impl FnMut(&mut Ui)) -> bool {
+    window_with(ctx, id, title, size, least, shell::window_buttons, add)
+}
+
+/// [`window`] with only the cross in its corner, as Steam has small windows.
+pub fn dialog(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], add: impl FnMut(&mut Ui)) -> bool {
+    window_with(ctx, id, title, size, size, shell::window_cross, add)
+}
+
+fn window_with(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], least: [f32; 2], buttons: fn(&Ui, egui::Pos2), mut add: impl FnMut(&mut Ui)) -> bool {
     ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.entry(id).or_default());
     let mut open = true;
     ctx.show_viewport_immediate(id, builder(ctx, id, title, size, least), |ui, _| {
-        open &= framed(ui, id, least, 1.0, |ui| {
+        open &= framed_with(ui, id, least, 1.0, buttons, |ui| {
             crate::chrome::drag_area(ui, ui.max_rect().with_max_y(32.0), true);
             add(ui);
         });
@@ -223,6 +233,10 @@ pub fn builder(ctx: &Context, id: ViewportId, title: &str, first: [f32; 2], leas
 /// the buttons and the edges. `light` is how strong the light of the top edge
 /// is, 0 to 1. False once it has been closed.
 pub fn framed(ui: &mut Ui, id: ViewportId, least: [f32; 2], light: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    framed_with(ui, id, least, light, shell::window_buttons, add)
+}
+
+fn framed_with(ui: &mut Ui, id: ViewportId, least: [f32; 2], light: f32, buttons: fn(&Ui, egui::Pos2), add: impl FnOnce(&mut Ui)) -> bool {
     let open = !ui.input(|i| i.viewport().close_requested());
     let all = ui.max_rect();
     let first = ui.data(|d| d.get_temp::<Place>(place_id(id))).map_or(all.size(), |place| place.first);
@@ -239,7 +253,7 @@ pub fn framed(ui: &mut Ui, id: ViewportId, least: [f32; 2], light: f32, add: imp
     if crate::chrome::system_frame(ui.ctx()) {
         return open;
     }
-    shell::window_buttons(ui, all.right_top());
+    buttons(ui, all.right_top());
     if !crate::chrome::fills_screen(ui.ctx()) {
         shell::grip(ui.painter(), all.right_bottom());
     }
@@ -316,7 +330,14 @@ pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>
                 }
                 continue;
             };
-            let height = if glyph.is_some() { 40.0 } else { 36.0 };
+            let side = if glyph.is_some() { 56.0 } else { 24.0 };
+            // A name that is too long for one line gets a second one.
+            let format = egui::TextFormat { line_height: Some(18.0), ..egui::TextFormat::simple(w::font(14.0), Color32::PLACEHOLDER) };
+            let mut job = egui::text::LayoutJob::single_section(name.to_string(), format);
+            (job.wrap.max_width, job.wrap.max_rows) = (ui.available_width() - 8.0 - side, 2);
+            let name_lines = ui.painter().layout_job(job);
+            let more = 18.0 * (name_lines.rows.len() as f32 - 1.0);
+            let height = if glyph.is_some() { 40.0 } else { 36.0 } + more;
             let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
             let on = *page == current;
             resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
@@ -329,13 +350,10 @@ pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>
             };
             let p = ui.painter();
             p.rect_filled(row, SQUARE, fill);
-            let mut left = row.left() + 24.0;
             if let Some(glyph) = glyph {
-                glyphs::paint(ui, Rect::from_min_size(pos2(left, row.center().y - 10.0), Vec2::splat(20.0)), *glyph, color);
-                left += 32.0;
+                glyphs::paint(ui, Rect::from_min_size(pos2(row.left() + 24.0, row.center().y - 10.0), Vec2::splat(20.0)), *glyph, color);
             }
-            let name = s::cut(p, name, w::font(14.0), color, row.right() - 8.0 - left);
-            s::galley(p, pos2(left, row.center().y), Align::Min, name, color);
+            s::galley(p, pos2(row.left() + side, row.center().y - more / 2.0), Align::Min, name_lines, color);
             s::focus(ui, &resp, row.shrink(3.0), SQUARE);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 picked = Some(*page);
@@ -467,7 +485,7 @@ pub fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
 }
 
 #[cfg(test)]
-fn rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32)> {
+pub fn rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32)> {
     shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect()
 }
 
@@ -598,6 +616,22 @@ mod tests {
             assert_eq!((card.left(), card.right(), card.top()), (column + 24.0, width - 26.0, 80.0), "{width}");
             assert_eq!(card.height(), 18.0 + 24.0);
         }
+    }
+
+    #[test]
+    fn a_long_name_gets_a_second_line_in_a_higher_entry() {
+        let ctx = steam();
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(850.0, 722.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            list(ui, "Altess", &[Entry::Page(1, "Current layout of all buttons of the controller", None), Entry::Page(2, "Short", None)], 1);
+        });
+        out.textures_delta.clear();
+        let entry = find(&rects(&out.shapes), s::MENU)[0];
+        assert_eq!((entry.top(), entry.height()), (80.0, 54.0));
+        let texts = texts(&out.shapes);
+        let place = |text: &str| texts.iter().find(|t| t.0.starts_with(text)).unwrap().1;
+        assert!(place("Current").height() > 20.0 && (place("Current").center().y - entry.center().y).abs() < 1.0, "{:?} in {entry:?}", place("Current"));
+        assert!(place("Short").center().y > 134.0);
     }
 
     #[test]

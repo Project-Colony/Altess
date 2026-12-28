@@ -4,14 +4,14 @@
 use super::friends::{Ask, Cx, game_icon};
 use super::friends_dialogs::Dialog;
 use super::{glyphs, voice};
-use crate::builtin::community::accept_invite;
-use crate::builtin::group_chat::ChatTarget;
+use crate::builtin::community::{Sender, accept_invite};
+use crate::builtin::group_chat::{ChatTarget, GroupModal};
 use client::Command;
 use egui::containers::menu::{MenuConfig, SubMenu, menu_style};
 use egui::{Align, Color32, CornerRadius, Id, Layout, Popup, PopupAnchor, PopupCloseBehavior, PopupKind, Pos2, Rect, Response, Role, Sense, SetOpenCommand, Shape, Stroke, Style, Ui, Vec2, WidgetInfo, pos2, vec2};
 use extensions::{Action, Env};
 use i18n::t;
-use model::{AppId, ChatGroup, Persona, PersonaState, Relationship, SteamId};
+use model::{AppId, ChatGroup, ChatRight, GroupChange, Persona, PersonaState, Relationship, SteamId};
 use ui::steam_style::{self as s, hex};
 use ui::widgets as w;
 
@@ -337,14 +337,15 @@ pub(super) fn show(ui: &Ui, menu: &mut Option<OfFriend>, cx: &mut Cx) {
         .layout(Layout::top_down_justified(Align::Min))
         .anchor_widget(of.row)
         .open_memory(opens);
-    if dressed(popup).show(|ui| filled(ui, |rows| person_rows(rows, cx, &p, false))).is_none() {
+    if dressed(popup).show(|ui| filled(ui, |rows| person_rows(rows, cx, &p, false, None))).is_none() {
         *menu = None;
     }
 }
 
 /// The entries about a person. `in_chat`: from the tab or a message, where
 /// "Send Message" would lead to the place where one already is.
-pub(super) fn person_rows(rows: &mut Rows, cx: &mut Cx, p: &Persona, in_chat: bool) {
+/// `group`: the chat with a group where they were seen, see [`moderation`].
+pub(super) fn person_rows(rows: &mut Rows, cx: &mut Cx, p: &Persona, in_chat: bool, group: Option<(&ChatGroup, &mut Option<GroupModal>)>) {
     let id = p.steam_id;
     let relation = cx.state.friends.get(&id).copied().unwrap_or(Relationship::None);
     let friend = relation == Relationship::Friend;
@@ -354,6 +355,9 @@ pub(super) fn person_rows(rows: &mut Rows, cx: &mut Cx, p: &Persona, in_chat: bo
     if id == cx.state.steam_id {
         if rows.item(t!("View Profile")) {
             cx.go("profile", id.to_string());
+        }
+        if let Some((g, asks)) = group {
+            moderation(rows, cx.client, g, model::steam_id_to_account(id), p, asks);
         }
         return;
     }
@@ -373,6 +377,9 @@ pub(super) fn person_rows(rows: &mut Rows, cx: &mut Cx, p: &Persona, in_chat: bo
     let said = cx.state.chats.get(&id).filter(|_| in_chat).and_then(|chat| chat.iter().rev().find(|m| m.from == id));
     if let Some(said) = said && rows.item(t!("Report|steam")) {
         super::chat_report::ask(rows.ui().ctx(), cx.state.steam_id, client::ChatRecipient::Friend(id), id, (said.time as u32, said.ordinal));
+    }
+    if let Some((g, asks)) = group {
+        moderation(rows, cx.client, g, model::steam_id_to_account(cx.state.steam_id), p, asks);
     }
     if friend {
         rows.submenu(t!("Trading|steam"), |rows| {
@@ -557,15 +564,15 @@ pub(super) fn game(rows: &mut Rows, state: &client::State, app: AppId, name: &st
 
 /// The menu of a person inside a chat: a tab, a message, the list of members.
 /// `more` adds what only that place has, before everything else. Over it stands
-/// the volume of somebody who is in a voice chat with me.
-pub(super) fn person_in_chat(resp: &Response, cx: &mut Cx, p: &Persona, in_chat: bool, more: impl FnOnce(&mut Rows, &mut Cx)) {
+/// the volume of somebody who is in a voice chat with me. `group` as in [`person_rows`].
+pub(super) fn person_in_chat(resp: &Response, cx: &mut Cx, p: &Persona, in_chat: bool, group: Option<(&ChatGroup, &mut Option<GroupModal>)>, more: impl FnOnce(&mut Rows, &mut Cx)) {
     context(resp, |rows| {
         if p.steam_id != cx.state.steam_id && cx.state.voice.call.as_ref().is_some_and(|c| c.people.iter().any(|one| one.steam_id == p.steam_id)) {
             rows.place(|ui| voice::volume(ui, cx.state, cx.client, p.steam_id));
             rows.line = Some(hex(0x464c52));
         }
         more(rows, cx);
-        person_rows(rows, cx, p, in_chat);
+        person_rows(rows, cx, p, in_chat, group);
     });
 }
 
@@ -607,6 +614,50 @@ fn create(rows: &mut Rows, cx: &mut Cx) {
     if rows.item(t!("Create Category")) {
         cx.asked.push(Ask::Dialog(Dialog::new_category(None)));
     }
+}
+
+/// What one may do to a member of a group: kick, ban, give roles. The question
+/// that follows goes to `asks`. `me`: my account.
+pub(super) fn moderation(rows: &mut Rows, client: &impl Sender, g: &ChatGroup, me: u32, p: &Persona, asks: &mut Option<GroupModal>) {
+    let id = p.steam_id;
+    // Who wrote a message can have left since. Of a large group only some members are known.
+    if !g.virtualized_members && !g.members.iter().any(|m| m.steam_id == id) {
+        return;
+    }
+    if g.may_act_on(me, ChatRight::Kick, id) && rows.item(t!("Kick|steam")) {
+        *asks = Some(GroupModal::kick(g.id, id, p.display_name()));
+    }
+    if g.may_act_on(me, ChatRight::Ban, id) && rows.item(t!("Ban|steam")) {
+        *asks = Some(GroupModal::ConfirmBan { group_id: g.id, steam_id: id, name: p.display_name() });
+    }
+    roles(rows, client, g, me, id);
+}
+
+/// "Edit Roles", or "View Roles" for who cannot give any: the roles of a
+/// member, with a tick at those they have. The menu stays open.
+fn roles(rows: &mut Rows, client: &impl Sender, g: &ChatGroup, me: u32, of: SteamId) {
+    let owner = of == g.owner_id;
+    // Of a large group Steam sends members without their roles.
+    let Some(has) = g.members.iter().find(|m| m.steam_id == of).map(|m| &m.role_ids).filter(|r| owner || !r.is_empty()) else { return };
+    let mut list: Vec<_> = g.roles.iter().filter(|r| has.contains(&r.role_id) || g.may_assign_role(me, r.role_id)).collect();
+    list.sort_by_key(|r| (r.role_id == g.default_role_id, r.role_id));
+    let gives = !owner && list.iter().any(|r| g.may_assign_role(me, r.role_id));
+    rows.submenu(if gives { t!("Edit Roles|menu") } else { t!("View Roles") }, |rows| {
+        if owner {
+            return rows.dead(t!("Owner|group"));
+        }
+        for role in list {
+            let (id, name) = (role.role_id, super::group_settings::role_name(g, role));
+            let on = has.contains(&id);
+            let look = Row { left: 26.0, tick: Some(on), ..Row::default() };
+            if !g.may_assign_role(me, id) {
+                rows.off(&name, look);
+            } else if rows.row(&name, look).clicked() {
+                let change = if on { GroupChange::TakeRole { steam_id: of, role: id } } else { GroupChange::GiveRole { steam_id: of, role: id } };
+                client.send(Command::ChangeGroup { group_id: g.id, change });
+            }
+        }
+    });
 }
 
 /// The menu of a group chat.

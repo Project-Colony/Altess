@@ -571,7 +571,7 @@ fn read_about(all: &Answers, app: AppId) -> About {
 fn read_shared(all: &Answers, v: &Value) -> Shared {
     let creator = text(v, "creator");
     let person = all.iter().find(|(key, _)| key[0] == "PlayerLinkDetails" && key[1] == creator.as_str()).map_or(&Value::Null, |a| &a.1);
-    let mature = rows(&v["content_descriptorids"]).iter().any(|c| c.as_i64().is_some_and(|c| crate::hub::MATURE.contains(&(c as i32))));
+    let kinds: Vec<u32> = rows(&v["content_descriptorids"]).iter().filter_map(Value::as_u64).map(|c| c as u32).collect();
     Shared {
         author: text(&person["public_data"], "persona_name"),
         stars: v["star_rating"].as_i64().filter(|n| (1..=5).contains(n)).map(|n| n as u8),
@@ -591,7 +591,8 @@ fn read_shared(all: &Answers, v: &Value) -> Shared {
             updated: number(v, "time_updated"),
             comments: number(v, "num_comments_public") as u32,
             tags: rows(&v["tags"]).iter().map(|t| text(t, "display_name")).filter(|t| !t.is_empty()).collect(),
-            mature,
+            mature: kinds.iter().any(|c| crate::hub::MATURE.contains(&(*c as i32))),
+            kinds,
             ..Default::default()
         },
     }
