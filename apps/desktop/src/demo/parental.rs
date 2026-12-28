@@ -11,7 +11,7 @@ use model::{AppId, OwnedApp};
 use std::collections::HashMap;
 
 pub struct Limits {
-    guard: Guard,
+    pub guard: Guard,
     apps: Vec<OwnedApp>,
 }
 
@@ -45,6 +45,7 @@ impl Limits {
     /// What the engine would say to `cmd`. `None`: it is for the rest of the demo.
     pub fn answer(&mut self, cmd: &Command) -> Option<Vec<Event>> {
         if let Some((why, tell)) = self.guard.refuses(cmd, clock(0)) {
+            self.guard.put_off(cmd.clone());
             return Some(tell.then_some(Event::ParentalBlocked(why)).into_iter().collect());
         }
         Some(match cmd {

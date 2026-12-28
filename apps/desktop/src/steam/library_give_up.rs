@@ -127,6 +127,8 @@ impl Library {
         });
         let closed = modal.should_close() && !matches!(step, Step::Sent(_));
         self.steam.give_up.asked = match modal.inner {
+            // In Family View the PIN comes first. The question waits behind it.
+            Some(0) if !crate::parental::opens(ui.ctx(), Some(model::parental::Feature::Settings), None) => Some((id, step)),
             Some(0) => {
                 ctx.send(Command::GiveUpGame { app_id: id });
                 Some((id, Step::Sent(ui.input(|i| i.time))))
@@ -218,6 +220,22 @@ mod tests {
         assert!(painted.texts.iter().any(|t| t.1.contains("with Game 2.")));
         bench.state.apps.as_mut().unwrap().get_mut(&1).unwrap().kind = "demo".into();
         assert_eq!(offered(&bench.state, 1), Removal::No);
+    }
+
+    #[test]
+    fn in_family_view_nothing_is_sent_before_the_pin() {
+        let mut bench = bench();
+        let settings = model::parental::Settings { pin: true, ..Default::default() };
+        bench.state.parental = model::parental::Parental { settings: Some(settings.into()), ..Default::default() };
+        crate::parental::share(&bench.state, &bench.egui);
+        let at = asked(&mut bench, 1).text("Remove").center();
+        click(&mut bench, at);
+        // The question for the PIN is over this one, which waits.
+        assert!(bench.sent.is_empty() && bench.library.steam.give_up.asked == Some((1, Step::Question)), "{:?}", bench.sent);
+        bench.state.parental.unlocked = true;
+        crate::parental::share(&bench.state, &bench.egui);
+        click(&mut bench, at);
+        assert!(matches!(bench.sent[..], [Command::GiveUpGame { app_id: 1 }]), "{:?}", bench.sent);
     }
 
     #[test]

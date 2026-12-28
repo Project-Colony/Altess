@@ -3,14 +3,16 @@
 //! invited and who is banned. What I may not change is not offered.
 
 use super::friends::{self as list, cut, hand, over, spot};
-use super::{glyphs, group_dialogs, settings_window as window};
+use super::{chat, friends_dialogs, friends_menu as menu, glyphs, group_dialogs, settings_window as window};
 use crate::app::SteamApp;
 use crate::builtin::community::Sender;
 use crate::builtin::group_chat::{GroupModal, GroupUiState};
+use crate::builtin::screenshots::steam as screenshots;
 use client::{ChatPicture, Command, Event, State as Client};
-use egui::{Align, Color32, Context, CornerRadius, Key, Rect, Role, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, ViewportId, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, Context, CornerRadius, Key, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, ViewportId, WidgetInfo, pos2, vec2};
+use extensions::Action;
 use i18n::t;
-use model::{ChatGroup, ChatRight, ChatRole, ChatRoomChannel, GroupChange, GroupChatId, GroupInviteRef, SteamId, steam_id_to_account};
+use model::{ChatGroup, ChatRight, ChatRole, ChatRoomChannel, GroupChange, GroupChatId, GroupInviteRef, Persona, SteamId, steam_id_to_account};
 use std::collections::{HashMap, HashSet};
 use ui::steam_style::{self as s, Look, hex};
 use ui::widgets as w;
@@ -29,6 +31,8 @@ const GREY: Color32 = hex(0x969696);
 const WAIT: f64 = 4.0;
 /// How long a picture may take, in seconds.
 const UPLOAD: f64 = 120.0;
+/// How long Steam may take to make a link and to send the list with it, in seconds.
+const LINK: f64 = 60.0;
 /// The number before that of a community group in its long form.
 const CLANS: u64 = 103_582_791_429_521_408;
 /// Steam's end of a link that does not end.
@@ -86,17 +90,21 @@ struct View {
     name: Field,
     tagline: Field,
     role_name: Field,
+    /// The name for a chat that has none, until it is sent.
+    draft: String,
     /// The question over the window.
     ask: GroupUiState,
     /// The lists that Steam was asked for.
     loaded: HashSet<Page>,
     /// Rights that were switched: what they are to be, and when that was.
     switched: HashMap<(u64, ChatRight), (bool, f64)>,
-    /// The links there were when a new one was asked for, and the new one.
-    before: Option<HashSet<String>>,
+    /// When a new link was asked for, and the last one that Steam made here.
+    making: Option<f64>,
     link: Option<String>,
     /// When a picture went out. Without a connection nothing answers.
     uploads: Option<f64>,
+    /// Who is on the page, with their places: they have a menu.
+    people: Vec<(Persona, Response)>,
 }
 
 /// A text that is saved when its field is left, as in Steam.
@@ -154,18 +162,29 @@ pub fn take(state: &mut State, ctx: &Context, asked: &mut GroupUiState) {
 }
 
 /// Called on every frame, see [`super::windows`].
-pub fn show(app: &mut SteamApp, ctx: &Context) {
+pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
     let own = &mut app.steam.group_settings;
     let Some(group) = own.group else { return };
     let title = title_of();
-    if std::mem::take(&mut own.asked) && own.seen && window::raise(ctx, app.tray.wayland(), window_id(), title) {
+    // Friends can be closed by Family View while the window is open.
+    let mut stays = app.state.chat_groups.contains_key(&group) && !app.state.closed(model::parental::Feature::Friends);
+    if std::mem::take(&mut own.asked) && own.seen && stays && window::raise(ctx, app.tray.wayland(), window_id(), title) {
         return;
     }
     let mut view = std::mem::take(&mut own.view);
-    let mut stays = app.state.chat_groups.contains_key(&group);
     if stays {
         let mut wanted = true;
-        let open = window::dialog(ctx, window_id(), title, SIZE, |ui| wanted &= draw(ui, &app.state, &app.client, group, &mut view));
+        let open = window::dialog(ctx, window_id(), title, SIZE, |ui| {
+            wanted &= draw(ui, &app.state, &app.client, group, &mut view);
+            let mut asked = Vec::new();
+            list::with_cx(app, actions, &mut asked, |cx| {
+                for (p, resp) in view.people.drain(..) {
+                    menu::person_in_chat(&resp, cx, &p, false, None, |_, _| {});
+                }
+            });
+            list::finish(app, ui.ctx(), asked, actions);
+            friends_dialogs::show(app, ui.ctx());
+        });
         stays = open && wanted;
     }
     let own = &mut app.steam.group_settings;
@@ -177,27 +196,44 @@ pub fn show(app: &mut SteamApp, ctx: &Context) {
     }
 }
 
-/// Steam's answer to a change. The window tells why one was refused, or a
-/// pop-up when it is closed.
-pub fn answered(app: &mut SteamApp, now: f64, e: &Event) {
-    let (group, refused) = match e {
-        Event::GroupChanged { group_id, result, .. } => (*group_id, result.as_ref().err()),
-        Event::GroupPictureSet { group_id, result } => {
-            if app.steam.group_settings.group == Some(*group_id) {
-                app.steam.group_settings.view.uploads = None;
-            }
-            (*group_id, result.as_ref().err())
-        }
-        _ => return,
-    };
-    let Some(why) = refused.map(|e| i18n::tr_dyn(e)) else { return };
+/// Steam's answer to a change. The window tells why one was refused. When it is
+/// closed, the window with the chats does, or else a pop-up.
+pub fn answered(app: &mut SteamApp, ctx: &Context, now: f64, e: &Event) {
+    let (Event::GroupChanged { group_id, .. } | Event::GroupPictureSet { group_id, .. } | Event::GroupLinkMade { group_id, .. }) = e else { return };
     let own = &mut app.steam.group_settings;
-    if own.group == Some(group) {
-        own.view.switched.clear();
-        own.view.ask.modal = Some(GroupModal::Refused { why });
-    } else {
+    let open = own.group == Some(*group_id);
+    let mut nobody = View::default();
+    let Some(why) = hear(if open { &mut own.view } else { &mut nobody }, e) else { return };
+    if !open && !chat::tell(app, ctx, t!("Error|steam"), &why) {
         app.toast(now, t!("Something went wrong"), why);
     }
+}
+
+/// Takes such an answer into the window. Returns why Steam refused.
+fn hear(view: &mut View, e: &Event) -> Option<String> {
+    let refused = match e {
+        Event::GroupChanged { result, .. } => result.as_ref().err(),
+        Event::GroupPictureSet { result, .. } => {
+            view.uploads = None;
+            result.as_ref().err()
+        }
+        Event::GroupLinkMade { result, .. } => {
+            view.making = None;
+            if let Ok(code) = result {
+                view.link = Some(code.clone());
+            }
+            result.as_ref().err()
+        }
+        _ => None,
+    };
+    let why = i18n::tr_dyn(refused?);
+    view.switched.clear();
+    view.ask.modal = Some(refusal(why.clone()));
+    Some(why)
+}
+
+fn refusal(text: String) -> GroupModal {
+    GroupModal::Notice { title: t!("Error|steam").into(), text }
 }
 
 /// One frame of the window. False once it is to be closed.
@@ -216,7 +252,7 @@ fn draw(ui: &mut Ui, state: &Client, client: &impl Sender, group: GroupChatId, v
     let small = || s::font_light(13.0);
     let widest = pages.iter().map(|p| wide(p.title(), w::font(15.0))).fold(wide(title_of(), small()).max(26.0 + wide(t!("Leave Group Chat"), small())), f32::max);
     let (nav, page) = all.split_left_right_at_x(all.left() + widest.clamp(140.0, 220.0) + 48.0);
-    navigation(ui, state, g, pages, view, nav);
+    let next = navigation(ui, state, g, pages, view, nav);
 
     let p = ui.painter();
     p.rect_filled(page, SQUARE, s::DIALOG);
@@ -261,12 +297,19 @@ fn draw(ui: &mut Ui, state: &Client, client: &impl Sender, group: GroupChatId, v
         }
         ui.add_space(24.0);
     });
+    // Only now: a field of the page that is left has just given its text away.
+    if let Some(next) = next {
+        (view.page, view.role) = (next, None);
+        (view.name.typed, view.tagline.typed) = (None, None);
+        ui.ctx().request_repaint();
+    }
     group_dialogs::show(ui.ctx(), state, client, &mut view.ask);
     !(alone && ui.input(|i| i.key_pressed(Key::Escape)))
 }
 
-/// The list of the pages, and the way out of the group under it.
-fn navigation(ui: &mut Ui, state: &Client, g: &ChatGroup, pages: &[Page], view: &mut View, nav: Rect) {
+/// The list of the pages, and the way out of the group under it. Returns the page that was clicked.
+fn navigation(ui: &mut Ui, state: &Client, g: &ChatGroup, pages: &[Page], view: &mut View, nav: Rect) -> Option<Page> {
+    let mut next = None;
     ui.painter().rect_filled(nav, SQUARE, hex(0x2a2d34));
     let left = nav.left() + 24.0;
     let heading = cut(ui, &title_of().to_uppercase(), s::font_light(13.0), nav.width() - 40.0);
@@ -283,7 +326,7 @@ fn navigation(ui: &mut Ui, state: &Client, g: &ChatGroup, pages: &[Page], view: 
         s::galley(ui.painter(), row.left_top() + vec2(0.0, 9.0), Align::Min, words, color);
         s::focus(ui, &resp, row.expand2(vec2(4.0, 3.0)), 2);
         if hand(resp).clicked() {
-            (view.page, view.role) = (*page, None);
+            next = Some(*page);
         }
         top = row.bottom() + 10.0;
     }
@@ -302,6 +345,7 @@ fn navigation(ui: &mut Ui, state: &Client, g: &ChatGroup, pages: &[Page], view: 
     if hand(resp).clicked() {
         ask_leave(state, g, view);
     }
+    next
 }
 
 fn ask_leave(state: &Client, g: &ChatGroup, view: &mut View) {
@@ -341,9 +385,10 @@ fn body(ui: &mut Ui, text: &str, after: f32) {
 }
 
 /// A button at `at`. Everything in these windows that has no weight of its own
-/// is light, also the words on the buttons.
-fn button(ui: &Ui, label: &str, glyph: Option<glyphs::Glyph>, look: Look, on: bool, at: Rect) -> bool {
-    let resp = ui.interact(at, ui.scope_id().with(("button", label, at.left() as i32, at.top() as i32)), if on { Sense::click() } else { Sense::hover() });
+/// is light, also the words on the buttons. `about` tells the button from
+/// others with the same words.
+fn button(ui: &Ui, about: impl std::hash::Hash + std::fmt::Debug, label: &str, glyph: Option<glyphs::Glyph>, look: Look, on: bool, at: Rect) -> bool {
+    let resp = ui.interact(at, ui.scope_id().with(("button", label, about)), if on { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, on, label));
     let (k, down) = (if on { over(ui, &resp) } else { 0.0 }, resp.is_pointer_button_down_on());
     let p = ui.painter();
@@ -369,7 +414,7 @@ fn button(ui: &Ui, label: &str, glyph: Option<glyphs::Glyph>, look: Look, on: bo
 fn button_below(ui: &mut Ui, label: &str, look: Look, on: bool, wide: f32, end: f32) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     let right = row.right() - end;
-    button(ui, label, None, look, on, Rect::from_min_max(pos2(right - wide, row.top()), pos2(right, row.bottom())))
+    button(ui, (), label, None, look, on, Rect::from_min_max(pos2(right - wide, row.top()), pos2(right, row.bottom())))
 }
 
 /// A line in capitals as over a field, without its space. Returns where it is.
@@ -427,7 +472,7 @@ fn picture(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, may: bool, view: &m
                 view.uploads = Some(now);
                 client.send(Command::SetGroupPicture { group_id: g.id, picture });
             }
-            Err(e) => view.ask.modal = Some(GroupModal::Refused { why: i18n::tr_dyn(&e) }),
+            Err(e) => view.ask.modal = Some(refusal(i18n::tr_dyn(&e))),
         }
     }
 }
@@ -462,19 +507,23 @@ fn details(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, may
     }
     s::field_title(ui, t!("Group Chat Owner"));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-    person(ui, state, g.owner_id, rect);
+    view.people.push(person(ui, state, g.owner_id, rect, true));
 }
 
-/// Picture, name and state of somebody.
-fn person(ui: &Ui, state: &Client, id: SteamId, rect: Rect) {
+/// Picture and name of somebody, and with `more` what they do.
+fn person(ui: &Ui, state: &Client, id: SteamId, rect: Rect, more: bool) -> (Persona, Response) {
     let p = state.persona(id);
+    let resp = ui.interact(rect, ui.scope_id().with(("person", id)), Sense::CLICK);
     let y = rect.center().y;
     let x = list::picture(ui, &p, rect.left(), y, true);
     let tone = list::tone(&p);
     let name = if p.name.is_empty() { cut(ui, &id.to_string(), w::font(13.0), rect.right() - x) } else { list::name_line(ui, &p, w::font(13.0), tone.name, rect.right() - x) };
-    s::galley(ui.painter(), pos2(x, y - 6.0), Align::Min, name, tone.name);
-    let line = cut(ui, &list::state_word(state, &p), w::font(12.0), rect.right() - x);
-    s::galley(ui.painter(), pos2(x, y + 10.0), Align::Min, line, tone.line);
+    s::galley(ui.painter(), pos2(x, if more { y - 6.0 } else { y }), Align::Min, name, tone.name);
+    if more {
+        let line = cut(ui, &list::state_word(state, &p), w::font(12.0), rect.right() - x);
+        s::galley(ui.painter(), pos2(x, y + 10.0), Align::Min, line, tone.line);
+    }
+    (p, resp)
 }
 
 // ---------- channels ----------
@@ -487,7 +536,7 @@ fn channels(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, me: u32, view: &mu
         let half = (row.width() - 28.0) / 2.0;
         for (n, (label, glyph, voice)) in [(t!("Create new text channel"), glyphs::CHANNEL, false), (t!("Create new voice channel|group"), glyphs::SPEAKER, true)].into_iter().enumerate() {
             let at = Rect::from_min_size(pos2(row.left() + n as f32 * (half + 28.0), row.top()), vec2(half, 44.0));
-            if button(ui, label, Some(glyph), Look::Grey, true, at) {
+            if button(ui, (), label, Some(glyph), Look::Grey, true, at) {
                 view.ask.modal = Some(GroupModal::CreateChannel { group_id: g.id, name: String::new(), allow_voice: voice });
             }
         }
@@ -556,7 +605,7 @@ fn channel(ui: &mut Ui, room: &ChatRoomChannel, home: bool, may: bool, moves: (b
     }
     let left = row.left() + 32.0;
     // Steam calls it that whatever its name is.
-    let name = if home { t!("Home|steam") } else { &room.name };
+    let name = if home { t!("Home|channel") } else { &room.name };
     let format = egui::TextFormat { italics: home, ..egui::TextFormat::simple(if home { w::font_bold(14.0) } else { s::font_light(14.0) }, soft) };
     let words = s::cut_job(ui.painter(), egui::text::LayoutJob::single_section(name.to_owned(), format), end - left - 6.0);
     s::galley(ui.painter(), pos2(left, y), Align::Min, words, soft);
@@ -769,7 +818,7 @@ fn one_role(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, me: u32, role: &Ch
             let shown = view.switched.get(&key).map_or(is, |s| s.0);
             // Everybody can neither change roles nor give them.
             let free = may && !(everybody && matches!(right, ChatRight::EditRoles | ChatRight::AssignRoles));
-            if on_off(ui, label, shown, free) {
+            if right_row(ui, label, shown, free) {
                 view.switched.insert(key, (!shown, now));
                 client.send(Command::ChangeGroup { group_id: g.id, change: GroupChange::SetRight { role: id, right, on: !shown } });
             }
@@ -784,52 +833,43 @@ fn one_role(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, me: u32, role: &Ch
     }
 }
 
-/// A row with "Off" and "On" at its right, as the settings of Steam's chats
-/// have them. True on a click. A long label takes two lines.
-/// The value of a right that one may not change shows without a control.
-fn on_off(ui: &mut Ui, label: &str, on: bool, may: bool) -> bool {
+/// A right with its switch. True on a click. A long label takes two lines.
+/// Where one may not change it, both are dim.
+fn right_row(ui: &mut Ui, label: &str, on: bool, may: bool) -> bool {
     let text = hex(0xdfe3e6);
     let format = egui::TextFormat { line_height: Some(18.0), ..egui::TextFormat::simple(s::font_light(14.0), text) };
     let mut job = egui::text::LayoutJob::single_section(label.to_owned(), format);
-    job.wrap.max_width = ui.available_width() - 156.0;
+    job.wrap.max_width = ui.available_width() - 72.0;
     let words = ui.painter().layout_job(job);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (words.size().y + 12.0).max(42.0)), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), words.size().y + 24.0), Sense::hover());
     ui.add_space(12.0);
-    let p = ui.painter();
-    p.rect_filled(rect, 3, Color32::from_rgba_unmultiplied(0x3b, 0x3f, 0x48, 0x80));
-    let tray = Rect::from_min_size(rect.right_top() + vec2(-138.0, 6.0), vec2(132.0, 30.0));
+    ui.painter().rect_filled(rect, 3, Color32::from_rgba_unmultiplied(0x3b, 0x3f, 0x48, 0x80));
     let mut shape = egui::epaint::TextShape::new(pos2(rect.left() + 12.0, rect.center().y - words.size().y / 2.0), words, text);
     shape.override_text_color = (!may).then(|| text.gamma_multiply(0.3));
-    p.add(shape);
-    p.rect_filled(tray, 3, hex(0x3a3f48));
-    let id = ui.scope_id().with(("on-off", label));
-    let resp = may.then(|| ui.interact(tray, id, Sense::click()));
-    let pointer = resp.as_ref().and_then(|r| r.hover_pos());
-    for (n, (word, half)) in [(t!("Off|switch"), tray.with_max_x(tray.center().x)), (t!("On|switch"), tray.with_min_x(tray.center().x))].into_iter().enumerate() {
-        let active = on == (n == 1);
-        let lit = pointer.is_some_and(|at| half.contains(at));
-        let fill = match (active, may) {
-            (true, false) => Some(hex(0x434953)),
-            (true, true) => Some(if on { hex(0x2d73ff) } else { hex(0x5f6875) }),
-            (false, _) => lit.then_some(hex(0x464d58)),
-        };
-        let corners = if n == 0 { CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 } } else { CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 } };
-        if let Some(fill) = fill {
-            p.rect_filled(half, corners, fill);
-        }
-        let color = match (active, may) {
-            (true, false) => hex(0x666666),
-            (false, false) => hex(0x555555),
-            _ if lit => Color32::WHITE,
-            (true, true) => text,
-            (false, true) => text.gamma_multiply(0.5),
-        };
-        s::line(p, half.center(), Align::Center, &word.to_uppercase(), s::font_light(14.0), color);
+    ui.painter().add(shape);
+
+    let at = Rect::from_min_size(pos2(rect.right() - 52.0, rect.center().y - 8.0), vec2(40.0, 16.0));
+    let id = ui.scope_id().with(("right", label));
+    let resp = ui.interact(at, id, if may { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::selected(Role::Switch, may, on, label));
+    let k = ui.ctx().animate_bool_with_time(id, on, 0.2);
+    let dim = |color: Color32| if may { color } else { color.gamma_multiply(0.6) };
+    let p = ui.painter();
+    let rail = Rect::from_min_size(at.min + vec2(8.0 / 3.0, 8.0 / 3.0), vec2(36.0, 32.0 / 3.0));
+    p.rect_filled(rail, 5, dim(hex(0x26292e)));
+    p.rect_filled(rail.with_max_x(rail.left() + rail.width() * k), 5, dim(hex(0x2d5a81)));
+    let knob = Rect::from_center_size(pos2(at.left() + 8.0 + 76.0 / 3.0 * k, at.center().y), vec2(16.0, 16.0));
+    p.add(egui::Shadow { offset: [0, 0], blur: 3, spread: 0, color: dim(Color32::from_black_alpha(0xaa)) }.as_shape(knob, 8));
+    if on {
+        let (top, bottom) = (dim(hex(0x01c7f9)), dim(hex(0x3066f5)));
+        // The gradient has no soft edge, so a circle lies under it.
+        p.circle_filled(knob.center(), 8.0, w::mix(top, bottom, 0.5));
+        w::gradient_rounded(p, knob.shrink(0.5), top, bottom, false, CornerRadius::same(8));
+    } else {
+        p.circle_filled(knob.center(), 8.0, dim(hex(0x4b525d)));
     }
-    let Some(resp) = resp else { return false };
-    resp.widget_info(|| WidgetInfo::selected(Role::Switch, true, on, label));
-    s::focus(ui, &resp, tray, 3);
-    hand(resp).clicked()
+    s::focus(ui, &resp, at, 8);
+    may && hand(resp).clicked()
 }
 
 // ---------- links, invited and banned people ----------
@@ -851,22 +891,38 @@ fn table_head(ui: &mut Ui, first: &str, date: &str) {
     ui.add_space(7.0);
 }
 
-/// A row of a table, with a button at its end where there is a `label`. Returns
-/// the place of its first part, and whether the button was clicked.
-fn table_row(ui: &mut Ui, high: f32, date: &str, label: Option<&str>) -> (Rect, bool) {
+/// A row of a table about `id`, with a button at its end where there is a `label`.
+/// Returns the place of its first part, and whether the button was clicked.
+fn table_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, high: f32, date: &str, label: Option<&str>) -> (Rect, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
     ui.add_space(6.0);
     ui.painter().rect_filled(rect, SQUARE, ROW);
     let (first, x, at) = columns(rect);
     let words = cut(ui, date, s::font_light(14.0), at.left() - x - 4.0);
     s::galley(ui.painter(), pos2(x, rect.center().y), Align::Min, words, GREY);
-    (first, label.is_some_and(|label| button(ui, label, None, Look::Grey, true, at)))
+    (first, label.is_some_and(|label| button(ui, id, label, None, Look::Grey, true, at)))
 }
 
-/// A date with the time of day.
-fn moment(unix: u32) -> String {
-    let at = super::chat::local(unix as u64).max(0) as u64;
-    format!("{} {}", ui::date(at), super::clock(at % 86_400))
+/// A date with the time of day, as Steam's lists have it: "20 déc. 2026, 04:38",
+/// or in `numbers`, "20/12/2026 04:38".
+fn moment(unix: u32, numbers: bool) -> String {
+    use i18n::Lang;
+    let at = chat::local(unix as u64).max(0) as u64;
+    let lang = i18n::language();
+    let day = if numbers { in_numbers(lang, ui::calendar_date(at)) } else { screenshots::date(at, true) };
+    let between = if lang == Lang::Chinese || numbers && lang == Lang::French { " " } else { ", " };
+    format!("{day}{between}{}", screenshots::clock(at))
+}
+
+fn in_numbers(lang: i18n::Lang, (y, m, d): (i64, u32, u32)) -> String {
+    use i18n::Lang::*;
+    match lang {
+        English => format!("{m}/{d}/{y}"),
+        French => format!("{d:02}/{m:02}/{y}"),
+        Spanish => format!("{d}/{m}/{y}"),
+        Russian => format!("{d:02}.{m:02}.{y}"),
+        Chinese => format!("{y}/{m}/{d}"),
+    }
 }
 
 /// Shows that a list is on its way, or that it did not come. The list once it is there.
@@ -899,9 +955,6 @@ fn links(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, me: u
         client.send(Command::LoadGroupInviteLinks { group_id: g.id });
     }
     let known = state.group_invite_links.get(&g.id);
-    if let (Some(before), Some(Ok(now))) = (&view.before, known) && let Some(new) = now.iter().find(|l| !before.contains(&l.code)) {
-        (view.link, view.before) = (Some(new.code.clone()), None);
-    }
     new_link(ui, client, g, known, view);
     ui.add_space(24.0);
     bar(ui, 24.0);
@@ -910,8 +963,8 @@ fn links(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, me: u
     let mut list: Vec<_> = list.iter().collect();
     list.sort_by_key(|l| if l.expires == 0 { u32::MAX } else { l.expires });
     for link in list {
-        let ends = if link.expires == 0 || link.expires > NEVER { t!("Never|link").to_owned() } else { moment(link.expires) };
-        let (first, delete) = table_row(ui, 43.0, &ends.to_uppercase(), Some(t!("Delete|steam")));
+        let ends = if link.expires == 0 || link.expires > NEVER { t!("Never|link").to_owned() } else { moment(link.expires, true) };
+        let (first, delete) = table_row(ui, &link.code, 43.0, &ends.to_uppercase(), Some(t!("Delete|steam")));
         let field = Rect::from_min_max(first.min + vec2(5.0, 5.0), pos2(first.right() - 24.0, first.bottom() - 5.0));
         read_only(ui, &link.code, field, 6.0, &GroupInviteRef::link_url(&link.code));
         if delete {
@@ -924,23 +977,28 @@ fn links(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, me: u
 /// Steam makes one as soon as the page opens. Here it takes a click, so that no
 /// way into the group is there that nobody asked for.
 fn new_link(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, known: Option<&Result<Vec<model::GroupInviteLink>, String>>, view: &mut View) {
+    let now = ui.input(|i| i.time);
     let make = |view: &mut View, seconds_valid: u32| {
-        view.before = Some(known.iter().flat_map(|r| r.iter().flatten()).map(|l| l.code.clone()).collect());
+        view.making = Some(now);
         client.send(Command::CreateGroupInviteLink { group_id: g.id, chat_id: Some(g.default_chat_id).filter(|c| *c != 0), seconds_valid });
     };
     ui.add_space(16.0);
     s::field_title(ui, t!("Send a link|group"));
     let (tray, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
     ui.painter().rect_filled(tray, 3, hex(0x434953));
-    let live = view.link.as_ref().filter(|code| known.is_none_or(|r| r.as_ref().is_ok_and(|list| list.iter().any(|l| l.code == **code))));
+    let live = view.link.as_ref().filter(|code| known.and_then(|r| r.as_ref().ok()).is_none_or(|list| list.iter().any(|l| l.code == **code)));
     let url = live.map(|code| GroupInviteRef::link_url(code));
     let label = if url.is_some() { t!("Copy") } else { t!("Create Invite Link") };
     let wide = (ui.painter().layout_no_wrap(label.to_owned(), s::font_light(14.0), SOFT).size().x + 24.0).ceil().max(178.0);
     let at = Rect::from_min_max(pos2(tray.right() - 8.0 - wide, tray.top() + 8.0), tray.max - vec2(8.0, 8.0));
     let field = Rect::from_min_max(tray.min + vec2(8.0, 7.0), pos2(at.left() - 8.0, tray.bottom() - 7.0));
-    let waits = view.before.is_some();
+    let left = view.making.map_or(0.0, |since| since + LINK - now);
+    let waits = left > 0.0;
+    if waits {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
     read_only(ui, "new", field, 12.0, url.as_deref().unwrap_or(if waits { t!("Loading...") } else { "" }));
-    let clicked = button(ui, label, None, Look::Blue, !waits, at);
+    let clicked = button(ui, (), label, None, Look::Blue, !waits, at);
     match url {
         Some(url) if clicked => ui.ctx().copy_text(url),
         None if clicked => make(view, 86_400),
@@ -1004,8 +1062,8 @@ fn invited(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, me:
     let mut list: Vec<_> = list.iter().collect();
     list.sort_by_key(|i| i.time);
     for i in list {
-        let (first, revoke) = table_row(ui, 50.0, &moment(i.time), may.then(|| t!("Revoke|invite")));
-        person(ui, state, i.steam_id, first.shrink2(vec2(4.0, 0.0)));
+        let (first, revoke) = table_row(ui, i.steam_id, 50.0, &moment(i.time, false), may.then(|| t!("Revoke|invite")));
+        view.people.push(person(ui, state, i.steam_id, first.shrink2(vec2(4.0, 0.0)), false));
         if revoke {
             view.ask.modal = Some(GroupModal::ConfirmRevoke { group_id: g.id, steam_id: i.steam_id });
         }
@@ -1024,8 +1082,8 @@ fn bans(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, me: u3
     let Some(list) = arrived(ui, state.group_bans.get(&g.id), t!("Unable to get list of bans"), t!("No one has been banned")) else { return };
     table_head(ui, t!("Account|group"), t!("Banned on"));
     for ban in list {
-        let (first, unban) = table_row(ui, 50.0, &moment(ban.time_banned), Some(t!("Unban|steam")));
-        person(ui, state, ban.steam_id, first.shrink2(vec2(4.0, 0.0)));
+        let (first, unban) = table_row(ui, ban.steam_id, 50.0, &moment(ban.time_banned, false), Some(t!("Unban|steam")));
+        view.people.push(person(ui, state, ban.steam_id, first.shrink2(vec2(4.0, 0.0)), true));
         if unban {
             view.ask.modal = Some(GroupModal::ConfirmUnban { group_id: g.id, steam_id: ban.steam_id });
         }
@@ -1049,7 +1107,7 @@ fn save(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, view: &mut View) {
     }
     ui.add_space(48.0);
     s::field_title(ui, t!("Name this chat:"));
-    let text = view.name.typed.get_or_insert_default();
+    let text = &mut view.draft;
     let field = s::input(ui, text, "", ui.available_width(), false);
     w::autofocus(&field, true);
     let wanted = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -1169,6 +1227,18 @@ mod tests {
             window::rects(&self.shapes).into_iter().filter(|(r, _)| r.size() == vec2(24.0, 15.0) && (r.center().y - y).abs() < 20.0).collect()
         }
 
+        /// The rail of the switch in the row with this text, and its color.
+        fn switch(&self, text: &str) -> (Rect, Color32) {
+            let y = self.place(text).center().y;
+            window::rects(&self.shapes).into_iter().filter(|(r, _)| (r.height() - 32.0 / 3.0).abs() < 0.01 && r.width() > 0.0 && (r.center().y - y).abs() < 5.0).next_back().expect("a switch")
+        }
+
+        /// Clicks the switch in the row with this text.
+        fn flip(&mut self, text: &str) -> Vec<String> {
+            let rail = self.switch(text).0;
+            self.click_at(pos2(rail.left() + 10.0, rail.center().y))
+        }
+
         /// Types at the end of the field that has the keyboard.
         fn write(&mut self, text: &str) {
             self.key(Key::End);
@@ -1212,24 +1282,25 @@ mod tests {
         b.click("Referees");
         let rows: Vec<_> = window::rects(&b.shapes).into_iter().filter(|r| r.0.height() == 42.0 && r.1.a() == 0x80).map(|r| r.0.top()).collect();
         assert!(rows.len() >= 3 && rows[1] - rows[0] == 54.0, "{rows:?}");
-        // The part that is on is blue, the one that is off grey.
-        let halves: Vec<_> = window::rects(&b.shapes).into_iter().filter(|r| r.0.size() == vec2(66.0, 30.0)).map(|r| r.1).collect();
-        assert!(halves.contains(&hex(0x2d73ff)) && halves.contains(&hex(0x5f6875)), "{halves:?}");
+        (0..5).for_each(|_| b.frame(vec![]));
+        let (on, off) = (b.switch("Send Messages"), b.switch("Link and Unlink Broadcasts"));
+        assert_eq!((on.1, off.1), (hex(0x2d5a81), hex(0x26292e)));
+        let row = window::rects(&b.shapes).into_iter().find(|r| r.0.height() == 42.0 && r.0.contains(on.0.center())).unwrap().0;
+        assert!((row.right() - 12.0 - 40.0 + 8.0 / 3.0 - on.0.left()).abs() < 0.01 && (on.0.width() - 36.0).abs() < 0.01, "{row:?} {on:?}");
     }
 
     #[test]
     fn a_right_is_switched_at_once() {
         let mut b = Bench::new(steam(ME, &[9]), Page::Roles);
         b.click("Referees");
-        let at = |b: &Bench| pos2(842.0 - 100.0, b.place("Send Messages").center().y);
-        assert_eq!(b.click_at(at(&b)), change("SetRight { role: 2, right: Chat, on: false }"));
+        assert_eq!(b.flip("Send Messages"), change("SetRight { role: 2, right: Chat, on: false }"));
         // Steam has not answered, but the row shows what was asked for.
-        assert_eq!(b.click_at(at(&b)), change("SetRight { role: 2, right: Chat, on: true }"));
+        assert_eq!(b.flip("Send Messages"), change("SetRight { role: 2, right: Chat, on: true }"));
         // Without an answer it goes back to what is known.
-        b.click_at(at(&b));
+        b.flip("Send Messages");
         b.time += WAIT;
         b.frame(vec![]);
-        assert_eq!(b.click_at(at(&b)), change("SetRight { role: 2, right: Chat, on: false }"));
+        assert_eq!(b.flip("Send Messages"), change("SetRight { role: 2, right: Chat, on: false }"));
         assert!(b.view.switched.len() == 1, "{:?}", b.view.switched);
         b.state.chat_groups.get_mut(&7).unwrap().apply(&GroupChange::SetRight { role: 2, right: ChatRight::Chat, on: false });
         b.frame(vec![]);
@@ -1237,8 +1308,7 @@ mod tests {
         // Nobody gives everybody the roles to change.
         b.click("BACK TO PERMISSIONS");
         b.click("Everyone");
-        let roles = pos2(842.0 - 100.0, b.place("Edit Roles").center().y);
-        assert_eq!(b.click_at(roles), Vec::<String>::new());
+        assert_eq!(b.flip("Edit Roles"), Vec::<String>::new());
         assert!(!b.has("Delete Role") && !b.has("ROLE NAME"));
     }
 
@@ -1264,8 +1334,7 @@ mod tests {
         let mut b = Bench::new(steam(WREN, &[9]), Page::Roles);
         assert_eq!(b.click("Referees"), Vec::<String>::new());
         assert!(b.has("Send Messages") && !b.has("Delete Role") && !b.has("ROLE NAME"));
-        let at = pos2(842.0 - 100.0, b.place("Send Messages").center().y);
-        assert_eq!(b.click_at(at), Vec::<String>::new());
+        assert_eq!(b.flip("Send Messages"), Vec::<String>::new());
     }
 
     #[test]
@@ -1316,7 +1385,7 @@ mod tests {
         assert!(b.has("Squad!"), "it stays until Steam answers");
         // Escape closes a question first, then the window, and saves nothing.
         let mut b = Bench::new(steam(ME, &[9]), Page::General);
-        b.view.ask.modal = Some(GroupModal::Refused { why: "No.".into() });
+        b.view.ask.modal = Some(refusal("No.".into()));
         b.frame(vec![]);
         b.escape();
         assert!(b.stays && b.view.ask.modal.is_none());
@@ -1324,6 +1393,23 @@ mod tests {
         b.write("?");
         b.escape();
         assert!(!b.stays && b.sent.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_name_is_saved_when_another_page_is_opened() {
+        let mut b = Bench::new(steam(ME, &[9]), Page::General);
+        b.click("Squad");
+        b.write("!");
+        assert_eq!(b.click("CHANNELS"), ["RenameChatGroup { group_id: 7, name: \"Squad!\" }"]);
+        assert_eq!(b.view.page, Page::Channels);
+        assert_eq!(b.click("GENERAL"), Vec::<String>::new());
+        // The same goes for the name of a role.
+        let mut b = Bench::new(steam(ME, &[9]), Page::Roles);
+        b.click("Referees");
+        b.click("Referees");
+        b.write("!");
+        assert_eq!(b.click("PERMISSIONS"), change("RenameRole { role: 2, name: \"Referees!\" }"));
+        assert!(b.view.role.is_none() && b.has("Captains"));
     }
 
     #[test]
@@ -1342,10 +1428,75 @@ mod tests {
         b.frame(vec![]);
         assert_eq!(b.click("Create Invite Link"), ["CreateGroupInviteLink { group_id: 7, chat_id: Some(1), seconds_valid: 86400 }"]);
         b.state.group_invite_links.insert(7, Ok(vec![model::GroupInviteLink { code: "Ab1".into(), creator: ME, expires: 0, chat_id: 1 }]));
-        b.frame(vec![]);
+        assert_eq!(hear(&mut b.view, &Event::GroupLinkMade { group_id: 7, result: Ok("Ab1".into()) }), None);
         b.frame(vec![]);
         assert_eq!(b.texts().iter().filter(|t| t.0 == "https://s.team/chat/Ab1").count(), 2, "over the list and in it: {:?}", b.texts());
         assert!(b.has("NEVER"));
+    }
+
+    #[test]
+    fn a_new_link_is_the_one_that_steam_made() {
+        let link = |code: &str, expires| model::GroupInviteLink { code: code.into(), creator: WREN, expires, chat_id: 1 };
+        let mut b = Bench::new(steam(ME, &[9]), Page::Links);
+        b.sent.0.take();
+        // Asked for before the list has come, which shows somebody else's link first.
+        assert_eq!(b.click("Create Invite Link").len(), 1);
+        b.state.group_invite_links.insert(7, Ok(vec![link("OldOfWren", 0)]));
+        b.frame(vec![]);
+        assert!(b.view.link.is_none() && b.has("Loading...") && !b.has("Copy"));
+        b.state.group_invite_links.insert(7, Ok(vec![link("OldOfWren", 0), link("NewOfMe", 4_000_000_000)]));
+        hear(&mut b.view, &Event::GroupLinkMade { group_id: 7, result: Ok("NewOfMe".into()) });
+        b.frame(vec![]);
+        assert!(b.has("Copy") && b.texts().iter().filter(|t| t.0 == "https://s.team/chat/NewOfMe").count() == 2, "{:?}", b.texts());
+
+        // Steam refuses, and one can try again.
+        let mut b = Bench::new(steam(ME, &[9]), Page::Links);
+        b.click("Create Invite Link");
+        assert_eq!(b.click("Create Invite Link"), Vec::<String>::new());
+        assert!(hear(&mut b.view, &Event::GroupLinkMade { group_id: 7, result: Err("No.".into()) }).is_some());
+        b.frame(vec![]);
+        b.frame(vec![]);
+        assert!(b.has("No.") && !b.has("Loading..."));
+        b.escape();
+        assert_eq!(b.click("Create Invite Link").len(), 1);
+        // Without a connection nothing answers.
+        b.time += LINK;
+        b.frame(vec![]);
+        assert_eq!(b.click("Create Invite Link").len(), 1);
+    }
+
+    #[test]
+    fn a_button_keeps_the_keyboard_while_its_list_scrolls() {
+        let mut state = steam(ME, &[9]);
+        state.group_bans.insert(7, Ok((0..30).map(|n| model::GroupBanInfo { steam_id: WREN + n, actor: ME, time_banned: 1_700_000_000, reason: String::new() }).collect()));
+        let mut b = Bench::new(state, Page::Bans);
+        // Behind the six pages and the way out.
+        (0..8).for_each(|_| _ = b.key(Key::Tab));
+        let focus = b.egui.memory(|m| m.focused());
+        b.scroll();
+        assert!(focus.is_some() && b.egui.memory(|m| m.focused()) == focus);
+        assert!(b.has("Unban"));
+    }
+
+    #[test]
+    fn invited_people_have_a_name_only() {
+        let mut state = steam(ME, &[9]);
+        state.group_invited.insert(7, Ok(vec![model::GroupInvited { steam_id: WREN, actor: ME, time: 1_800_000_000 }]));
+        state.group_bans.insert(7, Ok(vec![model::GroupBanInfo { steam_id: WREN, actor: ME, time_banned: 1_700_000_000, reason: String::new() }]));
+        let b = Bench::new(state.clone(), Page::Invited);
+        assert!(b.has("Wren") && !b.has("Offline") && !b.view.people.is_empty(), "{:?}", b.texts());
+        assert!((b.place("Wren").center().y - b.place("Revoke").center().y).abs() < 2.0);
+        let b = Bench::new(state, Page::Bans);
+        assert!(b.has("Wren") && b.has("Offline") && !b.view.people.is_empty(), "{:?}", b.texts());
+    }
+
+    #[test]
+    fn a_link_ends_on_a_date_in_numbers() {
+        let day = (2026, 1, 5);
+        assert_eq!(i18n::Lang::ALL.map(|l| (l.code(), in_numbers(l, day))), [("en", "1/5/2026"), ("fr", "05/01/2026"), ("es", "5/1/2026"), ("ru", "05.01.2026"), ("zh", "2026/1/5")].map(|(l, d)| (l, d.to_owned())));
+        // The clock depends on where the test runs.
+        let (list, link) = (moment(1_798_383_900, false), moment(1_798_383_900, true));
+        assert!(list.contains(" 2026, ") && link.contains("/2026, ") && list.ends_with('M'), "{list}, {link}");
     }
 
     #[test]
@@ -1356,5 +1507,10 @@ mod tests {
         assert!(b.view.page == Page::Save && b.has("INVITE LINKS") && !b.has("PERMISSIONS"));
         b.frame(vec![egui::Event::Text("Night Shift".into())]);
         assert_eq!(b.key(Key::Enter), ["SaveChatGroup { group_id: 7, name: \"Night Shift\" }"]);
+        // Another name that comes first is not changed by what was typed here.
+        b.state.chat_groups.get_mut(&7).unwrap().name = "Chosen elsewhere".into();
+        b.frame(vec![]);
+        b.frame(vec![]);
+        assert!(b.view.page == Page::General && b.has("Chosen elsewhere") && b.sent.0.borrow().is_empty());
     }
 }

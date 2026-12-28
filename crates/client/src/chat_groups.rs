@@ -526,7 +526,7 @@ pub fn send_message(conn: Connection, me: SteamId, group_id: GroupChatId, chat_i
                     media: parsed.media,
                 }));
             }
-            Err(e) => sink(Event::Error(format!("Message not sent: {e}"))),
+            Err(e) => sink(Event::Error(format!("Message not sent: {}", why(e)))),
         }
     });
 }
@@ -560,7 +560,7 @@ pub fn create_group(conn: Connection, me: SteamId, active: ActiveGroups, name: O
                 request_personas(&conn, me, ids);
                 load_my_groups(conn, me, active, sink);
             }
-            Err(e) => sink(Event::Error(format!("Couldn't create group chat: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't create group chat: {}", why(e)))),
         }
     });
 }
@@ -612,7 +612,7 @@ pub fn join_group(conn: Connection, me: SteamId, active: ActiveGroups, group_id:
                 request_personas(&conn, me, ids);
                 load_my_groups(conn, me, active, sink);
             }
-            Err(e) => sink(Event::Error(format!("Couldn't join group chat: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't join group chat: {}", why(e)))),
         }
     })
 }
@@ -713,7 +713,7 @@ pub fn invite_friend(conn: Connection, group_id: GroupChatId, chat_id: Option<Ch
             skip_friendsui_check: Some(true),
         };
         if let Err(e) = conn.call::<_, CChatRoomInviteFriendToChatRoomGroupResponse>("ChatRoom.InviteFriendToChatRoomGroup#1", &req).await {
-            sink(Event::Error(format!("Couldn't invite friend to group: {e}")));
+            sink(Event::Error(format!("Couldn't invite friend to group: {}", why(e))));
         }
     });
 }
@@ -724,9 +724,9 @@ pub fn leave_group(conn: Connection, active: ActiveGroups, group_id: GroupChatId
         match conn.call::<_, CChatRoomLeaveChatRoomGroupResponse>("ChatRoom.LeaveChatRoomGroup#1", &req).await {
             Ok(_) => {
                 remove_active(&active, group_id);
-                sink(Event::ChatGroupRemoved(group_id));
+                sink(Event::ChatGroupRemoved { group_id, change: 2 });
             }
-            Err(e) => sink(Event::Error(format!("Couldn't leave group chat: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't leave group chat: {}", why(e)))),
         }
     });
 }
@@ -736,7 +736,7 @@ pub fn save_group(conn: Connection, me: SteamId, active: ActiveGroups, group_id:
         let req = CChatRoomSaveChatRoomGroupRequest { chat_group_id: Some(group_id), name: Some(name) };
         match conn.call::<_, CChatRoomSaveChatRoomGroupResponse>("ChatRoom.SaveChatRoomGroup#1", &req).await {
             Ok(_) => load_group_state(conn, me, group_id, active, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't save group chat: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't save group chat: {}", why(e)))),
         }
     });
 }
@@ -746,7 +746,7 @@ pub fn rename_group(conn: Connection, me: SteamId, active: ActiveGroups, group_i
         let req = CChatRoomRenameChatRoomGroupRequest { chat_group_id: Some(group_id), name: Some(name) };
         match conn.call::<_, CChatRoomRenameChatRoomGroupResponse>("ChatRoom.RenameChatRoomGroup#1", &req).await {
             Ok(_) => load_group_state(conn, me, group_id, active, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't rename group chat: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't rename group chat: {}", why(e)))),
         }
     });
 }
@@ -756,7 +756,7 @@ pub fn set_tagline(conn: Connection, me: SteamId, active: ActiveGroups, group_id
         let req = CChatRoomSetChatRoomGroupTaglineRequest { chat_group_id: Some(group_id), tagline: Some(tagline) };
         match conn.call::<_, CChatRoomSetChatRoomGroupTaglineResponse>("ChatRoom.SetChatRoomGroupTagline#1", &req).await {
             Ok(_) => load_group_state(conn, me, group_id, active, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't update group tagline: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't update group tagline: {}", why(e)))),
         }
     });
 }
@@ -766,7 +766,7 @@ pub fn create_channel(conn: Connection, me: SteamId, active: ActiveGroups, group
         let req = CChatRoomCreateChatRoomRequest { chat_group_id: Some(group_id), name: Some(name), allow_voice: Some(allow_voice) };
         match conn.call::<_, CChatRoomCreateChatRoomResponse>("ChatRoom.CreateChatRoom#1", &req).await {
             Ok(_) => load_group_state(conn, me, group_id, active, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't create channel: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't create channel: {}", why(e)))),
         }
     });
 }
@@ -776,7 +776,7 @@ pub fn rename_channel(conn: Connection, me: SteamId, active: ActiveGroups, group
         let req = CChatRoomRenameChatRoomRequest { chat_group_id: Some(group_id), chat_id: Some(chat_id), name: Some(name) };
         match conn.call::<_, CChatRoomRenameChatRoomResponse>("ChatRoom.RenameChatRoom#1", &req).await {
             Ok(_) => load_group_state(conn, me, group_id, active, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't rename channel: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't rename channel: {}", why(e)))),
         }
     });
 }
@@ -786,11 +786,12 @@ pub fn delete_channel(conn: Connection, me: SteamId, active: ActiveGroups, group
         let req = CChatRoomDeleteChatRoomRequest { chat_group_id: Some(group_id), chat_id: Some(chat_id) };
         match conn.call::<_, CChatRoomDeleteChatRoomResponse>("ChatRoom.DeleteChatRoom#1", &req).await {
             Ok(_) => load_group_state(conn, me, group_id, active, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't delete channel: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't delete channel: {}", why(e)))),
         }
     });
 }
 
+/// Makes a link and tells its code, after the list that has it.
 pub fn create_invite_link(conn: Connection, group_id: GroupChatId, chat_id: Option<ChatRoomId>, seconds_valid: u32, sink: Sink) {
     tokio::spawn(async move {
         let req = CChatRoomCreateInviteLinkRequest {
@@ -798,14 +799,16 @@ pub fn create_invite_link(conn: Connection, group_id: GroupChatId, chat_id: Opti
             seconds_valid: Some(seconds_valid),
             chat_id,
         };
-        match conn.call::<_, CChatRoomCreateInviteLinkResponse>("ChatRoom.CreateInviteLink#1", &req).await {
-            Ok(_) => load_invite_links(conn, group_id, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't create invite link: {e}"))),
+        let result = conn.call::<_, CChatRoomCreateInviteLinkResponse>("ChatRoom.CreateInviteLink#1", &req).await;
+        if result.is_ok() {
+            _ = load_invite_links(conn, group_id, sink.clone()).await;
         }
+        let result = result.map(|r| r.invite_code().to_owned()).map_err(|e| format!("Couldn't create invite link: {}", why(e)));
+        sink(Event::GroupLinkMade { group_id, result });
     });
 }
 
-pub fn load_invite_links(conn: Connection, group_id: GroupChatId, sink: Sink) {
+pub fn load_invite_links(conn: Connection, group_id: GroupChatId, sink: Sink) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let req = CChatRoomGetInviteLinksForGroupRequest { chat_group_id: Some(group_id) };
         let result = conn
@@ -824,15 +827,15 @@ pub fn load_invite_links(conn: Connection, group_id: GroupChatId, sink: Sink) {
             })
             .map_err(|e| e.to_string());
         sink(Event::GroupInviteLinks { group_id, result });
-    });
+    })
 }
 
 pub fn delete_invite_link(conn: Connection, group_id: GroupChatId, code: String, sink: Sink) {
     tokio::spawn(async move {
         let req = CChatRoomDeleteInviteLinkRequest { chat_group_id: Some(group_id), invite_code: Some(code) };
         match conn.call::<_, CChatRoomDeleteInviteLinkResponse>("ChatRoom.DeleteInviteLink#1", &req).await {
-            Ok(_) => load_invite_links(conn, group_id, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't delete invite link: {e}"))),
+            Ok(_) => _ = load_invite_links(conn, group_id, sink),
+            Err(e) => sink(Event::Error(format!("Couldn't delete invite link: {}", why(e)))),
         }
     });
 }
@@ -847,7 +850,7 @@ pub fn kick_member(conn: Connection, group_id: GroupChatId, steam_id: SteamId, s
             expiration: Some(now.saturating_add(seconds)),
         };
         if let Err(e) = conn.call::<_, CChatRoomKickUserResponse>("ChatRoom.KickUserFromGroup#1", &req).await {
-            sink(Event::Error(format!("Couldn't kick member: {e}")));
+            sink(Event::Error(format!("Couldn't kick member: {}", why(e))));
         }
     });
 }
@@ -857,7 +860,7 @@ pub fn ban_member(conn: Connection, group_id: GroupChatId, steam_id: SteamId, ba
         let req = CChatRoomSetUserBanStateRequest { chat_group_id: Some(group_id), steamid: Some(steam_id), ban_state: Some(ban) };
         match conn.call::<_, CChatRoomSetUserBanStateResponse>("ChatRoom.SetUserBanState#1", &req).await {
             Ok(_) => load_ban_list(conn, group_id, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't update ban state: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't update ban state: {}", why(e)))),
         }
     });
 }
@@ -918,7 +921,7 @@ pub fn update_reaction(
                 reactor: me,
                 is_add: add,
             }),
-            Err(e) => sink(Event::Error(format!("Couldn't update reaction: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't update reaction: {}", why(e)))),
         }
     });
 }
@@ -961,7 +964,7 @@ pub fn delete_messages(conn: Connection, group_id: GroupChatId, chat_id: ChatRoo
         };
         match conn.call::<_, CChatRoomDeleteChatMessagesResponse>("ChatRoom.DeleteChatMessages#1", &req).await {
             Ok(_) => sink(Event::GroupMessageDeleted { group_id, chat_id, messages }),
-            Err(e) => sink(Event::Error(format!("Couldn't delete messages: {e}"))),
+            Err(e) => sink(Event::Error(format!("Couldn't delete messages: {}", why(e)))),
         }
     });
 }
@@ -978,7 +981,7 @@ pub fn set_preferences(conn: Connection, me: SteamId, active: ActiveGroups, grou
             ..Default::default()
         };
         if let Err(e) = conn.call::<_, CChatRoomSetUserChatGroupPreferencesResponse>("ChatRoom.SetUserChatGroupPreferences#1", &req).await {
-            sink(Event::Error(format!("Couldn't save group notification settings: {e}")));
+            sink(Event::Error(format!("Couldn't save group notification settings: {}", why(e))));
         } else {
             load_my_groups(conn, me, active, sink);
         }
@@ -1056,13 +1059,23 @@ fn with_right(mut raw: Vec<u8>, right: ChatRight, on: bool) -> Vec<u8> {
 /// it wrote.
 static ROLES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Why Steam did not do something in a group chat. "Access denied" means
+/// something else here than for a login, and 112 is an account that never bought anything.
+fn why(e: net::Error) -> String {
+    match e {
+        net::Error::EResult(net::eresult::ACCESS_DENIED, _) => "You don't have the right to do that in this group chat.".into(),
+        net::Error::EResult(112, _) => "Steam doesn't let limited accounts do that.".into(),
+        e => e.to_string(),
+    }
+}
+
 /// Why a change is not made.
 const LAST_MANAGER: &str = "Nobody could edit the roles of this group chat any more. Give another member a role that can do it first.";
 
 /// The group as it is now, and the rights of its roles in the form they came.
 async fn read_roles(conn: &Connection, me: SteamId, group_id: GroupChatId) -> Result<(ChatGroup, Vec<Vec<u8>>), String> {
     let req = CChatRoomGetChatRoomGroupStateRequest { chat_group_id: Some(group_id) };
-    let err = |e: net::Error| e.to_string();
+    let err = why;
     let answer = conn.call_packet("ChatRoom.GetChatRoomGroupState#1", &req).await.map_err(err)?;
     answer.check().map_err(err)?;
     let state = answer.body::<CChatRoomGetChatRoomGroupStateResponse>().map_err(err)?.state.ok_or("Steam didn't return the group chat.")?;
@@ -1078,7 +1091,7 @@ async fn change(conn: &Connection, me: SteamId, group_id: GroupChatId, change: &
     use c_chat_room_set_user_chat_group_preferences_request::{ChatGroupPreferences, ChatRoomPreferences};
     macro_rules! call {
         ($method:literal, $answer:ty, $req:expr) => {
-            conn.call::<_, $answer>(concat!("ChatRoom.", $method, "#1"), &$req).await.map(|_| ()).map_err(|e| e.to_string())
+            conn.call::<_, $answer>(concat!("ChatRoom.", $method, "#1"), &$req).await.map(|_| ()).map_err(why)
         };
     }
     let chat_group_id = Some(group_id);
@@ -1301,9 +1314,10 @@ pub fn handle_notification(conn: &Connection, me: SteamId, active: &ActiveGroups
         let n: ChatRoomClientNotifyChatGroupUserStateChangedNotification = p.body()?;
         let gid = n.chat_group_id();
         // EChatRoomMemberStateChange: 2 Parted, 3 Kicked, 10 Banned.
-        if matches!(n.user_action() as i32, 2 | 3 | 10) {
+        let change = n.user_action() as i32;
+        if matches!(change, 2 | 3 | 10) {
             remove_active(active, gid);
-            sink(Event::ChatGroupRemoved(gid));
+            sink(Event::ChatGroupRemoved { group_id: gid, change });
         } else if let Some(summary) = &n.group_summary {
             let g = group_from_summary(summary, n.user_chat_group_state.as_ref());
             let ids = g.top_members.clone();
@@ -1566,6 +1580,28 @@ mod tests {
         b.answer(p, 1, CChatRoomGetInviteListResponse { invites: vec![invite] }.encode_to_vec());
         let Some(Event::GroupInvited { group_id: 7, result: Ok(list) }) = b.events.recv().await else { panic!("no list") };
         assert_eq!(list, [GroupInvited { steam_id: OTHER, actor: ME, time: 99 }]);
+    }
+
+    #[tokio::test]
+    async fn a_new_link_comes_after_the_list_that_has_it() {
+        let mut b = Bench::new();
+        create_invite_link(b.conn.clone(), 7, Some(1), 3600, b.sink.clone());
+        let (method, p) = b.call().await;
+        assert_eq!((method.as_str(), p.body::<CChatRoomCreateInviteLinkRequest>().unwrap().seconds_valid()), ("CreateInviteLink", 3600));
+        b.answer(p, 1, CChatRoomCreateInviteLinkResponse { invite_code: Some("New".into()), seconds_valid: Some(3600) }.encode_to_vec());
+        let (method, p) = b.call().await;
+        assert_eq!(method, "GetInviteLinksForGroup");
+        b.answer(p, 1, CChatRoomGetInviteLinksForGroupResponse::default().encode_to_vec());
+        assert!(matches!(b.events.recv().await, Some(Event::GroupInviteLinks { group_id: 7, result: Ok(_) })));
+        assert!(matches!(b.events.recv().await, Some(Event::GroupLinkMade { group_id: 7, result: Ok(code) }) if code == "New"));
+
+        for (code, why) in [(15, "You don't have the right to do that in this group chat."), (112, "Steam doesn't let limited accounts do that."), (2, "Steam reported a failure")] {
+            create_invite_link(b.conn.clone(), 7, Some(1), 3600, b.sink.clone());
+            let (_, p) = b.call().await;
+            b.answer(p, code, vec![]);
+            let Some(Event::GroupLinkMade { result: Err(told), .. }) = b.events.recv().await else { panic!("no answer to {code}") };
+            assert_eq!(told, format!("Couldn't create invite link: {why}"));
+        }
     }
 
     #[test]
