@@ -1,5 +1,5 @@
 //! Your screenshots: the ones on this computer, in Steam's folders or
-//! Aurora's own, and the ones on your profile. Uploading and deleting too.
+//! Altess's own, and the ones on your profile. Uploading and deleting too.
 //!
 //! An upload does what Steam's client does: the picture and its small copy go
 //! into the Steam Cloud of the app for screenshots, then `ClientUCMAddScreenshot`
@@ -7,7 +7,7 @@
 //!
 //! What is learned about a screenshot belongs into Steam's list, which can only
 //! be written while Steam's client is closed (see [`local::screenshots`]). Until
-//! then Aurora keeps it in a file of its own. For a picture in Aurora's folder,
+//! then Altess keeps it in a file of its own. For a picture in Altess's folder,
 //! which Steam doesn't list, it stays there.
 
 use crate::hub::FileEntry;
@@ -162,7 +162,7 @@ fn save_kept(kept: &Kept) -> Result<(), String> {
     crate::store::write_private(&kept_file(), &text).map_err(|e| e.to_string())
 }
 
-/// Aurora's own folder, for the time without a Steam folder.
+/// Altess's own folder, for the time without a Steam folder.
 fn own_folder() -> PathBuf {
     crate::store::config_dir().join("screenshots")
 }
@@ -469,7 +469,7 @@ mod tests {
     const RUNNING: Closed = || false;
 
     /// A made-up Steam folder with two pictures. One test at a time: the file
-    /// of Aurora is one for the whole program.
+    /// of Altess is one for the whole program.
     struct Fake(PathBuf, #[allow(dead_code)] MutexGuard<'static, ()>);
 
     impl Fake {
@@ -663,7 +663,7 @@ mod tests {
         upload(&steam(willing).0, 0, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Public), RUNNING).await.unwrap();
         delete_file(&fake.0, ACCOUNT, &fake.shot("old.jpg"), RUNNING).unwrap();
         assert_eq!(fake.list(), LIST, "not touched while Steam runs");
-        assert_eq!(fake.shot("new.jpg").note.published, Some(55), "Aurora knows it all the same");
+        assert_eq!(fake.shot("new.jpg").note.published, Some(55), "Altess knows it all the same");
         assert_eq!(shots(&fake.0, ACCOUNT, false).len(), 1);
         // Steam is closed the next time the list is read.
         assert_eq!(shots(&fake.0, ACCOUNT, true)[0].note.handle, Some(66));
@@ -684,7 +684,7 @@ mod tests {
         shots(&fake.0, ACCOUNT, true);
         assert!(fake.list().contains("440/screenshots/new.jpg") && fake.list().contains("\"width\"\t\t\"640\"") && fake.waiting() == 0);
         assert!(!fake.shot("new.jpg").uploaded());
-        // Steam entered it by itself while Aurora waited, and the player went on in Steam.
+        // Steam entered it by itself while Altess waited, and the player went on in Steam.
         let theirs = fake.list().replace("\"caption\"\t\t\"\"", "\"caption\"\t\t\"From Steam\"").replace("\"publishedfileid\"\t\t\"0\"", "\"publishedfileid\"\t\t\"990\"");
         enter(&fake.0, ACCOUNT, &new, (640, 360), false);
         std::fs::write(disk::list_file(&fake.0, ACCOUNT), &theirs).unwrap();
@@ -697,7 +697,7 @@ mod tests {
             enter(&fake.0, ACCOUNT, &path, (1, 1), true);
             assert!(fake.waiting() == 0 && !fake.list().contains(&format!("{game}/screenshots/a")));
         }
-        // In Aurora's folder there is no list to be in.
+        // In Altess's folder there is no list to be in.
         enter(&fake.0, ACCOUNT, &own_folder().join("440/a.jpg"), (1, 1), true);
         assert_eq!(fake.waiting(), 0);
     }
@@ -733,14 +733,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aurora_has_a_folder_of_its_own_without_steam() {
+    async fn altess_has_a_folder_of_its_own_without_steam() {
         let fake = Fake::new().await;
         let saved = crate::ingame::save_screenshot_rgb(Path::new(""), 0, 620, 64, 36, vec![9; 64 * 36 * 3]).unwrap();
         let all = shots(Path::new(""), 0, true);
         assert_eq!((all.len(), all[0].game, &all[0].path), (1, 620, &saved));
         assert!(all[0].thumbnail.is_some());
         upload(&steam(willing).0, 0, PathBuf::new(), ME, all[0].clone(), note(Visibility::Unlisted), CLOSED).await.unwrap();
-        assert_eq!(shots(Path::new(""), 0, true)[0].note.published, Some(55), "written down in Aurora's file");
+        assert_eq!(shots(Path::new(""), 0, true)[0].note.published, Some(55), "written down in Altess's file");
         delete_file(Path::new(""), 0, &all[0], CLOSED).unwrap();
         assert!(!saved.exists() && fake.waiting() == 0);
     }

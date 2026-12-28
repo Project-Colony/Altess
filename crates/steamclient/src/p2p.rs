@@ -3,9 +3,9 @@
 //! Players on Valve's official client are reached with the protocol their
 //! client uses for this API, libjingle 0.4.0 (see [`crate::jingle`]). When
 //! the game first sends to someone we offer both: our own signal and
-//! libjingle candidates. A Aurora player answers our signal; an
+//! libjingle candidates. A Altess player answers our signal; an
 //! official client answers with candidates of its own. Between two
-//! Aurora players it works like this:
+//! Altess players it works like this:
 //!
 //! 1. Each side opens one UDP socket and learns its addresses: LAN
 //!    addresses, and the public one from a STUN server.
@@ -67,7 +67,7 @@ const MAX_RELIABLE: usize = 1024 * 1024;
 const MAX_CHANNELS: usize = 64;
 const MAX_EARLY: usize = 512;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// A Aurora player answers our signal through Steam within about a
+/// A Altess player answers our signal through Steam within about a
 /// second, an official client with libjingle candidates once its game
 /// accepted the session. Neither after this long: fail the session like
 /// Steam does, so the game shows its own "couldn't connect".
@@ -108,7 +108,7 @@ struct Peer {
     channels: HashMap<i32, Channel>,
     failed: bool,
     announced: bool,
-    /// Their signal (or a packet) reached us: they run Aurora.
+    /// Their signal (or a packet) reached us: they run Altess.
     answered: bool,
     /// Round trip of the last answered PING.
     rtt: Option<Duration>,
@@ -284,7 +284,7 @@ impl Endpoint {
             return; // for another process of the game, or a session that is closed
         }
         crate::log!("p2p: signal from {from}: {} address(es)", candidates.len());
-        // They run Aurora: no libjingle session with them.
+        // They run Altess: no libjingle session with them.
         let announced = self.jingle.lock().unwrap().forget(from);
         if announced.is_some() {
             self.jsock.lock().unwrap().remove(&from);
@@ -405,7 +405,7 @@ impl Endpoint {
 
     fn on_official_candidate(self: &Arc<Self>, from: u64, c: crate::jingle::Candidate) {
         if self.peers.lock().unwrap().get(&from).is_some_and(|p| p.answered) {
-            return; // a Aurora player: our own protocol
+            return; // a Altess player: our own protocol
         }
         let Some(local) = self.official_socket(from) else { return };
         {
@@ -784,7 +784,7 @@ impl Endpoint {
             let waited = p.since.elapsed();
             if p.addr.is_none() && !p.failed && (waited > CONNECT_TIMEOUT || !p.answered && waited > NO_ANSWER_TIMEOUT) {
                 if !p.answered {
-                    crate::log!("p2p: {id} never answered (not on Aurora?)");
+                    crate::log!("p2p: {id} never answered (not on Altess?)");
                 }
                 p.failed = true;
                 p.waiting.clear();

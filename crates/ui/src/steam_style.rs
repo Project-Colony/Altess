@@ -4,7 +4,7 @@
 //! The functions of [`crate::widgets`] hand over to this file by themselves, so
 //! a page that calls `w::button` or `w::check` already gets Steam's controls.
 //! A view written for the Steam interface calls this file directly: it has
-//! controls that Aurora's own look does not have (setting cards, drop lists,
+//! controls that Altess's own look does not have (setting cards, drop lists,
 //! the colored first line of a menu).
 //!
 //! Tooltips and dialogs need nothing: `on_hover_text`, `on_hover_ui` and
@@ -1647,7 +1647,7 @@ mod tests {
                         let top = ui.cursor().top();
                         dialog_body(ui, |ui| {
                             dialog_title(ui, "Sign Out", false);
-                            dialog_text(ui, &"This will sign you out of Aurora. ".repeat(6));
+                            dialog_text(ui, &"This will sign you out of Altess. ".repeat(6));
                         });
                         seen.1 = ui.cursor().top() - top;
                         seen.2 = check(ui, &mut true, "Forget this account on this computer").rect;

@@ -1,4 +1,4 @@
-//! Pages of steamcommunity.com that Aurora draws itself and that no service of
+//! Pages of steamcommunity.com that Altess draws itself and that no service of
 //! Steam's connection answers: the front of the Workshop and of the
 //! discussions, a game's Workshop, and the Community Market. Everything here
 //! only reads.

@@ -1,5 +1,5 @@
 //! The family page of the settings. A child module of `builtin::settings_account`.
-//! Steam opens a web page for everything but the list of members. Aurora can
+//! Steam opens a web page for everything but the list of members. Altess can
 //! do most of it here, with buttons that Steam does not have.
 
 use super::*;
@@ -215,7 +215,7 @@ impl AccountPages {
         }
     }
 
-    /// What Aurora can change in the family.
+    /// What Altess can change in the family.
     fn steam_manage(&mut self, ui: &mut Ui, ctx: &mut Ctx, family: &Family, adult: bool) {
         let free = !self.family_busy;
         if adult {

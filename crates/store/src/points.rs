@@ -21,7 +21,7 @@ pub mod class {
     pub const AVATAR: u32 = 15;
     pub const KEYBOARD: u32 = 16;
     pub const STARTUP_MOVIE: u32 = 17;
-    /// Aurora's number for the bundles, which have no kind of their own.
+    /// Altess's number for the bundles, which have no kind of their own.
     pub const BUNDLE: u32 = 0;
 }
 

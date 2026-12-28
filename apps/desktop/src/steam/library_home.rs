@@ -105,7 +105,7 @@ enum Show {
     /// The collections themselves.
     Collections,
     Soundtracks,
-    /// Of a newer version of Aurora. The shelf is kept, but not shown.
+    /// Of a newer version of Altess. The shelf is kept, but not shown.
     #[serde(untagged)]
     Unknown(serde_json::Value),
 }
@@ -308,7 +308,7 @@ impl Game {
 
     /// What the card beside its cover tells.
     pub(super) fn facts(&self, download: Option<(String, f32)>) -> Facts<'_> {
-        // Aurora does not count how long a game added by hand is played.
+        // Altess does not count how long a game added by hand is played.
         // Steam says nothing of the kind about a soundtrack.
         let lines = if self.custom || self.kind == Kind::Soundtracks { Vec::new() } else { self.play_time().into() };
         Facts { friends: &self.friends, download, lines }
@@ -1087,7 +1087,7 @@ impl Library {
             ui.set_max_width(size.x - 14.0); // where a scroll bar would be
             s::dialog_title(ui, t!("What's New|steam"), false);
             let dim = Color32::from_white_alpha(102);
-            let about = t!("Developers write here about updates, events and other news of your games. Aurora shows the posts of the last 45 days from the games you played last.");
+            let about = t!("Developers write here about updates, events and other news of your games. Altess shows the posts of the last 45 days from the games you played last.");
             ui.add(egui::Label::new(egui::RichText::new(about).font(s::font_light(13.0)).line_height(Some(19.0)).color(dim)).wrap());
             ui.add_space(20.0);
             s::field_title(ui, t!("Visibility Settings"));
@@ -1297,7 +1297,7 @@ struct Head<'a> {
     order: Option<Order>,
     tail: Tail,
     show: &'a Option<Show>,
-    /// The page of what it shows, as an entry of the menu, if Aurora has one.
+    /// The page of what it shows, as an entry of the menu, if Altess has one.
     page: Option<&'static str>,
     /// Games that are no longer suggested, with their names.
     hidden: Vec<(AppId, String)>,

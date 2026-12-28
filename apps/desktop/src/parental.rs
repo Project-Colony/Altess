@@ -90,7 +90,7 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The part of Steam that a page of Aurora belongs to. `None`: always open.
+/// The part of Steam that a page of Altess belongs to. `None`: always open.
 pub fn part_of(page: &str, arg: Option<&str>, me: SteamId) -> Option<Feature> {
     match page {
         // The settings are closed one by one, see `settings`.
@@ -114,7 +114,7 @@ pub fn part_of_url(ctx: &Context, url: &str) -> Option<Feature> {
     feature_of_url(url, shared(ctx).me)
 }
 
-/// Why a page of Aurora is closed now.
+/// Why a page of Altess is closed now.
 pub fn page_closed(ctx: &Context, page: &str, arg: Option<&str>) -> Option<Reason> {
     closed(ctx, part_of_page(ctx, page, arg))
 }
@@ -223,7 +223,7 @@ pub fn button_clicked(app: &mut SteamApp) {
     };
 }
 
-/// What the pages that are drawn with `ctx` may show. A game with Aurora's
+/// What the pages that are drawn with `ctx` may show. A game with Altess's
 /// overlay has one of its own.
 pub fn share(state: &client::State, ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(shared_id(), Shared { limits: state.parental.clone(), me: state.steam_id }));
@@ -346,8 +346,8 @@ pub fn on_event(app: &mut SteamApp, event: &client::Event, now: f64, hidden: boo
                 // The dialog closes by itself, see `show`.
                 Ok(()) => note.clear(),
                 Err(BadPin::Wrong) => *note = t!("Nice try. Please enter the correct PIN.").into(),
-                Err(BadPin::TooMany) => *note = t!("Too many failed attempts. Please restart Aurora to try again.").into(),
-                Err(BadPin::Offline) => *note = t!("Aurora has to ask Steam about this PIN. Go online and try again.").into(),
+                Err(BadPin::TooMany) => *note = t!("Too many failed attempts. Please restart Altess to try again.").into(),
+                Err(BadPin::Offline) => *note = t!("Altess has to ask Steam about this PIN. Go online and try again.").into(),
             }
         }
         client::Event::FeatureAskedFor { result, .. } => {
@@ -622,7 +622,7 @@ fn pin_dialog(ctx: &Context, t: &Theme, link: Link, reason: Option<Reason>, pad:
             return if plain(ctx, t, title, note, &[text], &[(t!("OK"), true)]).is_some() { Answer::Close } else { Answer::Stay };
         }
         Some(Reason::Unreadable) => {
-            let text = t!("Aurora knows that this account has limits, but could not read them. Until it can, everything they may apply to stays closed.");
+            let text = t!("Altess knows that this account has limits, but could not read them. Until it can, everything they may apply to stays closed.");
             let online = link == Link::Online;
             let first = if online { t!("Try again") } else { t!("Go Online") };
             return match plain(ctx, t, title, note, &[text], &[(first, true), (t!("Cancel"), true)]) {

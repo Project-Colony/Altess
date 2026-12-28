@@ -87,7 +87,7 @@ mod tests {
         assert!(prefs.toggle(4, NotifyPrefs::FEED));
         assert_eq!(prefs.targets(4), Some(0));
         assert!(!prefs.toggle(3, NotifyPrefs::FEED), "Steam did not name it");
-        // A kind Aurora does not know goes back as it came.
+        // A kind Altess does not know goes back as it came.
         assert_eq!(prefs.0.last(), Some(&(99, 5)));
     }
 

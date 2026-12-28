@@ -51,7 +51,7 @@ pub fn label(entry: &LaunchOption, place: usize, game: &str, program: bool) -> S
 pub fn on_event(app: &mut SteamApp, event: &Event) {
     let Event::LaunchChoice { app_id, install_dir, args, entries } = event else { return };
     if !ui::steam(&app.prefs.theme) {
-        // Aurora's own look picks one by itself, and has the choice in Properties.
+        // Altess's own look picks one by itself, and has the choice in Properties.
         client::choose_launch_entry(*app_id, "");
         app.client.send(Command::Launch { app_id: *app_id, install_dir: install_dir.clone(), args: LaunchArgs { entry_chosen: true, ..args.clone() } });
     } else if !app.steam.launch_choices.iter().any(|w| w.app_id == *app_id) {

@@ -135,7 +135,7 @@ message CParental_PlaytimeUsed_Notification {
 	optional uint32 minutes_used = 2;
 }
 
-// Only what Aurora asks for. It changes no settings of a family and approves nothing.
+// Only what Altess asks for. It changes no settings of a family and approves nothing.
 service Parental {
 	// bConstMethod=true, ePrivilege=1
 	rpc GetSignedParentalSettings (.CParental_GetSignedParentalSettings_Request) returns (.CParental_GetSignedParentalSettings_Response);

@@ -473,7 +473,7 @@ fn prepare_parent_under_root(base: &Path, segs: &[String]) -> Result<PathBuf, St
 }
 
 fn cloud_temp(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    tempfile::Builder::new().prefix(".aurora-").suffix(".sircloud").tempfile_in(parent)
+    tempfile::Builder::new().prefix(".altess-").suffix(".sircloud").tempfile_in(parent)
 }
 
 /// Steam's spelling of root names in cloud file names.
@@ -642,7 +642,7 @@ fn clean_name(name: &str) -> String {
     out
 }
 
-/// The name that a save has on this PC. Aurora up to 1.0.0-rc8 sent saves
+/// The name that a save has on this PC. Altess up to 1.0.0-rc8 sent saves
 /// under the name of the rule itself, `{64BitSteamID}` included, where Steam
 /// has the number of the account. Such a file is a second copy of the save,
 /// and takes one of the few places that a game has.
@@ -666,7 +666,7 @@ fn add_remote(remote: &mut Listing, key: String, mut file: RemoteFile) {
     remote.insert(key, file);
 }
 
-/// Each second copy that Aurora made, with the save that it is a copy of. A
+/// Each second copy that Altess made, with the save that it is a copy of. A
 /// plain name is the game's own, and stays.
 fn second_copies(remote: &Listing) -> impl Iterator<Item = (&RemoteFile, &RemoteFile)> {
     remote.values().flat_map(|r| r.doubles.iter().map(move |d| (r, d))).filter(|(_, d)| d.raw.starts_with('%'))

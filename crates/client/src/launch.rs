@@ -1,6 +1,6 @@
 //! Starting installed games through the user's windowless Steam host by default.
 //! The official client remains available for compatibility. When Steam is
-//! unavailable, compatible games can still use Aurora's steamclient or start
+//! unavailable, compatible games can still use Altess's steamclient or start
 //! without Steam features.
 
 use model::{AppId, OwnedApp};
@@ -13,20 +13,20 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchRoute {
-    /// The official client for games with anti-cheat; for the others Aurora's
+    /// The official client for games with anti-cheat; for the others Altess's
     /// detection and the global preference.
     #[default]
     Auto,
     /// Always start this game through the official Steam client.
     OfficialSteam,
-    /// Prefer Aurora's windowless Steam host, ignoring the global official-client preference.
+    /// Prefer Altess's windowless Steam host, ignoring the global official-client preference.
     WindowlessHost,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchMode {
-    /// Steam features come from Aurora's own steamclient.
-    Aurora,
+    /// Steam features come from Altess's own steamclient.
+    Altess,
     /// Runs through the official Steam client. `anti_cheat` names the reason.
     OfficialSteam { anti_cheat: String },
     /// Runs on a headless instance of the user's own Steam engine.
@@ -36,15 +36,15 @@ pub enum LaunchMode {
 }
 
 impl LaunchMode {
-    /// Aurora brings the game's Workshop items up to date before it starts. A
+    /// Altess brings the game's Workshop items up to date before it starts. A
     /// game with Steam DRM on the host leaves that to Valve's engine.
-    pub(crate) fn uses_aurora_workshop(&self) -> bool {
+    pub(crate) fn uses_altess_workshop(&self) -> bool {
         !matches!(self, Self::OfficialSteam { .. } | Self::HeadlessHost { steam_drm: true })
     }
 
-    /// Aurora keeps the game's saves in step with Steam Cloud. Nobody else
+    /// Altess keeps the game's saves in step with Steam Cloud. Nobody else
     /// does on the host, see [`crate::cloud_game`].
-    pub(crate) fn uses_aurora_cloud(&self) -> bool {
+    pub(crate) fn uses_altess_cloud(&self) -> bool {
         !matches!(self, Self::OfficialSteam { .. })
     }
 }
@@ -93,18 +93,18 @@ pub(crate) fn mode_with_options(
         // the game) requires Valve's engine (those launches use our external OS
         // virtual gamepad instead).
         // For non-DRM, non-anti-cheat Windows/Proton games that actively need
-        // Steam Input translation or custom bindings, route to Aurora's
+        // Steam Input translation or custom bindings, route to Altess's
         // steamclient so ISteamInput + layouts + XInput SHM run natively.
-        if !steam_drm && ac.is_none() && needs_aurora_input_route(app.app_id, controller) {
+        if !steam_drm && ac.is_none() && needs_altess_input_route(app.app_id, controller) {
             #[cfg(windows)]
-            if windows_mode(app, install_dir) == LaunchMode::Aurora {
-                return LaunchMode::Aurora;
+            if windows_mode(app, install_dir) == LaunchMode::Altess {
+                return LaunchMode::Altess;
             }
             #[cfg(not(windows))]
             if let Ok(p) = linux::plan(app, install_dir)
                 && linux::client_dll(&p, install_dir).is_some()
             {
-                return LaunchMode::Aurora;
+                return LaunchMode::Altess;
             }
         }
         return LaunchMode::HeadlessHost { steam_drm };
@@ -118,7 +118,7 @@ pub(crate) fn mode_with_options(
             return LaunchMode::OfficialSteam { anti_cheat: "Steam for Linux".into() };
         }
         return match linux::plan(app, install_dir) {
-            Ok(p) if linux::client_dll(&p, install_dir).is_some() => LaunchMode::Aurora,
+            Ok(p) if linux::client_dll(&p, install_dir).is_some() => LaunchMode::Altess,
             Ok(p) => LaunchMode::NoSteam { reason: p.describe() },
             Err(_) => LaunchMode::OfficialSteam { anti_cheat: "Steam for Linux".into() },
         };
@@ -134,7 +134,7 @@ pub(crate) fn mode_with_options(
 
 /// Whether this launch actively needs controller translation / Steam Input
 /// (non-Xbox enabled pad connected, custom layout chosen, or per-game Enable).
-pub(crate) fn needs_aurora_input_route(app_id: AppId, controller: u8) -> bool {
+pub(crate) fn needs_altess_input_route(app_id: AppId, controller: u8) -> bool {
     let eff = crate::pads::effective_controller_override(app_id, controller);
     let families = crate::pads::settings().families;
     let has_custom = crate::input_config::app_binding(app_id) != crate::input_config::BindingChoice::Auto;
@@ -155,7 +155,7 @@ fn windows_mode(app: &OwnedApp, install_dir: &Path) -> LaunchMode {
         Some(is64) => {
             if steamclient_dll(is64).is_none() {
                 return LaunchMode::NoSteam {
-                    reason: if is64 { "steamclient.dll not found next to Aurora" } else { "steamclient32.dll (for 32-bit games) not found next to Aurora" }.into(),
+                    reason: if is64 { "steamclient.dll not found next to Altess" } else { "steamclient32.dll (for 32-bit games) not found next to Altess" }.into(),
                 };
             }
         }
@@ -163,11 +163,11 @@ fn windows_mode(app: &OwnedApp, install_dir: &Path) -> LaunchMode {
         // swap_begin_both registers both 64-bit and 32-bit DLLs in the registry.
         None => {
             if steamclient_dll(true).is_none() && steamclient_dll(false).is_none() {
-                return LaunchMode::NoSteam { reason: "steamclient.dll not found next to Aurora".into() };
+                return LaunchMode::NoSteam { reason: "steamclient.dll not found next to Altess".into() };
             }
         }
     }
-    LaunchMode::Aurora
+    LaunchMode::Altess
 }
 
 /// What [`mode_cached`] remembers.
@@ -572,7 +572,7 @@ fn pe_is_64bit(path: &Path) -> Option<bool> {
 /// `steamclient32.dll`; while developing, also the cargo i686 build output
 /// (`target/i686-pc-windows-gnu/<profile>/steamclient.dll`).
 pub fn steamclient_dll(is64: bool) -> Option<PathBuf> {
-    let var = if is64 { "STEAMINRUST_STEAMCLIENT64" } else { "STEAMINRUST_STEAMCLIENT32" };
+    let var = if is64 { "ALTESS_STEAMCLIENT64" } else { "ALTESS_STEAMCLIENT32" };
     if let Some(p) = std::env::var_os(var).map(PathBuf::from) {
         return (pe_is_64bit(&p) == Some(is64)).then_some(p);
     }
@@ -685,7 +685,7 @@ pub(crate) fn steam_input_env_vars(
     env
 }
 
-/// Pass Aurora's SDL3 controller mappings (`SDL_GAMECONTROLLERCONFIG`) and,
+/// Pass Altess's SDL3 controller mappings (`SDL_GAMECONTROLLERCONFIG`) and,
 /// when an external OS virtual Xbox 360 pad is translating non-Xbox controllers,
 /// suppress raw physical non-Xbox VID:PIDs in SDL games (`SDL_GAMECONTROLLER_IGNORE_DEVICES`)
 /// to prevent double input without any DLL injection.
@@ -736,7 +736,7 @@ pub fn spawn_with_steamclient(app: &OwnedApp, install_dir: &Path, args: &LaunchA
         .env("SteamAppUser", account)
         .env("SteamUser", account);
     if !overlay_on {
-        cmd.env("AURORA_DISABLE_OVERLAY", "1");
+        cmd.env("ALTESS_DISABLE_OVERLAY", "1");
     }
     apply_hotkey_env(&mut cmd);
     let ctrl_override = crate::pads::effective_controller_override(app.app_id, args.controller);
@@ -744,7 +744,7 @@ pub fn spawn_with_steamclient(app: &OwnedApp, install_dir: &Path, args: &LaunchA
     for (k, v) in steam_input_env_vars(ctrl_override, &ctrl_settings, pads) {
         cmd.env(k, v);
     }
-    if let Some(log) = std::env::var_os("STEAMINRUST_STEAMCLIENT_LOG") {
+    if let Some(log) = std::env::var_os("ALTESS_STEAMCLIENT_LOG") {
         cmd.env(crate::ipc::protocol::ENV_LOG, log);
     }
     // Proton: a Steam folder whose legacycompat/ DLLs are ours, which Proton
@@ -844,7 +844,7 @@ pub fn non_steam_compat_data(exe: &str, steam_app_id: Option<u32>) -> Option<Pat
     {
         let exe = PathBuf::from(exe.trim().trim_matches('"'));
         let root = local::find_steam_root()?;
-        let data_dir = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")?.data_dir().to_path_buf();
+        let data_dir = directories::ProjectDirs::from("dev", "Altess", "Altess")?.data_dir().to_path_buf();
         let (_, path) = linux::resolve_non_steam_compat(&exe, &root, &data_dir, steam_app_id);
         path.is_dir().then_some(path)
     }
@@ -1247,7 +1247,7 @@ struct Swap {
 static SWAP: Mutex<Option<Swap>> = Mutex::new(None);
 
 /// Point steam_api at our 64-bit and/or 32-bit DLLs for one launch so a 32-bit
-/// launcher spawning a 64-bit game (or vice versa) still loads Aurora's DLL.
+/// launcher spawning a 64-bit game (or vice versa) still loads Altess's DLL.
 /// Any partial registry writes are rolled back if a subsequent write fails.
 pub fn swap_begin_both(token: &str, dll64: Option<&Path>, dll32: Option<&Path>, account_id: u32) -> Result<(), String> {
     // Linux: Proton's own prefix registry already points at the DLL.
@@ -1482,7 +1482,7 @@ fn wait_until(limit: Duration, f: impl FnMut() -> bool) -> bool {
 
 /// Run a game through the official client (started with `-silent` if it
 /// isn't running) and block until the game closes. `started` is called once
-/// Steam reports the game running. `steam_id` is the Aurora account:
+/// Steam reports the game running. `steam_id` is the Altess account:
 /// Steam signs in to it by itself when it remembers it. With `offline`,
 /// Steam starts in its own offline mode (if it isn't running already).
 /// Errors are for the player to read.
@@ -1548,7 +1548,7 @@ impl Drop for RestoreLogin {
 }
 
 // Games with anti-cheat need the official client for as long as they run, so
-// Aurora starts it when it isn't open. Once they've closed, the Steam that was
+// Altess starts it when it isn't open. Once they've closed, the Steam that was
 // started only for them closes too.
 
 /// How long no game may run before the Steam we started closes: some games
@@ -1611,7 +1611,7 @@ impl Idle {
 /// In the background: close the Steam running now once no game has run for a
 /// while. `-shutdown` lets it finish its cloud sync first, like its own Exit.
 ///
-/// shortcut: ends with Aurora. A Steam whose game closed less than
+/// shortcut: ends with Altess. A Steam whose game closed less than
 /// [`STEAM_IDLE`] before that stays open; close it on exit if that is a bother.
 fn close_steam_when_idle(exe: PathBuf) {
     let Some(pid) = steam_pid() else { return };
@@ -1662,7 +1662,7 @@ fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str]) -> Re
 
 // ------------------------------------------------ what only Valve's programs do
 
-/// Something that Aurora hands to a program of Valve.
+/// Something that Altess hands to a program of Valve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Errand {
     /// Accept an invitation to Remote Play Together, with what
@@ -1728,17 +1728,17 @@ fn steam_user() -> Option<(u64, String)> {
     }
 }
 
-/// What is meant for the account of Aurora doesn't go to another one.
+/// What is meant for the account of Altess doesn't go to another one.
 fn same_user(steam_id: u64) -> Result<(), String> {
     match steam_user() {
-        Some((id, name)) if id != steam_id => Err(format!("The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again.")),
+        Some((id, name)) if id != steam_id => Err(format!("The official Steam client uses the account {name}, and Altess uses another one. Sign in to Steam with Altess's account, then try again.")),
         _ => Ok(()),
     }
 }
 
 /// Open a `steam://` address in the official client, which is started if it isn't
 /// open and stays open afterwards. The address goes to Steam's own program: the
-/// desktop may open such addresses with Aurora.
+/// desktop may open such addresses with Altess.
 ///
 /// A Steam that runs for a game was started without its friends window and chats
 /// ([`LEAN`]). Whether it still takes an invitation is not known.
@@ -1900,7 +1900,7 @@ pub fn set_steam_setting(s: SteamSetting, on: bool) -> Result<(), String> {
 }
 
 /// The player's choice for Steam's "Allow downloads during gameplay", which
-/// Aurora applies before each game (off by default: with it on, Valve's
+/// Altess applies before each game (off by default: with it on, Valve's
 /// engine keeps starting and suspending updates and shader downloads while
 /// the game runs, a few hundred MB on the headless host).
 static GAMEPLAY_DOWNLOADS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1915,8 +1915,8 @@ pub fn gameplay_downloads() -> bool {
 }
 
 /// Before each game starts: put Steam's download and shader settings the way
-/// the player chose them in Aurora. Downloads during gameplay as chosen;
-/// Steam's background shader processing off while Aurora compiles
+/// the player chose them in Altess. Downloads during gameplay as chosen;
+/// Steam's background shader processing off while Altess compiles
 /// shaders before launch (so the engine doesn't do the same work again while
 /// the game runs). Shader pre-caching (the downloads) is left as it is.
 /// Skipped while Steam is running, since it would overwrite the file.
@@ -1940,7 +1940,7 @@ pub fn apply_steam_prefs() {
     let extra = local::extra_libraries();
     if !extra.is_empty() {
         match local::sync_steam_library_folders(&root, &extra) {
-            Ok(true) => tracing::info!("synced Aurora library folders into Steam's libraryfolders.vdf"),
+            Ok(true) => tracing::info!("synced Altess library folders into Steam's libraryfolders.vdf"),
             Ok(false) => {}
             Err(e) => tracing::warn!("couldn't sync Steam's libraryfolders.vdf: {e}"),
         }
@@ -2036,7 +2036,7 @@ fn host_error(exit: Option<i32>, why: &str) -> String {
     } else if why.starts_with("Steam is running") {
         "Close the official Steam first: only one Steam can run at a time.".into()
     } else {
-        format!("the headless Steam host didn't sign in ({why}). Check that this account is signed in to Aurora, then press Play again.")
+        format!("the headless Steam host didn't sign in ({why}). Check that this account is signed in to Altess, then press Play again.")
     }
 }
 
@@ -2094,12 +2094,12 @@ pub(crate) fn run_through_host_cancellable(
     // don't see us in-game (CUserFriends::SetPersonaState, friendsuihelpers).
     cmd.arg("serve").arg(&root).args(["-noassert", "-nocrashdialog", "-nocrashmonitor", "-nofriendsui"]);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let disable_profile_forwarding = std::env::var_os("AURORA_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "0");
+    let disable_profile_forwarding = std::env::var_os("ALTESS_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "0");
     let forward_profiles = cfg!(all(windows, target_arch = "x86_64")) && app_overlay_enabled(app.app_id) && !disable_profile_forwarding;
     if disable_profile_forwarding {
         tracing::info!("steamhost profile forwarding disabled for this launch");
     }
-    cmd.env("AURORA_STEAMHOST_PROFILE_FORWARDING", if forward_profiles { "1" } else { "0" });
+    cmd.env("ALTESS_STEAMHOST_PROFILE_FORWARDING", if forward_profiles { "1" } else { "0" });
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -2107,7 +2107,7 @@ pub(crate) fn run_through_host_cancellable(
     }
     let counted = HostCount::acquire()?;
     // Make sure Steam's libraryfolders.vdf points to the active mount point for
-    // Aurora's libraries and this game's library before steamhost starts, so
+    // Altess's libraries and this game's library before steamhost starts, so
     // Valve's engine loads app manifests and Workshop content (appworkshop_*.acf).
     if !official_steam_open() {
         let mut libs = local::extra_libraries();
@@ -2146,7 +2146,7 @@ pub(crate) fn run_through_host_cancellable(
 
     // Credentials over the pipe, which we hold open to keep the host alive.
     // Then our status: the host's session is the one friends see playing, so
-    // it shows the status picked in Aurora (Invisible stays invisible).
+    // it shows the status picked in Altess (Invisible stays invisible).
     let mut stdin = host.stdin.take().ok_or("host stdin unavailable")?;
     stdin.write_all(format!("{account}\n{token}\n{steam_id}\n{}\n", persona.as_u32()).as_bytes()).map_err(|e| format!("couldn't send credentials to the host: {e}"))?;
     stdin.flush().ok();
@@ -2313,23 +2313,23 @@ pub fn set_overlay_hotkeys(overlay_mods: u8, overlay_vk: u32, shot_mods: u8, sho
 
 fn apply_hotkey_env(cmd: &mut Command) {
     if let Some(v) = OVERLAY_HOTKEY_ENV.lock().unwrap().as_deref() {
-        cmd.env("AURORA_OVERLAY_HOTKEY", v);
+        cmd.env("ALTESS_OVERLAY_HOTKEY", v);
     }
     if let Some(v) = SCREENSHOT_HOTKEY_ENV.lock().unwrap().as_deref() {
-        cmd.env("AURORA_SCREENSHOT_KEY", v);
+        cmd.env("ALTESS_SCREENSHOT_KEY", v);
     }
 }
 
 #[cfg(target_os = "linux")]
 fn vk_overlay_lib() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("STEAMINRUST_VK_OVERLAY_LIB").filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(p) = std::env::var_os("ALTESS_VK_OVERLAY_LIB").filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(std::fs::canonicalize(&p).unwrap_or(p));
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     for candidate_dir in [Some(dir), dir.parent()] {
         let Some(d) = candidate_dir else { continue };
-        let lib = d.join("libVkLayer_aurora_overlay.so");
+        let lib = d.join("libVkLayer_altess_overlay.so");
         if lib.is_file() {
             return Some(std::fs::canonicalize(&lib).unwrap_or(lib));
         }
@@ -2394,14 +2394,14 @@ fn contains_subslice(hay: &[u8], needle: &[u8]) -> bool {
 
 #[cfg(target_os = "linux")]
 fn html_shim_lib() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("AURORA_HTML_SHIM_LIB").filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(p) = std::env::var_os("ALTESS_HTML_SHIM_LIB").filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(std::fs::canonicalize(&p).unwrap_or(p));
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     for candidate_dir in [Some(dir), dir.parent()] {
         let Some(d) = candidate_dir else { continue };
-        let lib = d.join("libaurora_htmlsurface.so");
+        let lib = d.join("libaltess_htmlsurface.so");
         if lib.is_file() {
             return Some(std::fs::canonicalize(&lib).unwrap_or(lib));
         }
@@ -2425,7 +2425,7 @@ fn apply_html_shim_env_with(cmd: &mut Command, lib: &Path) {
 
 #[cfg(target_os = "linux")]
 fn apply_html_shim_env(cmd: &mut Command, app: &OwnedApp, install_dir: &Path) {
-    match std::env::var("AURORA_HTML_SHIM").as_deref() {
+    match std::env::var("ALTESS_HTML_SHIM").as_deref() {
         Ok("0") => return,
         Ok("1") => {}
         _ => {
@@ -2435,7 +2435,7 @@ fn apply_html_shim_env(cmd: &mut Command, app: &OwnedApp, install_dir: &Path) {
         }
     }
     let Some(lib) = html_shim_lib() else {
-        tracing::warn!("headless ISteamHTMLSurface shim unavailable: libaurora_htmlsurface.so not found beside aurora executable");
+        tracing::warn!("headless ISteamHTMLSurface shim unavailable: libaltess_htmlsurface.so not found beside altess executable");
         return;
     };
     apply_html_shim_env_with(cmd, &lib);
@@ -2449,9 +2449,9 @@ fn vk_layer_manifest_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
         return PathBuf::from(home).join(".local").join("share").join("vulkan").join("implicit_layer.d");
     }
-    directories::ProjectDirs::from("", "", "aurora")
+    directories::ProjectDirs::from("", "", "altess")
         .map(|p| p.cache_dir().join("vk_layer"))
-        .unwrap_or_else(|| std::env::temp_dir().join("aurora-vk-layer"))
+        .unwrap_or_else(|| std::env::temp_dir().join("altess-vk-layer"))
 }
 
 #[cfg(target_os = "linux")]
@@ -2459,23 +2459,23 @@ fn write_vk_layer_manifest_in(dir: &Path, lib_path: &Path) -> Option<PathBuf> {
     let canon_lib = std::fs::canonicalize(lib_path).unwrap_or_else(|_| lib_path.to_path_buf());
     std::fs::create_dir_all(dir).ok()?;
     let canon_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let manifest_path = canon_dir.join("VkLayer_aurora_overlay.json");
+    let manifest_path = canon_dir.join("VkLayer_altess_overlay.json");
     let lib_str = serde_json::to_string(&canon_lib.to_string_lossy()).ok()?;
     let json = format!(
         r#"{{
   "file_format_version": "1.1.2",
   "layer": {{
-    "name": "VK_LAYER_AURORA_overlay",
+    "name": "VK_LAYER_ALTESS_overlay",
     "type": "GLOBAL",
     "library_path": {lib_str},
     "api_version": "1.3.0",
     "implementation_version": "1",
-    "description": "Aurora in-game Vulkan overlay",
+    "description": "Altess in-game Vulkan overlay",
     "enable_environment": {{
-      "AURORA_VK_OVERLAY": "1"
+      "ALTESS_VK_OVERLAY": "1"
     }},
     "disable_environment": {{
-      "DISABLE_AURORA_OVERLAY": "1"
+      "DISABLE_ALTESS_OVERLAY": "1"
     }}
   }}
 }}
@@ -2493,9 +2493,9 @@ fn write_vk_layer_manifest(lib_path: &Path) -> Option<PathBuf> {
     if let Some(dir) = write_vk_layer_manifest_in(&primary, lib_path) {
         return Some(dir);
     }
-    let fallback = directories::ProjectDirs::from("", "", "aurora")
+    let fallback = directories::ProjectDirs::from("", "", "altess")
         .map(|p| p.cache_dir().join("vk_layer"))
-        .unwrap_or_else(|| std::env::temp_dir().join("aurora-vk-layer"));
+        .unwrap_or_else(|| std::env::temp_dir().join("altess-vk-layer"));
     write_vk_layer_manifest_in(&fallback, lib_path)
 }
 
@@ -2543,9 +2543,9 @@ fn apply_vk_overlay_env_with(cmd: &mut Command, port: u16, token: &str, lib: &Pa
 
     tracing::info!("enabling Linux Vulkan overlay layer ({})", canon_lib.display());
     cmd.env("VK_ADD_IMPLICIT_LAYER_PATH", vk_layers)
-        .env("AURORA_VK_OVERLAY", "1")
-        .env("AURORA_OVERLAY_PORT", port.to_string())
-        .env("AURORA_OVERLAY_TOKEN", token);
+        .env("ALTESS_VK_OVERLAY", "1")
+        .env("ALTESS_OVERLAY_PORT", port.to_string())
+        .env("ALTESS_OVERLAY_TOKEN", token);
     if !pv_ro.is_empty() {
         cmd.env("PRESSURE_VESSEL_FILESYSTEMS_RO", pv_ro);
     }
@@ -2562,18 +2562,18 @@ fn vk_overlay_allowed(app: &OwnedApp, install_dir: &Path) -> bool {
 #[cfg(target_os = "linux")]
 fn apply_vk_overlay_env(cmd: &mut Command, overlay: Option<(u16, &str)>, enabled: bool) {
     if !enabled {
-        cmd.env("DISABLE_AURORA_OVERLAY", "1")
-            .env("AURORA_DISABLE_OVERLAY", "1")
-            .env_remove("AURORA_VK_OVERLAY");
+        cmd.env("DISABLE_ALTESS_OVERLAY", "1")
+            .env("ALTESS_DISABLE_OVERLAY", "1")
+            .env_remove("ALTESS_VK_OVERLAY");
         return;
     }
     let Some((port, token)) = overlay else { return };
     let Some(lib) = vk_overlay_lib() else {
-        tracing::warn!("Linux Vulkan overlay unavailable: libVkLayer_aurora_overlay.so not found beside aurora executable");
+        tracing::warn!("Linux Vulkan overlay unavailable: libVkLayer_altess_overlay.so not found beside altess executable");
         return;
     };
     let Some(manifest_dir) = write_vk_layer_manifest(&lib) else {
-        tracing::warn!("Linux Vulkan overlay unavailable: could not write VkLayer_aurora_overlay.json");
+        tracing::warn!("Linux Vulkan overlay unavailable: could not write VkLayer_altess_overlay.json");
         return;
     };
     apply_vk_overlay_env_with(cmd, port, token, &lib, &manifest_dir);
@@ -2758,7 +2758,7 @@ struct LoginChanges {
     /// `config.vdf` `AlwaysShowUserChooser`.
     chooser: Option<(String, String)>,
     /// `loginusers.vdf` `WantsOfflineMode` / `SkipOfflineModeWarning` for a
-    /// game started while Aurora is offline: (key, steam id, before, ours).
+    /// game started while Altess is offline: (key, steam id, before, ours).
     #[serde(default)]
     offline: Vec<(String, String, String, String)>,
 }
@@ -3064,7 +3064,7 @@ pub(crate) fn needs_anti_cheat_warning(app: &OwnedApp, install_dir: &Path, mode:
 }
 
 /// Linux: a Proton/compat tool (its internal name) the player chose in
-/// Aurora to run Windows games with, instead of Steam's pick.
+/// Altess to run Windows games with, instead of Steam's pick.
 static PROTON_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Force a specific Proton for every Proton launch; `None`/empty = automatic.
@@ -3196,7 +3196,7 @@ fn prefix_knows_client(app: &OwnedApp, install_dir: &Path) -> bool {
     user_reg.and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|r| r.contains("\"SteamClientDll64\""))
 }
 
-/// Before the first launch of an Aurora Proton game in a new prefix: run
+/// Before the first launch of an Altess Proton game in a new prefix: run
 /// `cmd /c exit` there with the bridge on (about 15 s, Steam not needed),
 /// which creates the prefix and writes the registry entry. Without it that
 /// first launch would keep the bridge, which finds no Steam: no online, and
@@ -3336,7 +3336,7 @@ mod linux {
     }
 
     /// The installed Proton for a game. The player's choice for it wins, then
-    /// their global choice in Aurora, then Steam's mapping, then the best one.
+    /// their global choice in Altess, then Steam's mapping, then the best one.
     pub fn tool_for_game(app: model::AppId, root: &Path) -> Option<CompatTool> {
         own_tool(app, root)
             .or_else(|| super::proton_override().and_then(|name| compat::compat_tools(root).into_iter().find(|t| t.name.eq_ignore_ascii_case(&name))))
@@ -3390,22 +3390,22 @@ mod linux {
 
     /// Pick the compatdata ID and folder for a non-Steam Windows game:
     /// if imported from Steam (`steam_app_id`), prefer Steam's prefix
-    /// (`<steam_root>/steamapps/compatdata/<steam_app_id>`) unless Aurora
+    /// (`<steam_root>/steamapps/compatdata/<steam_app_id>`) unless Altess
     /// already created its own legacy FNV-1a prefix and Steam's does not exist.
-    pub fn resolve_non_steam_compat(exe: &Path, steam_root: &Path, aurora_data_dir: &Path, steam_app_id: Option<u32>) -> (u32, PathBuf) {
+    pub fn resolve_non_steam_compat(exe: &Path, steam_root: &Path, altess_data_dir: &Path, steam_app_id: Option<u32>) -> (u32, PathBuf) {
         let fnv_id = exe.to_string_lossy().bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) | 0x8000_0000;
-        let aurora_dir = aurora_data_dir.join("compatdata").join(fnv_id.to_string());
+        let altess_dir = altess_data_dir.join("compatdata").join(fnv_id.to_string());
         if let Some(sid) = steam_app_id.filter(|&id| id != 0) {
             let steam_dir = steam_root.join("steamapps").join("compatdata").join(sid.to_string());
-            if steam_dir.is_dir() || !aurora_dir.is_dir() {
+            if steam_dir.is_dir() || !altess_dir.is_dir() {
                 return (sid, steam_dir);
             }
         }
-        (fnv_id, aurora_dir)
+        (fnv_id, altess_dir)
     }
 
     /// The Proton for a non-Steam game: the player's choice for it, then their
-    /// global choice in Aurora, then Steam's mapping, then the best installed.
+    /// global choice in Altess, then Steam's mapping, then the best installed.
     pub fn non_steam_tool(root: &Path, id: u32, proton: Option<&str>) -> Option<CompatTool> {
         let find = |name: &str| compat::compat_tools(root).into_iter().find(|t| t.name.eq_ignore_ascii_case(name));
         proton.and_then(find).or_else(|| super::proton_override().as_deref().and_then(find)).or_else(|| compat::tool_for(root, id))
@@ -3416,9 +3416,9 @@ mod linux {
         use std::os::unix::process::CommandExt;
         let mut cmd = if is_windows_program(exe) {
             let root = local::find_steam_root().ok_or("Windows games need a Steam install for Proton")?;
-            let aurora_data = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust").ok_or("no data folder")?.data_dir().to_path_buf();
+            let altess_data = directories::ProjectDirs::from("dev", "Altess", "Altess").ok_or("no data folder")?.data_dir().to_path_buf();
             let resolved_id = steam_app_id.filter(|&id| id != 0).or_else(|| local::shortcuts::app_id_for_exe(&root, None, exe));
-            let (id, data) = resolve_non_steam_compat(exe, &root, &aurora_data, resolved_id);
+            let (id, data) = resolve_non_steam_compat(exe, &root, &altess_data, resolved_id);
             let tool = non_steam_tool(&root, id, proton)
                 .ok_or(NO_PROTON)?;
             if let Some(why) = crate::tools::with_runtime(&tool, &root).into_iter().find_map(crate::tools::changing) {
@@ -3473,9 +3473,9 @@ mod linux {
 
     /// Our steamclient DLL for a Proton game (matching its bitness), unless
     /// it's a native game, the DLL isn't there, or
-    /// `STEAMINRUST_PROTON_CLIENT=0` turns this off.
+    /// `ALTESS_PROTON_CLIENT=0` turns this off.
     pub fn client_dll(plan: &Plan, install_dir: &Path) -> Option<PathBuf> {
-        if !plan.uses_proton() || std::env::var("STEAMINRUST_PROTON_CLIENT").as_deref() == Ok("0") {
+        if !plan.uses_proton() || std::env::var("ALTESS_PROTON_CLIENT").as_deref() == Ok("0") {
             return None;
         }
         super::steamclient_dll(super::pe_is_64bit(&plan.exe(install_dir))?)
@@ -3488,7 +3488,7 @@ mod linux {
     /// launch, and the game's steam_api loads them from there. A later
     /// launch through Steam itself copies Valve's back.
     pub fn client_shim(root: &Path) -> Result<PathBuf, String> {
-        let dir = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust").ok_or("no data folder")?.data_dir().join("proton-steam");
+        let dir = directories::ProjectDirs::from("dev", "Altess", "Altess").ok_or("no data folder")?.data_dir().join("proton-steam");
         let compat = dir.join("legacycompat");
         std::fs::create_dir_all(&compat).map_err(|e| format!("{}: {e}", compat.display()))?;
         link_entries(root, &dir, &["legacycompat"])?;
@@ -3588,7 +3588,7 @@ mod linux {
             let id = app.app_id.to_string();
             let mut cmd = match &self.tool {
                 None => {
-                    // Installed before Aurora kept the files' executable flag
+                    // Installed before Altess kept the files' executable flag
                     // ("Permission denied"): fix it, like Steam would have set it.
                     make_executable(&exe);
                     // Like Steam: with the scout runtime's libraries, unless
@@ -4000,7 +4000,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn a_running_steam_is_known_by_its_name() {
-        let proc = std::env::temp_dir().join(format!("aurora-proc-{}", std::process::id()));
+        let proc = std::env::temp_dir().join(format!("altess-proc-{}", std::process::id()));
         let known = |stat: &str| {
             std::fs::create_dir_all(proc.join("12")).unwrap();
             std::fs::write(proc.join("12/stat"), stat).unwrap();
@@ -4009,7 +4009,7 @@ mod tests {
         for runs in ["12 (steam) S 1 12", "12 (steamwebhelper) R 1 12", "12 (steamhost) S 1 12"] {
             assert!(known(runs), "{runs}");
         }
-        for other in ["12 (steam) Z 1 12", "12 (steam.sh) S 1 12", "12 (my (steam) S) S 1 12", "12 (aurora) S 1 12", ""] {
+        for other in ["12 (steam) Z 1 12", "12 (steam.sh) S 1 12", "12 (my (steam) S) S 1 12", "12 (altess) S 1 12", ""] {
             assert!(!known(other), "{other}");
         }
         let _ = std::fs::remove_dir_all(&proc);
@@ -4019,9 +4019,9 @@ mod tests {
     fn the_saves_of_every_game_on_the_host_are_synced() {
         for steam_drm in [false, true] {
             let mode = LaunchMode::HeadlessHost { steam_drm };
-            assert_eq!((mode.uses_aurora_cloud(), mode.uses_aurora_workshop()), (true, !steam_drm));
+            assert_eq!((mode.uses_altess_cloud(), mode.uses_altess_workshop()), (true, !steam_drm));
         }
-        assert!(!LaunchMode::OfficialSteam { anti_cheat: String::new() }.uses_aurora_cloud(), "Steam does it");
+        assert!(!LaunchMode::OfficialSteam { anti_cheat: String::new() }.uses_altess_cloud(), "Steam does it");
     }
 
     #[test]
@@ -4036,7 +4036,7 @@ mod tests {
     #[test]
     fn the_host_is_asked_once_about_each_engine_file() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("aurora-engine-check-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-engine-check-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (bin, engine, calls) = (dir.join("steamhost"), dir.join("steamclient.so"), dir.join("calls"));
         std::fs::write(&bin, format!("#!/bin/sh\necho \"$1\" >> '{}'\ngrep -q checked \"$2\" || exit 3\n", calls.display())).unwrap();
@@ -4047,7 +4047,7 @@ mod tests {
         std::fs::write(&engine, "a build nobody looked at").unwrap();
         assert!(!ask() && !ask());
         assert!(steam_build_unknown());
-        std::fs::write(&engine, "a checked build").unwrap(); // Steam or Aurora was updated
+        std::fs::write(&engine, "a checked build").unwrap(); // Steam or Altess was updated
         assert!(ask() && ask());
         assert!(!steam_build_unknown());
         assert_eq!(std::fs::read_to_string(&calls).unwrap(), "check\ncheck\n");
@@ -4310,7 +4310,7 @@ mod tests {
 
     #[test]
     fn defaults_to_headless_for_regular_games_and_official_for_anti_cheat() {
-        let dir = std::env::temp_dir().join(format!("aurora-headless-default-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-headless-default-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (executable, os) = if cfg!(windows) { ("game.exe", "windows") } else { ("game", "linux") };
         std::fs::write(dir.join(executable), b"").unwrap();
@@ -4335,7 +4335,7 @@ mod tests {
 
     #[test]
     fn anti_cheat_acknowledgement_is_per_game() {
-        let dir = std::env::temp_dir().join(format!("aurora-anti-cheat-warning-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-anti-cheat-warning-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = OwnedApp { app_id: 4_000_000_222, ..Default::default() };
         let host = LaunchMode::HeadlessHost { steam_drm: false };
@@ -4356,7 +4356,7 @@ mod tests {
 
     #[test]
     fn per_game_launch_route_matrix() {
-        let dir = std::env::temp_dir().join(format!("aurora-launch-route-matrix-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-launch-route-matrix-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (executable, os) = if cfg!(windows) { ("game.exe", "windows") } else { ("game", "linux") };
         std::fs::write(dir.join(executable), b"").unwrap();
@@ -4505,7 +4505,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn finds_steam_html_surface_across_chunk_boundary_and_sets_ld_preload() {
-        let dir = std::env::temp_dir().join(format!("aurora-html-shim-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-html-shim-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let needle = b"STEAMHTMLSURFACE_INTERFACE_VERSION_005";
 
@@ -4522,7 +4522,7 @@ mod tests {
         assert!(!uses_steam_html_surface(&plain));
         assert!(!uses_steam_html_surface(&dir.join("missing.exe")));
 
-        let lib = dir.join("libaurora_htmlsurface.so");
+        let lib = dir.join("libaltess_htmlsurface.so");
         std::fs::write(&lib, b"").unwrap();
         let mut cmd = Command::new("/bin/true");
         cmd.env("LD_PRELOAD", "/existing/lib.so");
@@ -4544,8 +4544,8 @@ mod tests {
     #[test]
     #[ignore = "requires Windows controller and Steam install fixtures"]
     fn windows_drm_controller_launch() {
-        let connected: bool = std::env::var("AURORA_TEST_CONNECTED_PAD").unwrap().parse().unwrap();
-        let dir = std::env::temp_dir().join(format!("aurora-controller-route-{}", std::process::id()));
+        let connected: bool = std::env::var("ALTESS_TEST_CONNECTED_PAD").unwrap().parse().unwrap();
+        let dir = std::env::temp_dir().join(format!("altess-controller-route-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("game.exe"), pe_with_sections(&[".text", ".bind"])).unwrap();
         let app = OwnedApp {
@@ -4568,7 +4568,7 @@ mod tests {
     #[test]
     fn waits_for_game_outside_launcher_job() {
         // Simulate a game started before the launcher was assigned to its job.
-        let dir = std::env::temp_dir().join(format!("aurora-handoff-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-handoff-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let game_exe = dir.join("game.exe");
         let shell = std::env::var_os("ComSpec").unwrap();
@@ -4606,13 +4606,13 @@ mod tests {
 
     /// The real hand-off: Cities: Skylines' dowser leaves its group empty for
     /// a moment before the Paradox Launcher shows up in it. Needs the game
-    /// (`AURORA_TEST_DOWSER=<game folder>`) and a display; kills the launcher.
+    /// (`ALTESS_TEST_DOWSER=<game folder>`) and a display; kills the launcher.
     #[cfg(not(windows))]
     #[test]
     #[ignore]
     fn waits_through_a_launcher_hand_off() {
         use std::os::unix::process::CommandExt;
-        let Ok(game) = std::env::var("AURORA_TEST_DOWSER") else { return };
+        let Ok(game) = std::env::var("ALTESS_TEST_DOWSER") else { return };
         let mut c = Command::new(std::path::Path::new(&game).join("dowser"));
         c.current_dir(&game).process_group(0);
         let mut child = c.spawn().unwrap();
@@ -4727,26 +4727,26 @@ mod tests {
         let base = std::env::temp_dir().join(format!("sir-nonsteam-compat-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let steam = base.join("steam");
-        let aurora = base.join("aurora");
+        let altess = base.join("altess");
         let exe = Path::new("/games/KH2FM.exe");
         let sid = 3_000_000_123u32;
 
         // Freshly imported from Steam (neither prefix exists yet): uses Steam's prefix.
-        let (id, path) = linux::resolve_non_steam_compat(exe, &steam, &aurora, Some(sid));
+        let (id, path) = linux::resolve_non_steam_compat(exe, &steam, &altess, Some(sid));
         assert_eq!(id, sid);
         assert_eq!(path, steam.join("steamapps/compatdata").join(sid.to_string()));
 
-        // Existing Aurora prefix with no Steam prefix: preserves Aurora's prefix.
-        let (fnv_id, fnv_path) = linux::resolve_non_steam_compat(exe, &steam, &aurora, None);
+        // Existing Altess prefix with no Steam prefix: preserves Altess's prefix.
+        let (fnv_id, fnv_path) = linux::resolve_non_steam_compat(exe, &steam, &altess, None);
         std::fs::create_dir_all(&fnv_path).unwrap();
-        let (id2, path2) = linux::resolve_non_steam_compat(exe, &steam, &aurora, Some(sid));
+        let (id2, path2) = linux::resolve_non_steam_compat(exe, &steam, &altess, Some(sid));
         assert_eq!(id2, fnv_id);
         assert_eq!(path2, fnv_path);
 
         // Once Steam's prefix exists on disk, Steam's prefix wins.
         let steam_pfx = steam.join("steamapps/compatdata").join(sid.to_string());
         std::fs::create_dir_all(&steam_pfx).unwrap();
-        let (id3, path3) = linux::resolve_non_steam_compat(exe, &steam, &aurora, Some(sid));
+        let (id3, path3) = linux::resolve_non_steam_compat(exe, &steam, &altess, Some(sid));
         assert_eq!(id3, sid);
         assert_eq!(path3, steam_pfx);
 
@@ -4779,12 +4779,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let game = dir.join("game.sh");
         let out = dir.join("out");
-        std::fs::write(&game, format!("#!/bin/sh\necho \"$AURORA_T $WRAPPED $PWD $*\" > '{}'\n", out.display())).unwrap();
+        std::fs::write(&game, format!("#!/bin/sh\necho \"$ALTESS_T $WRAPPED $PWD $*\" > '{}'\n", out.display())).unwrap();
         let wrapper = dir.join("wrap.sh");
         std::fs::write(&wrapper, "#!/bin/sh\nWRAPPED=yes exec \"$@\"\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let opts = format!("AURORA_T=on '{}' %command% -a \"b c\"", wrapper.display());
+        let opts = format!("ALTESS_T=on '{}' %command% -a \"b c\"", wrapper.display());
         let dir = dir.canonicalize().unwrap();
         for (start, there) in [("", dir.clone()), ("/", "/".into()), ("/no/such/folder", dir.clone())] {
             let mut child = spawn_non_steam(&game.to_string_lossy(), &opts, start, None, None).unwrap().unwrap();
@@ -5030,13 +5030,13 @@ mod tests {
     #[test]
     fn steam_input_env_wires_per_game_override_and_global_toggles() {
         let mut cfg = crate::pads::ControllerSettings::default();
-        // Disabled per game (2): STEAMINRUST_STEAM_INPUT=0 and STEAMINRUST_PADS omitted even if passed.
+        // Disabled per game (2): ALTESS_STEAM_INPUT=0 and ALTESS_PADS omitted even if passed.
         let disabled = steam_input_env_vars(2, &cfg, Some("Local\\sir-pads-1"));
         assert!(disabled.contains(&(crate::pads::ENV_STEAM_INPUT, "0".into())));
         assert!(disabled.contains(&(crate::pads::ENV_INPUT_FAMILIES, "0x0".into())));
         assert!(!disabled.iter().any(|(k, _)| *k == crate::pads::ENV_PADS));
 
-        // Default (0) or Enable (1) with non-Xbox enabled passes STEAMINRUST_PADS and STEAMINRUST_STEAM_INPUT=1.
+        // Default (0) or Enable (1) with non-Xbox enabled passes ALTESS_PADS and ALTESS_STEAM_INPUT=1.
         let enabled = steam_input_env_vars(1, &cfg, Some("Local\\sir-pads-1"));
         assert!(enabled.contains(&(crate::pads::ENV_STEAM_INPUT, "1".into())));
         assert!(enabled.contains(&(crate::pads::ENV_INPUT_FAMILIES, "0xf".into())));
@@ -5044,7 +5044,7 @@ mod tests {
 
         // Xbox-only globally: Steam Input and SHM bridge remain enabled so
         // Xbox-classified third-party pads that native XInput misses still work;
-        // disabling all families omits STEAMINRUST_PADS.
+        // disabling all families omits ALTESS_PADS.
         cfg.families.playstation = false;
         cfg.families.switch_pro = false;
         cfg.families.generic = false;
@@ -5062,18 +5062,18 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn vk_overlay_manifest_and_pressure_vessel_env_preserve_existing() {
-        let root = std::env::temp_dir().join(format!("aurora-vk-env-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("altess-vk-env-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let lib_dir = root.join("opt/aurora");
+        let lib_dir = root.join("opt/altess");
         let manifest_dir = root.join("xdg/vulkan/implicit_layer.d");
         std::fs::create_dir_all(&lib_dir).unwrap();
-        let lib = lib_dir.join("libVkLayer_aurora_overlay.so");
+        let lib = lib_dir.join("libVkLayer_altess_overlay.so");
         std::fs::write(&lib, b"elf").unwrap();
 
         let written_dir = write_vk_layer_manifest_in(&manifest_dir, &lib).unwrap();
-        let manifest_text = std::fs::read_to_string(written_dir.join("VkLayer_aurora_overlay.json")).unwrap();
-        assert!(manifest_text.contains("VK_LAYER_AURORA_overlay"));
-        assert!(manifest_text.contains("AURORA_VK_OVERLAY"));
+        let manifest_text = std::fs::read_to_string(written_dir.join("VkLayer_altess_overlay.json")).unwrap();
+        assert!(manifest_text.contains("VK_LAYER_ALTESS_overlay"));
+        assert!(manifest_text.contains("ALTESS_VK_OVERLAY"));
         assert!(manifest_text.contains(&std::fs::canonicalize(&lib).unwrap().to_string_lossy().as_ref()));
 
         let mut cmd = Command::new("/bin/true");
@@ -5084,9 +5084,9 @@ mod tests {
         apply_vk_overlay_env_with(&mut cmd, 41234, "tok-xyz", &lib, &written_dir);
 
         let envs: std::collections::HashMap<_, _> = cmd.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))).collect();
-        assert_eq!(envs.get("AURORA_VK_OVERLAY").map(String::as_str), Some("1"));
-        assert_eq!(envs.get("AURORA_OVERLAY_PORT").map(String::as_str), Some("41234"));
-        assert_eq!(envs.get("AURORA_OVERLAY_TOKEN").map(String::as_str), Some("tok-xyz"));
+        assert_eq!(envs.get("ALTESS_VK_OVERLAY").map(String::as_str), Some("1"));
+        assert_eq!(envs.get("ALTESS_OVERLAY_PORT").map(String::as_str), Some("41234"));
+        assert_eq!(envs.get("ALTESS_OVERLAY_TOKEN").map(String::as_str), Some("tok-xyz"));
 
         let layers = envs.get("VK_ADD_IMPLICIT_LAYER_PATH").unwrap();
         assert!(layers.starts_with("/user/layers:/other/layers:"));
@@ -5154,9 +5154,9 @@ mod tests {
     #[test]
     fn valves_programs_get_the_exact_address() {
         use std::os::unix::fs::PermissionsExt;
-        const HERE: &str = "AURORA_TEST_ERRANDS";
+        const HERE: &str = "ALTESS_TEST_ERRANDS";
         let Some(home) = std::env::var_os(HERE).map(PathBuf::from) else {
-            let home = std::env::temp_dir().join(format!("aurora-errands-{}", std::process::id()));
+            let home = std::env::temp_dir().join(format!("altess-errands-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&home);
             std::fs::create_dir_all(home.join("bin")).unwrap();
             let run = Command::new(std::env::current_exe().unwrap())
@@ -5292,7 +5292,7 @@ mod tests {
 
 /// Prints how a game would start on this machine, without starting it:
 /// `cargo test -p client --release launch::dry_run -- --ignored --nocapture`
-/// (STEAMINRUST_DRY_APP / _EXE / _DIR pick the game; defaults to Microsoft
+/// (ALTESS_DRY_APP / _EXE / _DIR pick the game; defaults to Microsoft
 /// Flight Simulator 2020, a Windows-only game).
 #[cfg(all(test, not(windows)))]
 mod dry_run {
@@ -5300,9 +5300,9 @@ mod dry_run {
     #[ignore]
     fn dry_run() {
         let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
-        let app_id: model::AppId = env("STEAMINRUST_DRY_APP", "1250410").parse().unwrap();
-        let exe = env("STEAMINRUST_DRY_EXE", "FlightSimulator.exe");
-        let dir = std::path::PathBuf::from(env("STEAMINRUST_DRY_DIR", &format!("{}/.local/share/Steam/steamapps/common/MicrosoftFlightSimulator", std::env::var("HOME").unwrap())));
+        let app_id: model::AppId = env("ALTESS_DRY_APP", "1250410").parse().unwrap();
+        let exe = env("ALTESS_DRY_EXE", "FlightSimulator.exe");
+        let dir = std::path::PathBuf::from(env("ALTESS_DRY_DIR", &format!("{}/.local/share/Steam/steamapps/common/MicrosoftFlightSimulator", std::env::var("HOME").unwrap())));
         let app = model::OwnedApp {
             app_id,
             name: "dry run".into(),

@@ -89,7 +89,7 @@ pub struct ImageCache {
 
 /// Where pictures are kept: `<cache dir>/images`.
 pub fn dir() -> PathBuf {
-    directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust").map(|d| d.cache_dir().join("images")).unwrap_or_else(|| PathBuf::from("cache/images"))
+    directories::ProjectDirs::from("dev", "Altess", "Altess").map(|d| d.cache_dir().join("images")).unwrap_or_else(|| PathBuf::from("cache/images"))
 }
 
 /// Total size of the saved pictures.
@@ -764,7 +764,7 @@ fn http_client_builder() -> reqwest::ClientBuilder {
         attempt.follow()
     });
     reqwest::Client::builder()
-        .user_agent(concat!("Aurora/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Altess/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
         .redirect(redirect)
         .dns_resolver(Arc::new(PublicDnsResolver))
@@ -791,7 +791,7 @@ fn build_trusted_https_client() -> reqwest::Client {
         attempt.follow()
     });
     reqwest::Client::builder()
-        .user_agent(concat!("Aurora/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Altess/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
         .https_only(true)
         .redirect(redirect)

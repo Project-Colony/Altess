@@ -1,7 +1,7 @@
 //! Made-up limits for the demo: `--family-view=pin` for an account with a PIN
 //! (1234), `child` for one in a Steam Family, `late` for a child without any
 //! time left, `license` for a lock of the local network, `unreadable` for limits
-//! that Aurora can't read.
+//! that Altess can't read.
 
 use super::BASE;
 use client::parental::{Guard, clock};

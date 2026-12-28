@@ -171,7 +171,7 @@ pub(super) fn show(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, page: &mut S
     }
     let Some(prefs) = ctx.state.notify_prefs.as_ref().filter(|_| online) else {
         s::group_title(ui, t!("Steam's notifications"));
-        let help = t!("Steam has not sent your choices. You find them here once Aurora is connected, and on Steam's website.");
+        let help = t!("Steam has not sent your choices. You find them here once Altess is connected, and on Steam's website.");
         if button(ui, t!("Steam's notifications"), help, t!("Open website|steam")) {
             web(WEBSITE);
         }
@@ -210,10 +210,10 @@ pub(super) fn show(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, page: &mut S
     }
 }
 
-/// The pop-ups of Aurora and of the desktop.
+/// The pop-ups of Altess and of the desktop.
 fn on_this_computer(ui: &mut Ui, flags: &SharedFlags) {
     // Only on Linux does the desktop show them.
-    let place = if cfg!(target_os = "linux") { t!("Aurora shows it in its window, and your desktop does while the window is hidden.") } else { "" };
+    let place = if cfg!(target_os = "linux") { t!("Altess shows it in its window, and your desktop does while the window is hidden.") } else { "" };
     edit(flags, |f| {
         s::group_title(ui, t!("Client Notifications"));
         s::setting_switch(ui, t!("Steam notifications"), t!("Show a pop-up for gifts, items, friend requests, sales and more."), &mut f.toast_notifications);

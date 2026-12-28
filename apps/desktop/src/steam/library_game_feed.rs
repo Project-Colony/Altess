@@ -29,7 +29,7 @@ enum Item {
 }
 
 /// News this young stand over the activity as "Featured".
-/// Steam's servers choose that post; Aurora takes the last major update or
+/// Steam's servers choose that post; Altess takes the last major update or
 /// news of these days.
 const FEATURED_FOR: u64 = 14 * 86_400;
 /// How many posts `Library::events` asks for.

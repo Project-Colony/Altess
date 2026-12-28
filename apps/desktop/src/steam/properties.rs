@@ -1,7 +1,7 @@
 //! The Properties window of a game. A child module of `builtin::library_props`.
 //! The frame, the list and the cards are those of the settings window.
 //!
-//! Steam's entries come first on a page, in its order. What only Aurora has
+//! Steam's entries come first on a page, in its order. What only Altess has
 //! stands after them.
 //!
 //! shortcut: one window, which goes over to the game that was asked for last.
@@ -282,7 +282,7 @@ fn file_words(kind: &str) -> [&'static str; 5] {
 }
 
 /// The versions that can be chosen. Those that need a code are left out:
-/// Aurora cannot unlock them.
+/// Altess cannot unlock them.
 fn versions<'a>(owned: Option<&'a OwnedApp>, chosen: &str) -> Vec<&'a model::Branch> {
     owned.map(|o| o.branches.iter().filter(|b| !b.password || b.name == chosen).collect()).unwrap_or_default()
 }
@@ -510,7 +510,7 @@ impl Library {
         let flags = self.flags.as_ref().map(|f| *f.lock().unwrap()).unwrap_or_default();
         ui.add_enabled_ui(flags.overlay_enabled, |ui| {
             let mut on = now.overlay_on && flags.overlay_enabled;
-            if s::setting_switch(ui, t!("Enable the Aurora Overlay while in-game"), "", &mut on) {
+            if s::setting_switch(ui, t!("Enable the Altess Overlay while in-game"), "", &mut on) {
                 self.set_game_overlay(app, on);
             }
         });
@@ -526,7 +526,7 @@ impl Library {
                     self.set_game_cloud(ctx, app, on);
                 }
                 self.steam_usage(ui, ctx, game, cloud.quota);
-            } else if s::setting(ui, t!("Steam Cloud disabled in global Aurora settings."), "", |ui| s::card_button(ui, t!("Manage Cloud Settings")).clicked()) {
+            } else if s::setting(ui, t!("Steam Cloud disabled in global Altess settings."), "", |ui| s::card_button(ui, t!("Manage Cloud Settings")).clicked()) {
                 self.steam_go(ctx, "settings", "cloud".into());
             }
         }
@@ -557,7 +557,7 @@ impl Library {
             return;
         }
         let names = super::super::steam::languages();
-        let mut options = vec![("", t!("Same as Aurora"))];
+        let mut options = vec![("", t!("Same as Altess"))];
         options.extend(codes.into_iter().map(|code| (code, names.iter().find(|n| n.0 == code).map_or(code, |n| n.1))));
         let mut pick = now.language.as_str();
         let help = t!("Select the language you want {game} to use", game = game.name);
@@ -644,7 +644,7 @@ impl Library {
         }
     }
 
-    /// What Aurora has beside Steam's entries.
+    /// What Altess has beside Steam's entries.
     fn steam_more(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game, now: &GameSettings) {
         let app = game.id;
         s::group_title(ui, t!("More|steam"));
@@ -729,7 +729,7 @@ impl Library {
         let modal = w::modal(ui.ctx(), Id::unique("steam-delete-saves")).show(ui.ctx(), |ui| {
             ui.set_width(s::dialog_width(ui.ctx(), 520.0));
             s::dialog_title(ui, &t!("Delete {what} from Steam Cloud?", what = what), true);
-            s::dialog_text(ui, t!("Your other PCs won't get it any more. The copy on this PC stays, and Aurora won't upload it again."));
+            s::dialog_text(ui, t!("Your other PCs won't get it any more. The copy on this PC stays, and Altess won't upload it again."));
             s::dialog_buttons(ui, &[(t!("Delete"), Look::Red, true), (t!("Cancel"), Look::Grey, true)])
         });
         match (modal.inner, &game.installed) {
@@ -772,7 +772,7 @@ impl Library {
         let also = ctx.with_ext("downloads", |d: &mut crate::builtin::downloads::Downloads, _| d.tv_settings().while_playing).unwrap_or_default();
         let usual = if also { t!("Allow background downloads while I'm playing") } else { t!("Pause background downloads while I'm playing") };
         let list = [
-            Rule { value: 0, lead: String::new(), title: usual, about: t!("(Per my global Aurora settings)") },
+            Rule { value: 0, lead: String::new(), title: usual, about: t!("(Per my global Altess settings)") },
             Rule { value: 1, lead: String::new(), title: t!("Always allow background downloads"), about: "" },
             Rule { value: 2, lead: String::new(), title: t!("Never allow background downloads"), about: "" },
         ];
@@ -783,7 +783,7 @@ impl Library {
             let row = ui.available_rect_before_wrap();
             let shown = list.iter().find(|r| r.value == now.background).unwrap_or(&list[0]);
             let wide = (rule_width(ui, shown) + 57.0).min(row.width() - 104.0);
-            let question = t!("While playing {game}, should Aurora be allowed to download other updates?", game = game.name);
+            let question = t!("While playing {game}, should Altess be allowed to download other updates?", game = game.name);
             let mut side = ui.new_child(UiBuilder::new().id_salt("question").max_rect(row.with_max_x(row.right() - wide - 6.0)));
             side.add_space(4.0);
             s::text(&mut side, &question, 13.0, 18.0, s::TEXT_DIM);
@@ -1864,7 +1864,7 @@ mod tests {
     #[test]
     fn a_choice_reaches_the_downloads_at_once() {
         let mut bench = Bench::new(PropTab::Betas);
-        assert!(!bench.has("secret"), "Aurora cannot unlock it");
+        assert!(!bench.has("secret"), "Altess cannot unlock it");
         let beta = bench.text("beta").center();
         bench.click(beta);
         assert_eq!(bench.now().branch, "beta");
@@ -1990,7 +1990,7 @@ mod tests {
         assert!(!bench.has("Language"), "one language is no choice");
         bench.game().languages = vec!["english".into(), "french".into()];
         bench.settle();
-        bench.click(bench.text("Same as Aurora").center());
+        bench.click(bench.text("Same as Altess").center());
         assert!(bench.has("French"));
         bench.click(bench.text("English").center());
         assert!(matches!(&bench.sent[..], [Command::Install(r)] if r.language == "english" && r.language_chosen), "{:?}", bench.sent);

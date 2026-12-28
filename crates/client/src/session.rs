@@ -59,7 +59,7 @@ struct WithSteam {
     asking: u32,
     /// Somebody waits for the end already.
     watched: bool,
-    /// Aurora's own download of the same game, which began since then.
+    /// Altess's own download of the same game, which began since then.
     ours: Option<std::sync::Arc<depot::Progress>>,
 }
 
@@ -72,7 +72,7 @@ fn has_installed(libraries: &[std::path::PathBuf], app_id: AppId) -> Option<bool
 }
 
 impl WithSteam {
-    /// Aurora installs the game itself, or has.
+    /// Altess installs the game itself, or has.
     fn ours(&self) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         self.ours.as_ref().is_some_and(|p| p.phase() == depot::Phase::Done || !p.ended.load(Relaxed) && !p.cancel.load(Relaxed))
@@ -93,13 +93,13 @@ fn asked_steam(with_steam: &SharedWithSteam, app_id: AppId, handed: bool) -> boo
     first
 }
 
-/// The official client works on a game that Aurora downloads too: both would
-/// write into the same folder, so Aurora stops.
+/// The official client works on a game that Altess downloads too: both would
+/// write into the same folder, so Altess stops.
 fn pause_for_steam(with_steam: &SharedWithSteam, app_id: AppId, sink: &Sink) {
     use std::sync::atomic::Ordering::Relaxed;
     let ours = with_steam.lock().unwrap().get(&app_id).filter(|w| w.ours()).and_then(|w| w.ours.clone());
     if ours.is_some_and(|p| !p.ended.load(Relaxed) && !p.paused.swap(true, Relaxed)) {
-        sink(Event::Error("The official Steam client is installing this game too, so Aurora has paused its own download.".into()));
+        sink(Event::Error("The official Steam client is installing this game too, so Altess has paused its own download.".into()));
     }
 }
 
@@ -716,7 +716,7 @@ fn hold_start(me: SteamId, report: model::CloudReport, args: crate::LaunchArgs, 
 /// How often to ask Steam for new game builds while signed in.
 const LIBRARY_REFRESH: Duration = Duration::from_secs(60 * 60);
 
-/// How often to look whether a game that an earlier Aurora left running has
+/// How often to look whether a game that an earlier Altess left running has
 /// closed.
 const LEFTOVER_CHECK: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 30_000 });
 
@@ -742,7 +742,7 @@ struct Online {
     /// and the rich presence, as Steam last sent them.
     friend_games: HashMap<SteamId, (u16, Vec<(String, String)>)>,
     apps: HashMap<AppId, OwnedApp>,
-    /// Games Aurora reports as playing on its own CM session (`(app_id, pid)`),
+    /// Games Altess reports as playing on its own CM session (`(app_id, pid)`),
     /// in launch order. Excludes `HeadlessHost` and `OfficialSteam` launches.
     playing: Vec<(AppId, u32)>,
     /// Latest rich presence KV pairs per app (re-sent on CM reconnect / unblock).
@@ -767,7 +767,7 @@ struct Online {
     cloud_off: std::collections::HashSet<AppId>,
     /// Install folders of games we started (for the upload after they close).
     launched_dirs: HashMap<AppId, std::path::PathBuf>,
-    /// Games that an earlier run of Aurora started and didn't see close. Their
+    /// Games that an earlier run of Altess started and didn't see close. Their
     /// saves go up once they have.
     leftover: Vec<(AppId, std::path::PathBuf)>,
     /// A task looks when they close.
@@ -812,7 +812,7 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
-    /// Aurora's window for Steam's web pages. It closes with the session, unless
+    /// Altess's window for Steam's web pages. It closes with the session, unless
     /// a payment runs in it.
     web_window: crate::web_window::Window,
     web_views: crate::web_view::Views,
@@ -1189,7 +1189,7 @@ async fn online(
                 sink(why);
                 st.launch_given_up(app_id, sink);
             } else {
-            // Steam's download and shader settings as chosen in Aurora,
+            // Steam's download and shader settings as chosen in Altess,
             // before anything of Steam's starts for this game.
             if !st.shader_jobs.contains_key(&app_id) && !st.running.contains_key(&app_id) {
                 launch::apply_steam_prefs();
@@ -1204,7 +1204,7 @@ async fn online(
             // create it: set it up so our steamclient answers from the start.
             #[cfg(not(windows))]
             let setup = app
-                .filter(|_| mode == Some(crate::LaunchMode::Aurora) && script.is_none() && !busy && !st.prefix_setups.contains(&app_id))
+                .filter(|_| mode == Some(crate::LaunchMode::Altess) && script.is_none() && !busy && !st.prefix_setups.contains(&app_id))
                 .and_then(|a| launch::prefix_setup(a, &install_dir));
             #[cfg(windows)]
             let setup: Option<std::process::Command> = None;
@@ -1279,7 +1279,7 @@ async fn online(
             if let Err(e) = launch::safe_connect_args(&args.connect) {
                 sink(Event::Error(e));
             } else {
-                let sync = st.apps.get(&app_id).is_some_and(|app| st.game_launch_mode(app, &install_dir, args.controller).uses_aurora_cloud());
+                let sync = st.apps.get(&app_id).is_some_and(|app| st.game_launch_mode(app, &install_dir, args.controller).uses_altess_cloud());
                 match st.cloud_target(app_id, &install_dir).filter(|_| sync) {
                     // Offline: play with the saves on this PC; they go up once online.
                     Some(_) if st.link != Link::Online && !st.running.contains_key(&app_id) => {
@@ -1512,7 +1512,7 @@ async fn online(
                                 sink(Event::SharedCopyInUse { app_id, install_dir, args, playing });
                                 continue;
                             }
-                            mode.uses_aurora_workshop()
+                            mode.uses_altess_workshop()
                         } else {
                             false
                         };
@@ -2989,7 +2989,7 @@ fn saves_elsewhere_in(root: &std::path::Path, libraries: &[std::path::PathBuf], 
 /// complete (or offline, where nothing more will come), so waiting won't help.
 fn missing_app_message(loaded: bool) -> &'static str {
     if loaded {
-        "Steam doesn't list this game in your library, so Aurora can't start it. Check that you're signed in to the account that owns it."
+        "Steam doesn't list this game in your library, so Altess can't start it. Check that you're signed in to the account that owns it."
     } else {
         "Library is still loading, try again in a moment"
     }
@@ -4837,11 +4837,11 @@ impl Online {
     fn hand_over(&self, errand: crate::Errand, busy: impl Fn(AppId) -> bool, sink: &Sink) {
         let install = if let crate::Errand::Install(app_id) = errand { Some(app_id) } else { None };
         if let Some(id) = install {
-            // Steam and Aurora would write into the same folder.
+            // Steam and Altess would write into the same folder.
             let why = if busy(id) || crate::tools::changing(id) == Some(crate::tools::UNINSTALLING) {
                 Some("Wait for the file operation to finish first.")
             } else if self.is_downloading(id) {
-                Some("Aurora is downloading this game. Let it finish, or remove it from the downloads first.")
+                Some("Altess is downloading this game. Let it finish, or remove it from the downloads first.")
             } else {
                 None
             };
@@ -4867,7 +4867,7 @@ impl Online {
                 let works = || pause_for_steam(&with_steam, app_id, &sink);
                 let done = steam_installs(app_id, || libraries(root.as_deref()), launch::steam_running, works, Duration::from_secs(5)).await;
                 let ours = with_steam.lock().unwrap().remove(&app_id).is_some_and(|w| w.ours());
-                // The end of Aurora's own download is told by itself.
+                // The end of Altess's own download is told by itself.
                 if done && !ours {
                     sink(Event::DownloadFinished { app_id, result: Ok(String::new()) });
                 }
@@ -5105,7 +5105,7 @@ impl Online {
         sink(Event::GameLaunching { app_id });
         // If an earlier run left the game behind, this one settles its saves.
         self.leftover.retain(|(app, _)| *app != app_id);
-        if mode.uses_aurora_cloud() {
+        if mode.uses_altess_cloud() {
             if self.cloud_target(app_id, dir).is_some() {
                 // After a question that ended in "play without a sync", Steam
                 // hasn't noted this start.
@@ -5113,7 +5113,7 @@ impl Online {
                     let conn = self.conn.clone();
                     tokio::spawn(async move { crate::cloud_game::unsynced(&conn, app_id).await });
                 }
-                // Kept on disk, in case Aurora ends before the game does.
+                // Kept on disk, in case Altess ends before the game does.
                 offline::add_cloud_open(self.me, app_id, dir);
             }
         } else if offline::remove_cloud_open(self.me, app_id) {
@@ -5141,8 +5141,8 @@ impl Online {
                 // The user's own Steam engine, headless, signs in on a second
                 // CM session and reports ClientGamesPlayed itself once the game
                 // connects via Steamworks. Do NOT call games_played() on
-                // Aurora's CM connection here — Steam enforces single-session
-                // gaming and will kick Aurora with EResult::LoggedInElsewhere
+                // Altess's CM connection here — Steam enforces single-session
+                // gaming and will kick Altess with EResult::LoggedInElsewhere
                 // ("Logged in from another location") as soon as the game
                 // initializes Steamworks (#139). It needs the live refresh token.
                 let app = app.clone();
@@ -5162,7 +5162,7 @@ impl Online {
                 };
                 #[cfg(windows)]
                 let overlay: Option<(u16, String)> = None;
-                let needs_vpad = launch::needs_aurora_input_route(app_id, args.controller);
+                let needs_vpad = launch::needs_altess_input_route(app_id, args.controller);
                 let ctrl_override = crate::pads::effective_controller_override(app_id, args.controller);
                 let include_xbox = ctrl_override == 1
                     || crate::input_config::app_binding(app_id) != crate::input_config::BindingChoice::Auto;
@@ -5205,7 +5205,7 @@ impl Online {
                 });
                 return Ok(());
             }
-            crate::LaunchMode::Aurora => {
+            crate::LaunchMode::Altess => {
                 let token = self.ipc.register(app_id);
                 let is64 = launch::exe_is_64bit(app, dir);
                 let dll64 = launch::steamclient_dll(true);
@@ -5232,7 +5232,7 @@ impl Online {
                         || crate::input_config::app_binding(app_id) != crate::input_config::BindingChoice::Auto;
                     let ok = swapped.is_ok()
                         && input_decision.enabled
-                        && launch::needs_aurora_input_route(app_id, args.controller)
+                        && launch::needs_altess_input_route(app_id, args.controller)
                         && crate::pads::start_virtual_pads(include_xbox);
                     (ok, include_xbox)
                 };
@@ -5352,7 +5352,7 @@ impl Online {
             {
                 // Keep our steamclient registered briefly after the first Hello
                 // so a launcher that spawns the actual gameplay child process
-                // (possibly of a different bitness) still loads Aurora's DLL.
+                // (possibly of a different bitness) still loads Altess's DLL.
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(15)).await;
                     launch::swap_loaded(&tok);
@@ -5363,7 +5363,7 @@ impl Online {
         };
         match req {
             Request::Hello if self.link != Link::Online => {
-                tracing::info!("game {app_id} (pid {pid}) connected to Aurora's steamclient (offline)");
+                tracing::info!("game {app_id} (pid {pid}) connected to Altess's steamclient (offline)");
                 mark_swap_loaded(token);
                 let mut session = self.ipc_session(app_id);
                 session.stats = offline::offline_view(&offline::load_stats(me, app_id));
@@ -5380,7 +5380,7 @@ impl Online {
                 let _ = reply.send(Reply::Stored { eresult: eresult::OK, crc });
             }
             Request::Hello => {
-                tracing::info!("game {app_id} (pid {pid}) connected to Aurora's steamclient");
+                tracing::info!("game {app_id} (pid {pid}) connected to Altess's steamclient");
                 mark_swap_loaded(token);
                 let session = self.ipc_session(app_id);
                 let language = session.game_language.clone();
@@ -6031,7 +6031,7 @@ impl Online {
         self.playing.len() != before
     }
 
-    /// Report all Aurora-tracked playing games and re-upload their cached
+    /// Report all Altess-tracked playing games and re-upload their cached
     /// rich presence KV pairs when online and not blocked by another session.
     fn sync_playing_presence(&self) {
         if self.link != Link::Online || self.playing_blocked || self.playing.is_empty() {
@@ -6176,7 +6176,7 @@ impl Online {
     }
 
     /// Upload the saves of games played while offline. Those of games that an
-    /// earlier Aurora left running follow when these have closed.
+    /// earlier Altess left running follow when these have closed.
     fn flush_cloud(&mut self, sink: &Sink, closed: &mpsc::UnboundedSender<Vec<(AppId, std::path::PathBuf)>>) {
         // Needs the cloud settings of the library (and where userdata is).
         if self.link != Link::Online || self.apps.is_empty() || self.steam_root.is_none() {
@@ -6258,7 +6258,7 @@ impl Online {
             || self.starts.get(&app_id).is_some_and(|stop| stop.strong_count() > 0)
     }
 
-    /// Whether a game that an earlier Aurora started still runs. This reads
+    /// Whether a game that an earlier Altess started still runs. This reads
     /// `/proc` for about a tenth of a second, but only for such a game.
     fn left_running(&self, app_id: AppId) -> bool {
         self.leftover.iter().any(|(left, dir)| *left == app_id && launch::in_use(dir))
@@ -6480,7 +6480,7 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
 /// The inventories that are being read (`None`), and those that broke off
 /// after some pages: what there is, and the asset after which it goes on.
 /// Steam's website soon refuses an account that asks for much, so two pages of
-/// Aurora share one answer, and another try does not start from the beginning.
+/// Altess share one answer, and another try does not start from the beginning.
 #[derive(Clone, Default)]
 struct InventoryReads(std::sync::Arc<std::sync::Mutex<HashMap<(SteamId, AppId, u64), Option<(model::Inventory, u64)>>>>);
 
@@ -7149,7 +7149,7 @@ mod reorder_tests {
 
     /// Nothing starts here: outside of a runtime, a thread for it would panic.
     #[test]
-    fn steam_installs_no_game_that_aurora_downloads() {
+    fn steam_installs_no_game_that_altess_downloads() {
         use crate::{Errand, Event};
         let told: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
         let seen = told.clone();
@@ -7168,12 +7168,12 @@ mod reorder_tests {
             st.hand_over(Errand::Install(app_id), |id| id == 3, &sink);
         }
         let said: Vec<String> = seen.lock().unwrap().drain(..).collect();
-        assert!(said.len() == 4 && said[..2].iter().all(|e| e.starts_with("Aurora is downloading this game.")), "{said:?}");
+        assert!(said.len() == 4 && said[..2].iter().all(|e| e.starts_with("Altess is downloading this game.")), "{said:?}");
         assert!(said[2..].iter().all(|e| e == "Wait for the file operation to finish first."), "{said:?}");
         assert!(st.with_steam.lock().unwrap().is_empty());
 
         // The other way round: Steam works on it, has done it, or was told not to.
-        let root = std::env::temp_dir().join(format!("aurora-with-steam-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("altess-with-steam-{}", std::process::id()));
         std::fs::create_dir_all(root.join("steamapps")).unwrap();
         let file = root.join("steamapps/appmanifest_9.acf");
         let record = |flags| std::fs::write(&file, format!(r#""AppState" {{ "appid" "9" "name" "Game 9" "installdir" "Game 9" "StateFlags" "{flags}" }}"#)).unwrap();
@@ -7199,7 +7199,7 @@ mod reorder_tests {
         assert!(st.left_to_steam(9) && !wait(false), "Steam was closed before the end");
         assert_eq!(looks.get(), 12);
 
-        // Aurora began with it before Steam was given its answer.
+        // Altess began with it before Steam was given its answer.
         let ours = std::sync::Arc::new(depot::Progress::default());
         st.with_steam.lock().unwrap().get_mut(&9).unwrap().ours = Some(ours.clone());
         let paused = || ours.paused.load(std::sync::atomic::Ordering::Relaxed);
@@ -7356,7 +7356,7 @@ mod reorder_tests {
         run(&mut st, auto(4));
         st.start_download(4, &sink);
         assert!(!st.active_req.as_ref().unwrap().auto, "gone on with after a pause");
-        // Another one that Aurora asks for by itself changes nothing.
+        // Another one that Altess asks for by itself changes nothing.
         st.add_download(auto(3));
         assert!(!st.queue[0].auto);
 
@@ -7935,7 +7935,7 @@ mod reorder_tests {
             let to = s.root.join("other");
             std::fs::create_dir_all(to.join("steamapps/common")).unwrap();
             let app = s.proton;
-            s.file(&format!(".aurora-move-{app}-5.json"), &format!(r#"{{"app_id":{app},"to":{to:?},"folder":"Proton 11.0","tag":"5","pieces":[{{"kind":"common","copied":null}}],"prefix_stayed":false,"other_prefix":false}}"#));
+            s.file(&format!(".altess-move-{app}-5.json"), &format!(r#"{{"app_id":{app},"to":{to:?},"folder":"Proton 11.0","tag":"5","pieces":[{{"kind":"common","copied":null}}],"prefix_stayed":false,"other_prefix":false}}"#));
             // The computer stopped after the folder had gone and before its record followed.
             std::fs::rename(s.root.join("steamapps/common/Proton 11.0"), to.join("steamapps/common/Proton 11.0")).unwrap();
             // Before anybody has signed in.
@@ -8475,7 +8475,7 @@ mod reorder_tests {
         st.sync_playing_presence();
         assert!(rx.try_recv().is_err());
 
-        // When Steam reports playing_blocked=false, Aurora re-sends GamesPlayed + RichPresence.
+        // When Steam reports playing_blocked=false, Altess re-sends GamesPlayed + RichPresence.
         let (apps_tx, _apps_rx) = tokio::sync::mpsc::unbounded_channel();
         let sink: crate::Sink = std::sync::Arc::new(|_| {});
         let raw_unblock = net::Packet::encode(

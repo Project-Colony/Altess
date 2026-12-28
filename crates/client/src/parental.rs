@@ -385,7 +385,7 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::UpdateGroupReaction { .. }
         | C::DeleteGroupMessages { .. }
         | C::SetGroupNotificationPrefs { .. } => Act(Friends),
-        // Aurora sends its state by itself after a product key.
+        // Altess sends its state by itself after a product key.
         C::SetPersonaState(_)
         | C::LoadEmoticons
         | C::FindProfile { .. }
@@ -407,7 +407,7 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::LoadFriendReviews { .. } => Look(Friends),
         C::Voice(op) => match op {
             VoiceOp::CallFriend(_) | VoiceOp::JoinRoom { .. } | VoiceOp::NewRoom { .. } | VoiceOp::Accept(_) => Act(Friends),
-            // To hang up is always possible, and Aurora sends its settings by itself.
+            // To hang up is always possible, and Altess sends its settings by itself.
             VoiceOp::Decline(_)
             | VoiceOp::Leave
             | VoiceOp::SetMuted(_)
@@ -544,7 +544,7 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::StartDownload { .. }
         | C::HoldDownloads(_)
         | C::ClearDownloads(_)
-        // Aurora sends its settings by itself at the start. Their page is closed.
+        // Altess sends its settings by itself at the start. Their page is closed.
         | C::SetAutoDownloads(_)
         | C::UpdateRules(_)
         | C::ProbeRegions
@@ -844,7 +844,7 @@ pub(crate) fn may_start_other() -> Result<(), String> {
     with_others(|o| o.closed).map_or(Ok(()), |why| Err(why.into()))
 }
 
-const UNREADABLE: &str = "Aurora knows that this account has limits, but could not read them. Until it can, everything they may apply to stays closed.";
+const UNREADABLE: &str = "Altess knows that this account has limits, but could not read them. Until it can, everything they may apply to stays closed.";
 
 /// What the player reads. The window translates it.
 pub fn sentence(why: OutOfTime) -> &'static str {

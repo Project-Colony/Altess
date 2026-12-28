@@ -86,10 +86,10 @@ fn hyprland_line(name: &str, lua: bool) -> Option<String> {
 /// The name of the shortcut at the desktop.
 const SHORTCUT: &str = "voice-key";
 
-/// The name of Aurora's desktop entry, which differs between its packages. The
+/// The name of Altess's desktop entry, which differs between its packages. The
 /// desktop knows a program that has a window by it.
 fn app_id() -> &'static str {
-    const IDS: [&str; 2] = ["io.github.mollie2999.Aurora", "aurora"];
+    const IDS: [&str; 2] = ["io.github.project_colony.Altess", "altess"];
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("XDG_DATA_HOME").map(Into::into).or_else(|| Some(std::path::Path::new(&std::env::var_os("HOME")?).join(".local/share"))).into_iter().collect();
     let shared = std::env::var_os("XDG_DATA_DIRS").filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
     dirs.extend(std::env::split_paths(&shared));
@@ -101,7 +101,7 @@ fn app_id() -> &'static str {
 /// Who saw the key go down.
 #[derive(Debug, Clone, Copy)]
 pub enum Seen {
-    /// A window of Aurora itself.
+    /// A window of Altess itself.
     Window = 1,
     /// X11, or XWayland while one of its windows is in front.
     X11 = 2,
@@ -152,7 +152,7 @@ fn followed() -> Vec<Arc<Followed>> {
     FOLLOWED.lock().unwrap().iter().filter_map(Weak::upgrade).collect()
 }
 
-/// A key or mouse button in a window of Aurora. On Wayland nobody else sees it.
+/// A key or mouse button in a window of Altess. On Wayland nobody else sees it.
 pub fn window_key(name: &str, down: bool) {
     followed().iter().filter(|f| f.state.0.name == name).for_each(|f| f.state.set(Seen::Window, down));
 }

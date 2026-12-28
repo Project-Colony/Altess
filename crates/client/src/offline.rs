@@ -6,7 +6,7 @@
 //! - `playtime.json`: play sessions while not connected to Steam.
 //! - `cloud-pending.json`: games whose saves still need uploading.
 //! - `cloud-open.json`: games that were started and that Steam Cloud still
-//!   waits for. What is in it when Aurora starts, an earlier run left behind.
+//!   waits for. What is in it when Altess starts, an earlier run left behind.
 //! - `private-apps.json`: the games marked as private, as Steam last told.
 //! - `stats/<app>.json`: a game's stats and achievements, with changes made
 //!   offline that still need sending.
@@ -184,7 +184,7 @@ pub fn cloud_open(steam_id: SteamId) -> Vec<(AppId, PathBuf)> {
 }
 
 /// The games of that list, each with whether it still runs, also when an earlier
-/// Aurora has started it. This reads `/proc` for about a tenth of a second for each.
+/// Altess has started it. This reads `/proc` for about a tenth of a second for each.
 pub fn which_run(steam_id: SteamId) -> Vec<(AppId, bool)> {
     cloud_open(steam_id).into_iter().map(|(app, dir)| (app, crate::launch::in_use(&dir))).collect()
 }

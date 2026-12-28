@@ -113,7 +113,7 @@ fn item(text: impl AsRef<str>, cmd: TrayCmd, raise: bool) -> MenuItem<Sni> {
 
 impl ksni::Tray for Sni {
     fn id(&self) -> String {
-        "aurora".into()
+        "altess".into()
     }
 
     fn title(&self) -> String {
@@ -195,7 +195,7 @@ impl ksni::Tray for Sni {
             item(with(t!("Downloads"), d.download.clone()), TrayCmd::Page("downloads"), true),
             item(t!("Settings"), TrayCmd::Page("settings"), true),
             MenuItem::Separator,
-            item(t!("Exit Aurora"), TrayCmd::Exit, true),
+            item(t!("Exit Altess"), TrayCmd::Exit, true),
         ]);
         menu
     }
@@ -224,10 +224,10 @@ mod tests {
             MenuItem::Separator => "-".into(),
             _ => "?".into(),
         }).collect::<Vec<_>>();
-        assert_eq!(labels(&sni)[..3], ["Open Aurora", "-", "Store"]);
+        assert_eq!(labels(&sni)[..3], ["Open Altess", "-", "Store"]);
 
         sni.info.recent = vec![(620, "Portal 2".into()), (4000, "Half_Life".into())];
-        assert_eq!(labels(&sni)[..6], ["Open Aurora", "-", "Portal 2", "Half__Life", "-", "Store"]);
+        assert_eq!(labels(&sni)[..6], ["Open Altess", "-", "Portal 2", "Half__Life", "-", "Store"]);
         let Some(MenuItem::Standard(game)) = sni.menu().into_iter().nth(2) else { panic!("no entry") };
         (game.activate)(&mut sni);
         assert!(matches!(rx.try_recv().unwrap().command, TrayCmd::Play(620)));

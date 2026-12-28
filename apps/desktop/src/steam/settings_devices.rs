@@ -138,13 +138,13 @@ fn question(ui: &mut Ui, device: &SignedInDevice, known: bool) -> Option<bool> {
         s::dialog_title(ui, &t!("Sign out {name}?", name = name(device)), true);
         if device.this {
             s::dialog_warning(ui, t!("This is the computer you are using now."));
-            s::dialog_text(ui, t!("Aurora will sign out and forget the saved sign-in. You will need your account name, password and Steam Guard to come back."));
+            s::dialog_text(ui, t!("Altess will sign out and forget the saved sign-in. You will need your account name, password and Steam Guard to come back."));
             return;
         }
         s::dialog_text(ui, &about(device));
         s::dialog_text(ui, t!("Whoever uses this device will need your account name, password and Steam Guard to sign in again."));
         if !known {
-            s::dialog_warning(ui, t!("Steam did not say which of the devices is this computer. If it is this one, Aurora will be signed out too."));
+            s::dialog_warning(ui, t!("Steam did not say which of the devices is this computer. If it is this one, Altess will be signed out too."));
         }
     });
     let buttons = [(t!("Sign Out"), s::Look::Red, true), (t!("Cancel"), s::Look::Grey, true)];

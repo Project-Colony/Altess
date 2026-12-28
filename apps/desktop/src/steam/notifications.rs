@@ -30,7 +30,7 @@ const SOFT: Color32 = hex(0xb8bcbf);
 
 // ---------- what a notification says ----------
 
-/// The small picture before a line: a glyph, or Aurora's mark where Steam has its logo.
+/// The small picture before a line: a glyph, or Altess's mark where Steam has its logo.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Sign {
     Glyph(Glyph),
@@ -107,7 +107,7 @@ fn number(data: &Value, key: &str) -> Option<i64> {
 }
 
 /// What Steam's client says about `n`. The kinds that it has no words for, and
-/// those whose data are missing, get Aurora's sentence.
+/// those whose data are missing, get Altess's sentence.
 fn entry(state: &client::State, n: &model::Notification) -> Entry {
     let data: Value = serde_json::from_str(&n.data).unwrap_or_default();
     let known = |id: Option<SteamId>| id.map(|id| state.persona(id).display_name()).filter(|name| !name.is_empty());
@@ -466,7 +466,7 @@ fn fitting(heights: impl DoubleEndedIterator<Item = f32>, room: f32) -> usize {
 }
 
 /// The head and the lines of a toast. Pop-ups that only have a text are
-/// Aurora's own; the others look as in Steam.
+/// Altess's own; the others look as in Steam.
 fn words(state: &client::State, toast: &Toast) -> (Option<(Sign, String)>, Vec<Line>) {
     let name = |id: SteamId| state.persona(id).display_name();
     match &toast.news {
@@ -520,7 +520,7 @@ fn card(p: &Painter, state: &client::State, toast: &Toast, now: f64, width: f32)
     let (head, lines) = words(state, toast);
     let room = width - 10.0 - 44.0 - 12.0 - 10.0 - if person.is_some() { 3.0 } else { 0.0 };
     let lines: Vec<_> = lines.iter().filter(|l| !l.text().trim().is_empty()).map(|l| (l.layout(p, room - if l.sign.is_some() { 18.0 } else { 0.0 }), l.sign)).collect();
-    // Steam's texts always fit. Aurora's can be longer, and then the box grows.
+    // Steam's texts always fit. Altess's can be longer, and then the box grows.
     let text = lines.iter().map(|l| l.0.size().y).sum::<f32>() + if head.is_some() { 16.0 } else { 0.0 };
     Card { person, head, lines, height: TOAST.y.max(text + 16.0), k: shown(toast.since, toast.until, now) }
 }

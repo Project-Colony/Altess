@@ -90,7 +90,7 @@ pub(crate) fn write_vdf_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()>
             h.write_u32(pid);
             h.write_u64(seq);
             let tag = h.finish();
-            let candidate = dir.join(format!(".{base_name}.{pid}-{seq}-{tag:016x}.steaminrust-tmp"));
+            let candidate = dir.join(format!(".{base_name}.{pid}-{seq}-{tag:016x}.altess-tmp"));
             let mut opts = std::fs::OpenOptions::new();
             opts.write(true).create_new(true);
             #[cfg(unix)]
@@ -226,8 +226,8 @@ mod tests {
 
         let victim = dir.join("victim.txt");
         std::fs::write(&victim, "keep-me").unwrap();
-        // Plant the old predictable `.vdf.steaminrust-tmp` symlink!
-        let planted = vdf_path.with_extension("vdf.steaminrust-tmp");
+        // Plant the old predictable `.vdf.altess-tmp` symlink!
+        let planted = vdf_path.with_extension("vdf.altess-tmp");
         std::os::unix::fs::symlink(&victim, &planted).unwrap();
 
         assert_eq!(set(&dir, Setting::DownloadsDuringGameplay, false), Ok(true));

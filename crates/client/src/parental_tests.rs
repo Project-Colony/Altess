@@ -306,7 +306,7 @@ fn into(part: Feature) -> Vec<Command> {
         Feature::Settings => vec![Command::LoadDevices, Command::SignOutDevice { id: 1 }],
         Feature::Browser => vec![page("https://example.com/")],
         Feature::Setup => vec![page("https://store.steampowered.com/parental/set")],
-        // Aurora has no console.
+        // Altess has no console.
         Feature::Console | Feature::Always => Vec::new(),
     }
 }
@@ -671,7 +671,7 @@ mod session {
     }
 
     #[tokio::test]
-    async fn steam_looks_at_a_pin_that_aurora_cannot() {
+    async fn steam_looks_at_a_pin_that_altess_cannot() {
         let mut pc = pc(5, |apps| ParentalSettings { passwordhashtype: Some(1), ..with_pin(child(apps), "1234") }, true, true).await;
         pc.library().await;
         let answer = |e| if let Event::ParentalUnlocked(result) = e { Some(result) } else { None };

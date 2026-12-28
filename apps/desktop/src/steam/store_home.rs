@@ -104,7 +104,7 @@ impl Store {
         }
     }
 
-    /// Prices change and a sale ends while Aurora runs: the page is asked for
+    /// Prices change and a sale ends while Altess runs: the page is asked for
     /// again when it is an hour old. It stays until the new one is there.
     pub(super) fn steam_renew(&mut self) {
         let old = unix_now().abs_diff(self.front_asked) >= OLD;
@@ -177,7 +177,7 @@ impl Store {
             }
             None => return waiting(ui, sale),
         };
-        // The same choice as on Aurora's own front page: without the games of the
+        // The same choice as on Altess's own front page: without the games of the
         // account and without what the content filter hides; the picks first.
         let personal = self.personal_sections();
         let mut lists: Vec<List> = Vec::new();
@@ -689,7 +689,7 @@ fn turn(ui: &Ui, id: &str, row: Rect, y: f32, pages: usize, page: usize) -> Opti
 }
 
 /// The pattern of a sale under the whole page and its picture under the bar.
-/// They are loaded while Aurora runs: none of them is part of it.
+/// They are loaded while Altess runs: none of them is part of it.
 pub(super) fn sale_ground(ui: &Ui, art: &SaleArt) {
     let page = ui.available_rect_before_wrap().with_max_y(ui.clip_rect().bottom());
     if let Some(pattern) = &art.pattern {

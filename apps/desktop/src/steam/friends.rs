@@ -158,7 +158,7 @@ impl Cx<'_> {
 }
 
 pub fn window_id() -> ViewportId {
-    // The name of Aurora's own window: the client wakes that one for news.
+    // The name of Altess's own window: the client wakes that one for news.
     ViewportId::from_hash_of("friends-window")
 }
 
@@ -183,7 +183,7 @@ pub fn open_asked(app: &mut SteamApp, ctx: &egui::Context) {
     }
 }
 
-/// The questions that another part of Aurora asks about a friend, in place of
+/// The questions that another part of Altess asks about a friend, in place of
 /// `shell::friend_dialogs`.
 pub fn questions(app: &mut SteamApp, ctx: &egui::Context) -> bool {
     use crate::shell::FriendDialog as Old;

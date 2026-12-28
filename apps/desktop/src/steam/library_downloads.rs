@@ -253,7 +253,7 @@ mod tests {
         // The button in its row, and that of its page.
         assert!(bench.with(|library, ctx| library.main_action(ctx, PROTON) == MainAction::Update && library.steam_fetch(ctx, PROTON, true)));
         assert!(matches!(&bench.sent.drain(..).collect::<Vec<_>>()[..], [Command::Install(r)] if r.app_id == PROTON && !r.auto && r.library == top && r.language == "english"));
-        // The time comes. One for which Aurora knows an older build only is left alone.
+        // The time comes. One for which Altess knows an older build only is left alone.
         write(unix_now() - 1);
         let branch = |build_id| vec![model::Branch { name: "public".into(), build_id, ..Default::default() }];
         let proton = |build_id| model::OwnedApp { app_id: PROTON, name: "Proton Experimental".into(), kind: "tool".into(), branches: branch(build_id), ..Default::default() };

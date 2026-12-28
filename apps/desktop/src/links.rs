@@ -1,6 +1,6 @@
 //! `steam://` links, single-instance forwarding, and desktop shortcuts.
 //!
-//! - Aurora can register itself as the handler for `steam://` links
+//! - Altess can register itself as the handler for `steam://` links
 //!   (Settings → Interface). The previous handler is saved so it can be
 //!   restored with one click.
 //! - Only one copy runs, the one that holds the lock: a second launch (e.g.
@@ -15,7 +15,7 @@ use std::time::Duration;
 use std::sync::{Mutex, mpsc};
 
 /// Where a copy listens as long as nobody else on this computer has the port.
-/// An older Aurora knows no other.
+/// An older Altess knows no other.
 const PORT: u16 = 47_630;
 
 /// Validate an external web URL, allowing only `https://` and `http://` URLs
@@ -46,7 +46,7 @@ pub fn validate_http_url(raw: &str) -> Option<reqwest::Url> {
     Some(parsed)
 }
 
-/// The session that shows Steam's own pages in a window of Aurora, while it is
+/// The session that shows Steam's own pages in a window of Altess, while it is
 /// online and the setting allows it.
 static WEB_WINDOW: Mutex<Option<client::Client>> = Mutex::new(None);
 
@@ -97,7 +97,7 @@ fn refused(url: &str) -> bool {
     closed
 }
 
-/// Open an `https://` or `http://` URL: a page of Steam in Aurora's signed-in
+/// Open an `https://` or `http://` URL: a page of Steam in Altess's signed-in
 /// window, anything else in the user's browser.
 pub fn open_http(url: &str) -> bool {
     let Some(mut parsed) = validate_http_url(url) else { return false };
@@ -114,10 +114,10 @@ pub fn open_http(url: &str) -> bool {
     open_in_browser(url)
 }
 
-/// What a page of Steam's website needs to be shown by Aurora.
+/// What a page of Steam's website needs to be shown by Altess.
 pub fn web_page(url: reqwest::Url) -> client::web_window::WebPage {
     let language = i18n::language();
-    let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
+    let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Altess opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
     client::web_window::WebPage { url: url.into(), language: language.steam_name(), code: language.code(), words: words.join("\t") }
 }
 
@@ -130,14 +130,14 @@ pub fn open_in_browser(url: &str) -> bool {
     open::that_detached(parsed.as_str()).is_ok()
 }
 
-/// Whether pages of Steam's website open in a window of Aurora now.
+/// Whether pages of Steam's website open in a window of Altess now.
 pub fn in_window() -> bool {
     WEB_WINDOW.lock().unwrap().is_some()
 }
 
 /// The hint of a button that opens a page of Steam's website.
 pub fn where_it_opens() -> &'static str {
-    if in_window() { i18n::t!("Opens in a window of Aurora") } else { i18n::t!("Opens in your browser") }
+    if in_window() { i18n::t!("Opens in a window of Altess") } else { i18n::t!("Opens in your browser") }
 }
 
 /// The web page of a player's profile, from a Steam ID a game gave us.
@@ -148,7 +148,7 @@ pub(crate) fn profile_url(steam_id: &str) -> Option<String> {
     player.then(|| format!("https://steamcommunity.com/profiles/{id}"))
 }
 
-/// The page in Aurora a Steam web link stands for, if Aurora has one:
+/// The page in Altess a Steam web link stands for, if Altess has one:
 /// profiles (`/profiles/<id>` and custom `/id/<name>` URLs), store pages,
 /// and the community pages the hub shows (workshop, guides, discussions…).
 pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
@@ -181,7 +181,7 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
     let parts: Vec<&str> = path.split(['?', '#']).next().unwrap_or_default().split('/').filter(|p| !p.is_empty()).collect();
     match (host, parts.as_slice()) {
         ("steamcommunity.com", [kind, who, more @ ..]) if kind.eq_ignore_ascii_case("profiles") || kind.eq_ignore_ascii_case("id") => {
-            // Profile lists Aurora shows itself; anything else opens the profile.
+            // Profile lists Altess shows itself; anything else opens the profile.
             let section = match more.first().map(|s| s.to_ascii_lowercase()).as_deref() {
                 Some("gamecards") if let Some((app, foil)) = crate::builtin::profile::card_set_of(url) => &format!("/cards/{app}{}", if foil { "/foil" } else { "" }),
                 Some("games") => "/games",
@@ -211,13 +211,13 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
     Some(view.to_page())
 }
 
-/// A button that leads to a page of Steam, with a hint when Aurora has no such
+/// A button that leads to a page of Steam, with a hint when Altess has no such
 /// page of its own.
 pub fn hint(button: egui::Response, url: &str) -> egui::Response {
     if in_app(url).is_some() { button } else { button.on_hover_text(where_it_opens()) }
 }
 
-/// Where a link clicked in Steam text goes: a page in Aurora when it has one
+/// Where a link clicked in Steam text goes: a page in Altess when it has one
 /// (see [`in_app`]), otherwise its page on the web.
 pub fn web_action(url: &str) -> Option<extensions::Action> {
     if let Some((page, arg)) = in_app(url) {
@@ -233,7 +233,7 @@ pub fn web_action(url: &str) -> Option<extensions::Action> {
 /// interface shows the same address over the page.
 pub fn page_url_menu(ui: &mut egui::Ui, url: &str) {
     ui.data_mut(|d| d.insert_temp(page_url_id(), url.to_string()));
-    let resp = ui.interact(ui.max_rect(), ui.scope_id().with("aurora-page-url-menu"), egui::Sense::click());
+    let resp = ui.interact(ui.max_rect(), ui.scope_id().with("altess-page-url-menu"), egui::Sense::click());
     resp.context_menu(|ui| {
         if ui.button(format!("{}  {}", ui::icons::COPY, i18n::t!("Copy page URL"))).clicked() {
             ui.ctx().copy_text(url.to_string());
@@ -243,7 +243,7 @@ pub fn page_url_menu(ui: &mut egui::Ui, url: &str) {
 }
 
 fn page_url_id() -> egui::Id {
-    egui::Id::unique("aurora-page-url")
+    egui::Id::unique("altess-page-url")
 }
 
 /// The address that a page gave to [`page_url_menu`] since the last call.
@@ -256,13 +256,13 @@ pub fn with_query(base: &str, params: &[(&str, &str)]) -> String {
     reqwest::Url::parse_with_params(base, params).map(String::from).unwrap_or_else(|_| base.to_string())
 }
 
-/// Whether Aurora can open this Steam destination.
-pub(crate) fn is_aurora_link(url: &str) -> bool {
+/// Whether Altess can open this Steam destination.
+pub(crate) fn is_altess_link(url: &str) -> bool {
     in_app(url).is_some() || parse(url).is_some_and(|link| !matches!(link, Link::Show | Link::Unsupported)) || big_picture_mode(url).is_some()
 }
 
-/// Makes steps to pages of Aurora out of the links in this window that the frame
-/// asks the browser to open, where Aurora has such a page. Call it after the
+/// Makes steps to pages of Altess out of the links in this window that the frame
+/// asks the browser to open, where Altess has such a page. Call it after the
 /// window is drawn. True if there were any.
 pub(crate) fn follow(ctx: &egui::Context, actions: &mut Vec<extensions::Action>) -> bool {
     let before = actions.len();
@@ -320,7 +320,7 @@ pub enum Link {
     /// The friends list: a window in the Steam interface, a page elsewhere.
     Friends,
     Show,
-    /// A command Aurora doesn't have, or one with a target it can't read.
+    /// A command Altess doesn't have, or one with a target it can't read.
     Unsupported,
 }
 
@@ -491,7 +491,7 @@ fn read_token_file(path: &Path) -> Option<String> {
     (tok.len() >= 32 && tok.bytes().all(|b| b.is_ascii_hexdigit())).then(|| tok.to_string())
 }
 
-/// The port of the copy that wrote the token in `dir`. `None`: an older Aurora
+/// The port of the copy that wrote the token in `dir`. `None`: an older Altess
 /// wrote it, which listens on [`PORT`] and leaves the file of a later one as it is.
 fn read_port(dir: &Path) -> Option<u16> {
     let file = read_private_file(&dir.join(PORT_FILE))?;
@@ -626,7 +626,7 @@ fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token
     let Some(token) = read_token_file(token_file) else { return Ok(false) };
     let fits = |arg: &str| (token.len() + arg.len() + 2) as u64 <= MAX_LINE_BYTES;
     // What the running copy wouldn't take brings up its window: starting a
-    // second Aurora on the same settings is worse than losing the link.
+    // second Altess on the same settings is worse than losing the link.
     let arg = Some(arg.trim()).filter(|arg| fits(arg) && !arg.contains(['\r', '\n']) && is_allowed_payload(arg)).unwrap_or("show");
     if let Some(activation_token) = activation_token.filter(|token| valid_activation_token(token))
         && let Ok(encoded) = serde_json::to_string(&(arg, activation_token))
@@ -694,7 +694,7 @@ fn claim(lock: &Path, patience: Duration, mut forward: impl FnMut() -> bool) -> 
             // Can't make the lock at all: run as before rather than not at all.
             Err(LockError::Unavailable) => return Instance::Primary(None),
             Err(LockError::Held) if started.elapsed() >= patience => {
-                eprintln!("Aurora is already running, but it did not answer for {} seconds. End that copy to start a new one.", patience.as_secs());
+                eprintln!("Altess is already running, but it did not answer for {} seconds. End that copy to start a new one.", patience.as_secs());
                 return Instance::NoAnswer;
             }
             Err(LockError::Held) => std::thread::sleep(Duration::from_millis(250)),
@@ -789,7 +789,7 @@ pub fn is_default_handler() -> bool {
     current_handler().is_some_and(|h| h.to_lowercase().contains(&exe().to_lowercase()))
 }
 
-/// Make Aurora open `steam://` links (saves the old handler first).
+/// Make Altess open `steam://` links (saves the old handler first).
 #[cfg(windows)]
 pub fn register() -> Result<(), String> {
     if let Some(old) = current_handler().filter(|h| !h.to_lowercase().contains(&exe().to_lowercase())) {
@@ -1014,7 +1014,7 @@ mod ipc_auth_tests {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || serve_listener(listener, token, tx, egui::Context::default()));
         let gets = |link: &str| {
-            assert!(forward_with(addr, &path, link, None).unwrap(), "a second Aurora would start for {link:?}");
+            assert!(forward_with(addr, &path, link, None).unwrap(), "a second Altess would start for {link:?}");
             rx.recv_timeout(Duration::from_secs(1)).unwrap().arg
         };
 
@@ -1072,7 +1072,7 @@ mod ipc_auth_tests {
         drop(later);
         assert!(lock_instance(&path).is_ok(), "free again once the copy is gone");
 
-        // No lock can be made here: Aurora starts all the same.
+        // No lock can be made here: Altess starts all the same.
         assert!(matches!(claim(&path.join("instance.lock"), Duration::ZERO, || false), Instance::Primary(None)));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1097,7 +1097,7 @@ mod ipc_auth_tests {
         assert_eq!([gets(&second.1), gets(&second.1)], [STAY_HIDDEN, "steam://run/620"]);
         assert!(first.1.try_recv().is_err() && second.1.try_recv().is_err());
 
-        // An older Aurora ran on these settings since: it leaves a token alone.
+        // An older Altess ran on these settings since: it leaves a token alone.
         write_token_file(&second.0.join(TOKEN_FILE), &generate_token()).unwrap();
         assert_eq!(read_port(&second.0), None);
         let _ = std::fs::remove_dir_all(&base);
@@ -1164,7 +1164,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steam_web_links_open_in_aurora() {
+    fn steam_web_links_open_in_altess() {
         let page = |u: &str| in_app(u).map(|(p, a)| (p, a.unwrap_or_default()));
         let p = |page: &str, arg: &str| Some((page.to_string(), arg.to_string()));
         assert_eq!(page("https://steamcommunity.com/profiles/76561198000000001"), p("profile", "76561198000000001"));
@@ -1213,7 +1213,7 @@ mod tests {
             "steam://rungameid/13835128424026865664", "steam://joinlobby/440/1/2", "steam://rungame/440/1/+connect", "steam://nav/console",
         ] {
             assert_eq!(parse(link), Some(Link::Unsupported), "{link}");
-            assert!(!is_aurora_link(link), "{link}");
+            assert!(!is_altess_link(link), "{link}");
         }
         assert_eq!(parse("https://example.com"), None);
         assert!(shortcut_runs("[InternetShortcut]\r\nURL=steam://rungameid/570\r\n", 570));
@@ -1234,11 +1234,11 @@ mod tests {
 
     #[test]
     fn recognizes_supported_game_links_for_the_overlay() {
-        assert!(is_aurora_link("steam://store/620"));
-        assert!(is_aurora_link("steam://open/downloads"));
-        assert!(is_aurora_link("https://store.steampowered.com/app/620/"));
-        assert!(!is_aurora_link("steam://unknown"));
-        assert!(!is_aurora_link("https://example.org/"));
+        assert!(is_altess_link("steam://store/620"));
+        assert!(is_altess_link("steam://open/downloads"));
+        assert!(is_altess_link("https://store.steampowered.com/app/620/"));
+        assert!(!is_altess_link("steam://unknown"));
+        assert!(!is_altess_link("https://example.org/"));
     }
 
     #[test]
@@ -1260,8 +1260,8 @@ mod tests {
         let cards = |arg: &str| Some(("profile".to_string(), Some(arg.to_string())));
         assert_eq!(in_app("https://steamcommunity.com/id/x/gamecards/570/"), cards("id:x/cards/570"));
         assert_eq!(in_app("https://steamcommunity.com/profiles/76561197999984396/gamecards/570?border=1"), cards("76561197999984396/cards/570/foil"));
-        assert!(!is_aurora_link("steam://url/SteamIDPage/not-an-id"));
-        assert!(!is_aurora_link("steam://openurl/https://example.org/"));
+        assert!(!is_altess_link("steam://url/SteamIDPage/not-an-id"));
+        assert!(!is_altess_link("steam://openurl/https://example.org/"));
     }
 
     #[test]
@@ -1329,12 +1329,12 @@ mod tests {
     }
 
     #[test]
-    fn aurora_logo_svg_loads() {
+    fn altess_logo_svg_loads() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         ctx.include_bytes(ui::brand::LOGO_URI, ui::brand::LOGO_SVG);
         let poll = ctx.try_load_image(ui::brand::LOGO_URI, egui::SizeHint::Size { width: 32, height: 32, maintain_aspect_ratio: true });
-        assert!(matches!(poll, Ok(egui::load::ImagePoll::Ready { .. })), "expected Aurora SVG logo to decode, got {:?}", poll.err());
+        assert!(matches!(poll, Ok(egui::load::ImagePoll::Ready { .. })), "expected Altess SVG logo to decode, got {:?}", poll.err());
     }
 }
 

@@ -29,7 +29,7 @@ enum Go {
     /// The page with filters, with these set.
     Only(Filters),
     Tag(u32),
-    /// A page of Steam that Aurora does not draw.
+    /// A page of Steam that Altess does not draw.
     Web(&'static str),
 }
 

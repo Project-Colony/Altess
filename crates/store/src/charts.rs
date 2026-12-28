@@ -128,7 +128,7 @@ fn months(now: u64) -> Vec<(u64, String)> {
 }
 
 /// A name as an alphabet orders it: "États-Unis" stands before "Finlande".
-/// shortcut: only the letters of Aurora's own languages; Chinese names stay in
+/// shortcut: only the letters of Altess's own languages; Chinese names stay in
 /// the order of their characters, which is not that of their sounds.
 fn plain(name: &str) -> String {
     let letter = |c| match c {
@@ -392,7 +392,7 @@ impl StoreClient {
         // The whole world has an order of its own, without a country.
         let (sort, place) = if country.is_empty() { (11, &self.country[..]) } else { (10, country) };
         let input = serde_json::json!({
-            "query_name": "Aurora",
+            "query_name": "Altess",
             "query": { "start": 0, "count": count, "sort": sort, "filters": { "type_filters": { "include_apps": true, "include_hardware": false } } },
             "context": { "language": self.language, "country_code": place.to_uppercase() },
         });

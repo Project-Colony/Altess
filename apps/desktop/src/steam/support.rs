@@ -1,6 +1,6 @@
 //! Steam Support in the Steam interface: a child module of
 //! `builtin::support`. The front has Steam's list of topics; the fixes that
-//! Aurora can do itself stand on the page of a game. Every request to Steam
+//! Altess can do itself stand on the page of a game. Every request to Steam
 //! Support is made on its own page.
 
 use super::*;
@@ -154,7 +154,7 @@ impl Support {
         ui.add_space(30.0);
     }
 
-    /// Help with one game: what Aurora can do, then what Steam Support does.
+    /// Help with one game: what Altess can do, then what Steam Support does.
     fn steam_game(&mut self, ui: &mut Ui, ctx: &mut Ctx, app: AppId) {
         let game = ctx.local.games.iter().find(|g| g.app_id == app).cloned();
         let name = ctx.state.app_name(app).map(String::from).or_else(|| game.as_ref().map(|g| g.name.clone())).unwrap_or_else(|| app.to_string());

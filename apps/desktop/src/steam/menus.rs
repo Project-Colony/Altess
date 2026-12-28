@@ -145,7 +145,7 @@ pub fn leaving(app: &mut SteamApp, ctx: &egui::Context) {
     });
 }
 
-/// Steam always forgets the sign-in here. Aurora offers to keep the account in
+/// Steam always forgets the sign-in here. Altess offers to keep the account in
 /// its list. `Some`: answered.
 fn sign_out_question(ui: &mut Ui, forget: &mut bool) -> Option<bool> {
     ui.set_width(s::dialog_width(ui.ctx(), 480.0));
@@ -153,9 +153,9 @@ fn sign_out_question(ui: &mut Ui, forget: &mut bool) -> Option<bool> {
     s::dialog_body(ui, |ui| {
         s::dialog_title(ui, t!("Sign Out"), false);
         s::dialog_text(ui, if *forget {
-            t!("This will sign you out of Aurora. You will need to re-enter your account name, password, and Steam Guard details to use Aurora again.")
+            t!("This will sign you out of Altess. You will need to re-enter your account name, password, and Steam Guard details to use Altess again.")
         } else {
-            t!("This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password.")
+            t!("This will sign you out of Altess. The account stays in the list of accounts, and you can come back without your password.")
         });
     });
     ui.add_space(12.0);
@@ -221,7 +221,7 @@ pub fn client(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     leave(ui, t!("Sign Out…"));
     connection(app, ui);
     s::menu_line(ui);
-    if item(ui, t!("Check for Aurora updates…")) {
+    if item(ui, t!("Check for Altess updates…")) {
         crate::updater::check(ui.ctx().clone(), true);
     }
     s::menu_line(ui);
@@ -234,7 +234,7 @@ pub fn client(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
 }
 
-/// Offline mode on or off. Both while Aurora looks for a connection.
+/// Offline mode on or off. Both while Altess looks for a connection.
 fn connection(app: &SteamApp, ui: &mut Ui) {
     if app.state.link != Link::Online && item(ui, t!("Go Online…")) {
         app.client.send(Command::GoOnline);
@@ -277,7 +277,7 @@ pub fn view(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
 const STEAM_VR: model::AppId = 250820;
 
 /// Whether SteamVR runs, `None` while it is not installed. Steam also waits for
-/// a headset; only SteamVR itself could tell Aurora about that.
+/// a headset; only SteamVR itself could tell Altess about that.
 pub fn steam_vr(local: &local::LocalState, state: &client::State) -> Option<bool> {
     local.games.iter().any(|g| g.app_id == STEAM_VR).then(|| state.running.contains(&STEAM_VR) || state.launching == Some(STEAM_VR))
 }
@@ -333,7 +333,7 @@ pub fn legal() -> [(&'static str, &'static str); 3] {
     ]
 }
 
-/// Steam also has a test of its runtime here, which Aurora does not have.
+/// Steam also has a test of its runtime here, which Altess does not have.
 pub fn help(ui: &mut Ui, actions: &mut Vec<Action>) {
     page(ui, actions, t!("Steam Support|steam"), "support", None);
     s::menu_line(ui);
@@ -351,7 +351,7 @@ pub fn help(ui: &mut Ui, actions: &mut Vec<Action>) {
         local::open_folder(&crate::diagnostics::log_folder());
     }
     s::menu_line(ui);
-    page(ui, actions, t!("About Aurora"), "settings", Some("about"));
+    page(ui, actions, t!("About Altess"), "settings", Some("about"));
 }
 
 /// Whether there is a list under a tab, by the page of the tab.
@@ -359,7 +359,7 @@ pub fn has_tab_list(tab: &str) -> bool {
     matches!(tab, "store" | "library" | community_home::PAGE | "profile")
 }
 
-/// The list under a tab. What Aurora has no page for opens on the web.
+/// The list under a tab. What Altess has no page for opens on the web.
 pub fn tab_list(me: SteamId, tab: &str, ui: &mut Ui, actions: &mut Vec<Action>) {
     let mut open = |ui: &mut Ui, label: &str, target: &str, arg: Option<&str>| page(ui, actions, label, target, arg);
     match tab {

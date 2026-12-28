@@ -1,15 +1,15 @@
-//! Linux desktop entries Aurora writes for its user: the handler of
-//! `steam://` links, and the one that starts Aurora with the session.
+//! Linux desktop entries Altess writes for its user: the handler of
+//! `steam://` links, and the one that starts Altess with the session.
 //!
 //! The packaged entry has no `MimeType` on purpose: a desktop may pick any
-//! installed handler, so installing Aurora could take the links away from the
+//! installed handler, so installing Altess could take the links away from the
 //! official client. Only the switch in Settings > Interface does that.
 
 use std::path::{Path, PathBuf};
 
 const SCHEME: &str = "x-scheme-handler/steam";
-const HANDLER: &str = "aurora-steam-links.desktop";
-const BAD_PATH: &str = "Your desktop can't start Aurora from its folder: the path has a space or a special character. Move Aurora to another folder.";
+const HANDLER: &str = "altess-steam-links.desktop";
+const BAD_PATH: &str = "Your desktop can't start Altess from its folder: the path has a space or a special character. Move Altess to another folder.";
 /// The official client's own entry, as a package and as a Flatpak.
 const OFFICIAL: [&str; 2] = ["steam.desktop", "com.valvesoftware.Steam.desktop"];
 
@@ -30,7 +30,7 @@ fn program() -> Result<PathBuf, String> {
         .and_then(|_| std::env::var_os("APPIMAGE"))
         .map(PathBuf::from);
     let program = image.unwrap_or_else(|| in_place(exe));
-    if program.is_file() { Ok(program) } else { Err("Aurora's program file is gone. Start Aurora again and retry.".into()) }
+    if program.is_file() { Ok(program) } else { Err("Altess's program file is gone. Start Altess again and retry.".into()) }
 }
 
 /// Linux adds a suffix to the path of a running program whose file was
@@ -91,7 +91,7 @@ fn handler_file() -> Result<PathBuf, String> {
     Ok(base()?.data_dir().join("applications").join(HANDLER))
 }
 
-/// The handler from before Aurora, to give the links back to.
+/// The handler from before Altess, to give the links back to.
 fn previous_file() -> PathBuf {
     client::store::config_dir().join("steam-protocol-backup.txt")
 }
@@ -109,10 +109,10 @@ pub fn is_default_handler() -> bool {
 
 /// Stands in for a program path that needs quotes.
 fn program_link() -> PathBuf {
-    client::store::config_dir().join("aurora-steam-links")
+    client::store::config_dir().join("altess-steam-links")
 }
 
-/// Make Aurora open `steam://` links (saves the old handler first).
+/// Make Altess open `steam://` links (saves the old handler first).
 pub fn register() -> Result<(), String> {
     register_program(&program()?)
 }
@@ -136,7 +136,7 @@ fn register_program(program: &Path) -> Result<(), String> {
     let mime = format!("MimeType={SCHEME};");
     write(
         &handler_file()?,
-        &["[Desktop Entry]", "Type=Application", "Name=Aurora", "Comment=Opens steam:// links", &exec, "Terminal=false", "NoDisplay=true", "StartupNotify=true", &mime],
+        &["[Desktop Entry]", "Type=Application", "Name=Altess", "Comment=Opens steam:// links", &exec, "Terminal=false", "NoDisplay=true", "StartupNotify=true", &mime],
     )?;
     xdg_mime(&["default", HANDLER, SCHEME])?;
     if is_default_handler() {
@@ -157,16 +157,16 @@ pub fn unregister() -> Result<(), String> {
     remove(&handler_file()?)?;
     let _ = remove(&previous_file());
     let _ = remove(&program_link());
-    if next.is_some() { Ok(()) } else { Err("Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now.".into()) }
+    if next.is_some() { Ok(()) } else { Err("Altess no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now.".into()) }
 }
 
 // -------------------------------------------------------- start with the computer
 
 fn autostart_file() -> Result<PathBuf, String> {
-    Ok(base()?.config_dir().join("autostart").join("aurora.desktop"))
+    Ok(base()?.config_dir().join("autostart").join("altess.desktop"))
 }
 
-/// Whether Aurora starts with the session, and then whether in the tray.
+/// Whether Altess starts with the session, and then whether in the tray.
 pub fn autostart() -> Option<bool> {
     let text = std::fs::read_to_string(autostart_file().ok()?).ok()?;
     // Desktops turn an entry off with one of these instead of deleting it.
@@ -178,7 +178,7 @@ pub fn autostart() -> Option<bool> {
 pub fn set_autostart(tray: Option<bool>) -> Result<(), String> {
     let Some(tray) = tray else { return remove(&autostart_file()?) };
     let exec = exec_line(&program()?, if tray { crate::tray::START_ARG } else { "" })?;
-    write(&autostart_file()?, &["[Desktop Entry]", "Type=Application", "Name=Aurora", "Comment=Unofficial Steam client written in Rust", &exec, "Terminal=false"])
+    write(&autostart_file()?, &["[Desktop Entry]", "Type=Application", "Name=Altess", "Comment=Unofficial Steam client written in Rust", &exec, "Terminal=false"])
 }
 
 #[cfg(test)]
@@ -189,17 +189,17 @@ mod tests {
     /// empty home, settings and data folders: nothing of the person running the
     /// tests is read or changed. `None` in that process, the folder otherwise.
     fn in_private_home(name: &str) -> Option<PathBuf> {
-        if std::env::var_os("AURORA_PRIVATE_HOME").is_some() {
+        if std::env::var_os("ALTESS_PRIVATE_HOME").is_some() {
             return None;
         }
-        let home = std::env::temp_dir().join(format!("aurora-{name}-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("altess-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let run = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("desktop_entry::tests::{name}"), "--nocapture"])
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("AURORA_PRIVATE_HOME", "1")
+            .env("ALTESS_PRIVATE_HOME", "1")
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_DATA_HOME", home.join("data"))
@@ -212,8 +212,8 @@ mod tests {
     }
 
     #[test]
-    fn links_come_to_aurora_and_go_back() {
-        if in_private_home("links_come_to_aurora_and_go_back").is_some() {
+    fn links_come_to_altess_and_go_back() {
+        if in_private_home("links_come_to_altess_and_go_back").is_some() {
             return;
         }
         if xdg_mime(&["--version"]).is_err() {
@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(handler(), "steam.desktop");
         assert!(!is_default_handler());
 
-        // Twice: the second time must not save Aurora as the one before.
+        // Twice: the second time must not save Altess as the one before.
         register().unwrap();
         register().unwrap();
         assert!(is_default_handler());
@@ -244,7 +244,7 @@ mod tests {
         assert!(!is_default_handler() && !handler_file().unwrap().exists() && !previous_file().exists());
 
         // xdg-mime splits a quoted path at its space: a link stands in for it.
-        let program = system.join("my 100% apps/aurora");
+        let program = system.join("my 100% apps/altess");
         write(&program, &["#!/bin/sh"]).unwrap();
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         register_program(&program).unwrap();
@@ -287,7 +287,7 @@ mod tests {
             assert_eq!(autostart(), Some(tray));
         }
         let file = autostart_file().unwrap();
-        assert!(file.ends_with("config/autostart/aurora.desktop"));
+        assert!(file.ends_with("config/autostart/altess.desktop"));
         let text = std::fs::read_to_string(&file).unwrap();
         // Turned off with the desktop's own tool.
         std::fs::write(&file, format!("{text}X-GNOME-Autostart-enabled=false\n")).unwrap();
@@ -301,20 +301,20 @@ mod tests {
     #[test]
     fn exec_lines_quote_only_what_needs_it() {
         let line = |p: &str, arg: &str| exec_line(Path::new(p), arg).unwrap();
-        assert_eq!(line("/opt/aurora/aurora", "%u"), "Exec=/opt/aurora/aurora %u");
-        assert_eq!(line("/home/é/Aurora-1.0_x86+1.AppImage", ""), "Exec=/home/é/Aurora-1.0_x86+1.AppImage");
-        assert_eq!(line("/my games/aurora", "%u"), "Exec=\"/my games/aurora\" %u");
+        assert_eq!(line("/opt/altess/altess", "%u"), "Exec=/opt/altess/altess %u");
+        assert_eq!(line("/home/é/Altess-1.0_x86+1.AppImage", ""), "Exec=/home/é/Altess-1.0_x86+1.AppImage");
+        assert_eq!(line("/my games/altess", "%u"), "Exec=\"/my games/altess\" %u");
         assert_eq!(line("/a$b`c\"d\\e", ""), r#"Exec="/a\\$b\\`c\\"d\\\\e""#);
-        // A line break would start a new key in the file, and nothing starts "/100%%/aurora".
+        // A line break would start a new key in the file, and nothing starts "/100%%/altess".
         assert!(exec_line(Path::new("/a\nExec=evil"), "").is_err());
-        assert!(exec_line(Path::new("/100%/aurora"), "").is_err());
+        assert!(exec_line(Path::new("/100%/altess"), "").is_err());
     }
 
     #[test]
     fn a_replaced_program_keeps_its_path() {
-        let dir = std::env::temp_dir().join(format!("aurora-replaced-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-replaced-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (now, before) = (dir.join("aurora"), dir.join("aurora (deleted)"));
+        let (now, before) = (dir.join("altess"), dir.join("altess (deleted)"));
         assert_eq!(in_place(before.clone()), before, "nothing took its place");
         std::fs::write(&now, "").unwrap();
         assert_eq!(in_place(before), now);

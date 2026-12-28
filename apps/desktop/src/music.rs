@@ -663,7 +663,7 @@ mod tests {
     #[test]
     fn an_album_without_files_says_so() {
         let egui = egui::Context::default();
-        let dir = std::env::temp_dir().join(format!("aurora-empty-album-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-empty-album-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // Also when Steam lists no tracks.
         for album in [Some(Album { tracks: listed(&[(1, 1, "A"), (1, 2, "B")]), ..Default::default() }), None] {
@@ -681,7 +681,7 @@ mod tests {
 
     #[test]
     fn the_music_ends_with_its_files_and_with_the_account() {
-        let file = std::env::temp_dir().join(format!("aurora-album-moves-{}.mp3", std::process::id()));
+        let file = std::env::temp_dir().join(format!("altess-album-moves-{}.mp3", std::process::id()));
         std::fs::write(&file, "").unwrap();
         let mut player = loaded(2);
         player.tracks = Arc::new(vec![Track { file: Some(file.clone()), ..Default::default() }, Track::default()]);
@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn the_settings_come_back_and_mute_keeps_the_volume() {
-        let file = std::env::temp_dir().join(format!("aurora-music-settings-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("altess-music-settings-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let mut player = Player::default();
         player.load(file.clone());

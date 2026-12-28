@@ -48,7 +48,7 @@ pub enum Reason {
     Ask,
     /// By nobody here: a server of the local network has closed it.
     SiteLicense,
-    /// Aurora knows that there are limits, and could not read them.
+    /// Altess knows that there are limits, and could not read them.
     Unreadable,
 }
 
@@ -104,7 +104,7 @@ pub enum Blocked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadPin {
     Wrong,
-    /// It was wrong too many times: not before the next start of Aurora.
+    /// It was wrong too many times: not before the next start of Altess.
     TooMany,
     /// Steam has to look at it, and there is no connection.
     Offline,
