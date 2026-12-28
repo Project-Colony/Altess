@@ -3365,6 +3365,7 @@
 "You can edit the role of anyone below your highest assigned role. To assign roles, right-click a member in the list of the group's members and tick the roles under \"Edit Roles\". You can assign more than one role per person." = "Вы можете изменять роли, которые стоят ниже вашей высшей роли. Чтобы назначить роль, щёлкните правой кнопкой мыши по участнику в списке участников чата и отметьте роли в пункте «Изменить роли». У одного человека может быть несколько ролей."
 "To assign roles, right-click a member in the list of the group's members and tick the roles under \"Edit Roles\". You can assign more than one role per person." = "Чтобы назначить роль, щёлкните правой кнопкой мыши по участнику в списке участников чата и отметьте роли в пункте «Изменить роли». У одного человека может быть несколько ролей."
 "Nobody could edit the roles of this group chat any more. Give another member a role that can do it first." = "Больше никто не сможет изменять роли в этом групповом чате. Сначала дайте другому участнику роль с этим правом."
+"Home|channel" = "Основной"
 "This role is gone." = "Этой роли больше нет."
 "Choose a PNG, JPEG or GIF image." = "Выберите изображение в формате PNG, JPEG или GIF."
 "Create new voice channel|group" = "Создать голосовой канал"

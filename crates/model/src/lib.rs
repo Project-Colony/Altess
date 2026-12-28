@@ -3210,6 +3210,8 @@ impl ChatGroup {
     pub fn notification_level(&self) -> i32 {
         match self.desktop_notification_level {
             0 if self.clan_id != 0 => 3,
+            // "Mute" of Altess's own look saves these two together. Steam never does.
+            0 | 4 if self.unread_muted => 1,
             0 => 4,
             level => level,
         }
@@ -3222,12 +3224,7 @@ impl ChatGroup {
             return false;
         }
         let own = channel.map_or(0, |c| c.desktop_notification_level);
-        let level = self.notification_level();
-        // "Mute" of Altess's own look saves these two together. Steam never does.
-        if self.unread_muted && level == 4 && own == 0 {
-            return false;
-        }
-        match if own == 0 { level } else { own } {
+        match if own == 0 { self.notification_level() } else { own } {
             1 => false,
             2 => m.named_me,
             3 => m.mentioned_me,
@@ -4440,7 +4437,7 @@ mod group_role_tests {
         assert_eq!(told(&g, 2), [true; 3]);
         // The mark for unread messages is another matter, except for a group that Altess muted.
         g.apply(&GroupChange::MarkUnread(false));
-        assert_eq!(told(&g, 1), [false; 3]);
+        assert_eq!((told(&g, 1), g.notification_level()), ([false; 3], 1));
         g.apply(&GroupChange::Notify { chat_id: None, level: 3 });
         assert_eq!((told(&g, 1), g.unread_muted), ([false, true, true], true));
         g.apply(&GroupChange::Notify { chat_id: None, level: 4 });

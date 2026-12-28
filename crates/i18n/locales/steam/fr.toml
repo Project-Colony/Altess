@@ -3365,6 +3365,7 @@
 "You can edit the role of anyone below your highest assigned role. To assign roles, right-click a member in the list of the group's members and tick the roles under \"Edit Roles\". You can assign more than one role per person." = "Vous pouvez modifier tous les rôles de rang inférieur à votre rôle le plus haut. Pour attribuer un rôle, faites un clic droit sur un membre dans la liste des membres du groupe, puis cochez les rôles sous « Modifier les rôles ». Une même personne peut avoir plusieurs rôles."
 "To assign roles, right-click a member in the list of the group's members and tick the roles under \"Edit Roles\". You can assign more than one role per person." = "Pour attribuer un rôle, faites un clic droit sur un membre dans la liste des membres du groupe, puis cochez les rôles sous « Modifier les rôles ». Une même personne peut avoir plusieurs rôles."
 "Nobody could edit the roles of this group chat any more. Give another member a role that can do it first." = "Plus personne ne pourrait modifier les rôles de ce chat de groupe. Donnez d'abord à un autre membre un rôle qui le permet."
+"Home|channel" = "Accueil"
 "This role is gone." = "Ce rôle n'existe plus."
 "Choose a PNG, JPEG or GIF image." = "Choisissez une image PNG, JPEG ou GIF."
 "Create new voice channel|group" = "Nouveau canal vocal"

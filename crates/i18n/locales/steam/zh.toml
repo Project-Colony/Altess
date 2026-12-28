@@ -3365,6 +3365,7 @@
 "You can edit the role of anyone below your highest assigned role. To assign roles, right-click a member in the list of the group's members and tick the roles under \"Edit Roles\". You can assign more than one role per person." = "您可以编辑低于您最高角色的角色。要分配角色，请在群组成员列表中右键点击某位成员，然后在“编辑角色”下勾选角色。一个人可以拥有多个角色。"
 "To assign roles, right-click a member in the list of the group's members and tick the roles under \"Edit Roles\". You can assign more than one role per person." = "要分配角色，请在群组成员列表中右键点击某位成员，然后在“编辑角色”下勾选角色。一个人可以拥有多个角色。"
 "Nobody could edit the roles of this group chat any more. Give another member a role that can do it first." = "这样将没有人能再编辑此群组聊天的角色。请先给另一位成员分配具有该权限的角色。"
+"Home|channel" = "主频道"
 "This role is gone." = "此角色已不存在。"
 "Choose a PNG, JPEG or GIF image." = "请选择 PNG、JPEG 或 GIF 图片。"
 "Create new voice channel|group" = "创建新语音频道"
