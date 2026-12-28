@@ -371,6 +371,23 @@ fn a_page_gets_what_it_shows_when_its_own_part_is_open() {
     }
 }
 
+#[test]
+fn what_a_page_has_asked_for_comes_after_the_pin() {
+    let mut g = guard(&with_pin(message(), "1234"));
+    for cmd in [Command::LoadDevices, Command::LoadAccountSecurity, Command::LoadDevices, Command::SignOutDevice { id: 1 }, Command::Launch { app_id: 440, install_dir: "/none".into(), args: LaunchArgs::default() }] {
+        assert!(g.refuses(&cmd, NOW).is_some());
+        g.put_off(cmd);
+    }
+    use crate::screenshots::Request;
+    for list in [Request::Space, Request::List { game: None, page: 1 }] {
+        g.put_off(Command::Screenshots(list));
+    }
+    let again: Vec<_> = g.again().iter().map(|c| format!("{c:?}")).collect();
+    // Each once, and nothing that somebody has clicked.
+    assert_eq!(again, ["LoadDevices", "LoadAccountSecurity", "Screenshots", "Screenshots"]);
+    assert!(g.again().is_empty());
+}
+
 /// All ways to start a game.
 fn starts(app_id: AppId) -> Vec<Command> {
     let (install_dir, args) = (std::path::PathBuf::from("/none"), LaunchArgs::default());
@@ -684,6 +701,15 @@ mod session {
         assert!(matches!(pc.blocked().await, Blocked::Time(0, OutOfTime::Minutes)));
         let ended = tokio::task::spawn_blocking(move || other.wait());
         tokio::time::timeout(Duration::from_secs(10), ended).await.expect("it was closed").unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_was_put_off_is_asked_again_after_the_pin() {
+        let mut pc = pc(12, |apps| with_pin(child(apps), "1234"), true, true).await;
+        pc.library().await;
+        pc.send(Command::LoadDevices);
+        pc.send(Command::UnlockParental(pin("1234")));
+        pc.until("answer", |e| matches!(e, Event::Devices(_)).then_some(())).await;
     }
 
     /// What a helper has heard since its last start, and how many have ended.

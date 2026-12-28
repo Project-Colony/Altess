@@ -824,6 +824,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
     // Calls are acted out, so that none opens a browser.
     sink(Event::Voice(model::voice::VoiceEvent::Ready(true)));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let again = tx.downgrade();
     rt.spawn(async move {
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
@@ -854,6 +855,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 if answer.iter().any(|e| matches!(e, Event::Parental(_))) {
                     web_window = Default::default();
                     web_views.renew();
+                    limits.guard.again().into_iter().for_each(|cmd| _ = again.upgrade().map(|tx| tx.send(cmd)));
                 }
                 answer.into_iter().for_each(|e| sink(e));
                 continue;

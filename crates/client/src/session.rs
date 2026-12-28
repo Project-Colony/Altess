@@ -734,6 +734,8 @@ struct Online {
     limits: crate::parental::Guard,
     /// Where the answers of Steam about them arrive.
     limits_tx: mpsc::UnboundedSender<Limits>,
+    /// What pages have asked for while it was closed, see [`crate::parental::Guard::again`].
+    again: std::collections::VecDeque<Command>,
     /// Kinds of content that the family keeps out of the community, for the sink.
     kept_out: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
     /// Who in the family plays what, as Steam last said.
@@ -951,6 +953,14 @@ enum Limits {
     NotSent((u32, u32)),
 }
 
+/// The next command. What was put off goes first.
+async fn next(again: &mut std::collections::VecDeque<Command>, cmds: &mut Cmds) -> Option<Command> {
+    match again.pop_front() {
+        Some(cmd) => Some(cmd),
+        None => cmds.recv().await,
+    }
+}
+
 /// How often the time of the running games is counted.
 const MINUTE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 60_000 });
 
@@ -1027,6 +1037,7 @@ async fn online(
         family: family_gate.clone(),
         limits,
         limits_tx,
+        again: Default::default(),
         kept_out,
         family_running: HashMap::new(),
         friend_games: HashMap::new(),
@@ -1327,12 +1338,12 @@ async fn online(
                 }
                 None => lost!("the server closed the connection"),
             },
-            cmd = cmds.recv() => match cmd {
+            cmd = next(&mut st.again, cmds) => match cmd {
                 None => {
                     st.record_active_unconnected_play();
                     return Ok("Shutting down".into());
                 }
-                Some(ref cmd) if st.refused(cmd, sink) => {}
+                Some(cmd) if st.refused(&cmd, sink) => st.limits.put_off(cmd),
                 Some(Command::UnlockParental(pin)) => st.unlock(pin, sink),
                 Some(Command::LockParental) => {
                     st.limits.lock();
@@ -4965,6 +4976,7 @@ impl Online {
         // The helpers have the cookies and the limits from before.
         self.web_window = Default::default();
         self.web_views.renew();
+        self.again.extend(self.limits.again());
     }
 
     fn read_limits(&self) {
@@ -7137,6 +7149,7 @@ mod reorder_tests {
             family: Default::default(),
             limits: Default::default(),
             limits_tx: tokio::sync::mpsc::unbounded_channel().0,
+            again: Default::default(),
             kept_out: Default::default(),
             family_running: HashMap::new(),
             apps: HashMap::new(),

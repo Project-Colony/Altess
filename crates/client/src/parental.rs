@@ -70,6 +70,8 @@ pub struct Guard {
     over: bool,
     /// How many seconds the clock of this computer is behind Steam's.
     behind: i64,
+    /// What pages have asked for while it was closed.
+    put_off: Vec<Command>,
     /// Where all this is kept. `None`: nowhere.
     folder: Option<PathBuf>,
 }
@@ -297,6 +299,22 @@ impl Guard {
             Need::LookAny(parts) => parts.iter().all(|part| self.now.blocks(*part, clock.now).is_some()).then_some((Blocked::Part(parts[0]), false)),
             Need::Act(part) => self.now.blocks(part, clock.now).map(|_| (Blocked::Part(part), true)),
         }
+    }
+
+    /// `cmd` was refused. What a page has asked for to show it is kept, because
+    /// the page asks only once. Everything else was somebody's click.
+    pub fn put_off(&mut self, cmd: Command) {
+        // What is printed of a command names it, but for this one.
+        let name = |cmd: &Command| if let Command::Screenshots(req) = cmd { format!("{req:?}") } else { format!("{cmd:?}") };
+        // A page can ask again every few seconds.
+        if matches!(need(&cmd, self.me), Need::Look(_) | Need::LookAny(_)) && !self.put_off.iter().any(|c| name(c) == name(&cmd)) {
+            self.put_off.push(cmd);
+        }
+    }
+
+    /// What was put off, once other limits apply. Some of it may be refused again.
+    pub fn again(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.put_off)
     }
 }
 
