@@ -249,8 +249,16 @@ impl Server {
 
     /// Queue an event for every running copy of `app_id`.
     pub fn push(&self, app_id: AppId, event: GameEvent) {
-        for slot in self.tokens.lock().unwrap().values_mut().filter(|s| s.app_id == app_id && !s.overlay_only) {
-            slot.push(event.clone());
+        self.pusher()(app_id, event);
+    }
+
+    /// [`Server::push`] for a task that goes on by itself.
+    pub fn pusher(&self) -> impl Fn(AppId, GameEvent) + Send + use<> {
+        let tokens = self.tokens.clone();
+        move |app_id, event| {
+            for slot in tokens.lock().unwrap().values_mut().filter(|s| s.app_id == app_id && !s.overlay_only) {
+                slot.push(event.clone());
+            }
         }
     }
 

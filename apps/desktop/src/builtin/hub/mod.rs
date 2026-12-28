@@ -820,10 +820,6 @@ impl Extension for Hub {
             self.view.forget_account();
         }
         match event {
-            Event::WorkshopUnsubscribed { result, .. } => match result {
-                Ok(()) => ctx.toast(t!("Unsubscribed. Steam will remove it from the game.")),
-                Err(e) => ctx.toast(e.clone()),
-            },
             Event::WorkshopChangeDone { on, off, failed, why } => {
                 let count = |n: &usize| crate::steam::web_style::count(*n as u64);
                 match (on, off) {

@@ -1,6 +1,7 @@
 //! The engine loop: idle -> connect -> authenticate -> logon -> online -> idle.
 
 use crate::community_actions::{ClanRelationship, is_clan};
+use crate::ipc::protocol::GameEvent;
 use crate::{Command, Error, Event, Link, Sink, launch, offline, pics, store};
 use auth::{Device, Guard, PendingAuth};
 use model::{AppId, OwnedApp, Persona, PersonaState, Relationship, SteamId};
@@ -2478,12 +2479,20 @@ async fn online(
                         p.limit_kbps.store(limit_kbps, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
-                Some(Command::UnsubscribeWorkshop { app_id, file_id }) => st.unsubscribe(app_id, file_id, sink),
+                Some(Command::UnsubscribeWorkshop { app_id, file_id }) => st.workshop_change(app_id, Vec::new(), vec![file_id], false, sink),
                 Some(Command::WorkshopQuery { request_id, app_id, query_type, page, search, days, tags }) => {
                     st.workshop_query(request_id, app_id, query_type, page, search, days, tags, sink)
                 }
                 Some(Command::WorkshopSubscribe { app_id, file_id }) => st.workshop_subscribe(app_id, file_id, sink),
                 Some(Command::WorkshopChange { app_id, add, remove, only }) => st.workshop_change(app_id, add, remove, only, sink),
+                Some(Command::LoadSubscriptions { app_id, language }) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::workshop::list(&conn, me, app_id, &language).await;
+                        sink(Event::Subscriptions { app_id, result });
+                    });
+                }
+                Some(Command::SubscriptionsSaved { app_id }) => st.ipc.push(app_id, GameEvent::SubscriptionsChanged),
                 Some(Command::LoadWorkshopTags { app_id, language }) => {
                     let sink = sink.clone();
                     tokio::spawn(async move {
@@ -3230,7 +3239,7 @@ impl Online {
                     for p in changed.iter().filter(|p| p.steam_id != self.me) {
                         let Some(rel) = self.friends.get(&p.steam_id) else { continue };
                         for app in &running {
-                            self.ipc.push(*app, crate::ipc::protocol::GameEvent::FriendChanged(self.game_friend(*app, p.steam_id, *rel)));
+                            self.ipc.push(*app, GameEvent::FriendChanged(self.game_friend(*app, p.steam_id, *rel)));
                         }
                     }
                 }
@@ -3921,14 +3930,6 @@ impl Online {
         self.save_downloads();
     }
 
-    fn unsubscribe(&self, app_id: AppId, file_id: u64, sink: &Sink) {
-        let (conn, sink) = (self.conn.clone(), sink.clone());
-        tokio::spawn(async move {
-            let result = unsubscribe_from(&conn, app_id, file_id).await;
-            sink(Event::WorkshopUnsubscribed { file_id, result });
-        });
-    }
-
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     fn workshop_query(&self, request_id: u64, app_id: AppId, query_type: u32, page: u32, search: String, days: u32, tags: Vec<String>, sink: &Sink) {
@@ -3993,12 +3994,14 @@ impl Online {
             self.steam_root.clone(),
             self.workshop_options(),
         );
+        let push = self.ipc.pusher();
         tokio::spawn(async move {
             let result = subscribe_to(&conn, app_id, file_id).await;
             let ok = result.is_ok();
             sink(Event::WorkshopSubscribed { file_id, result });
             // Like Steam: an installed game gets the item right away.
             if ok {
+                push(app_id, GameEvent::SubscriptionsChanged);
                 sync_installed(conn, me, cell, root, app_id, vec![file_id], opts, sink).await;
             }
         });
@@ -4014,10 +4017,11 @@ impl Online {
             self.steam_root.clone(),
             self.workshop_options(),
         );
+        let push = self.ipc.pusher();
         tokio::spawn(async move {
             if only {
                 match crate::workshop::subscribed(&conn, me, app_id).await {
-                    Ok(now) => remove.extend(now),
+                    Ok(now) => remove.extend(now.iter().map(|n| n.0)),
                     Err(why) => return sink(Event::WorkshopChangeDone { on: 0, off: 0, failed: add.len(), why }),
                 }
                 remove.retain(|id| !add.contains(id));
@@ -4036,6 +4040,9 @@ impl Online {
                 }
             }
             sink(Event::WorkshopChanged { on: on.clone(), off: off.clone() });
+            if !on.is_empty() || !off.is_empty() {
+                push(app_id, GameEvent::SubscriptionsChanged);
+            }
             sink(Event::WorkshopChangeDone { on: on.len(), off: off.len(), failed, why: last });
             if !off.is_empty()
                 && let Some(library) = library_with(root.clone(), app_id).await
@@ -5681,8 +5688,15 @@ impl Online {
                 });
             }
             Request::UgcSubscribed => {
+                let root = self.steam_root.clone().unwrap_or_else(|| store::config_dir().join("steam"));
                 tokio::spawn(async move {
-                    let _ = reply.send(Reply::UgcIds { ids: crate::game_ugc::subscribed(&conn, app_id, me).await });
+                    let _ = reply.send(crate::game_ugc::subscribed(&conn, app_id, me, &root).await);
+                });
+            }
+            Request::UgcSaveSubscriptions { items } => {
+                let root = self.steam_root.clone().unwrap_or_else(|| store::config_dir().join("steam"));
+                tokio::task::spawn_blocking(move || {
+                    let _ = reply.send(crate::game_ugc::save_subscriptions(&root, app_id, me, items, launch::steam_or_host_running()));
                 });
             }
             Request::UgcSubscribe { id, list, on } => {

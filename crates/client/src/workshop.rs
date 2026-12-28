@@ -61,28 +61,83 @@ pub fn library_of(install_dir: &Path) -> Option<PathBuf> {
     (named(common, "common") && named(steamapps, "steamapps")).then(|| steamapps.parent().map(Path::to_path_buf)).flatten()
 }
 
-/// Every item this account subscribes to for `app`.
-pub async fn subscribed(conn: &Connection, me: SteamId, app: AppId) -> Result<Vec<u64>, String> {
+/// An item that the account subscribes to, for the page of its game.
+#[derive(Debug, Clone, Default)]
+pub struct Subscribed {
+    pub entry: crate::hub::FileEntry,
+    /// When the account subscribed, in Unix seconds. 0 when Steam doesn't say.
+    pub since: u32,
+    /// The items that it needs, whether the account has them or not.
+    pub needs: Vec<u64>,
+    /// The game looks after it by itself, and Steam doesn't show it in its list.
+    pub by_game: bool,
+}
+
+/// Every item this account subscribes to for `app` with the time it did (0 when
+/// Steam doesn't say), the newest first.
+pub async fn subscribed(conn: &Connection, me: SteamId, app: AppId) -> Result<Vec<(u64, u32)>, String> {
     let mut ids = Vec::new();
-    for page in 1..=20 {
+    // shortcut: 20,000 items at most, so that a wrong total can't ask for ever.
+    for page in 1..=200 {
         let req = CPublishedFileGetUserFilesRequest {
             steamid: Some(me),
             appid: Some(app),
             page: Some(page),
             numperpage: Some(100),
             r#type: Some("mysubscriptions".into()),
+            sortmethod: Some("subscriptiondate".into()),
             ids_only: Some(true),
             return_vote_data: Some(false),
             ..Default::default()
         };
         let r: CPublishedFileGetUserFilesResponse = conn.call("PublishedFile.GetUserFiles#1", &req).await.map_err(|e| e.to_string())?;
         let got = r.publishedfiledetails.len();
-        ids.extend(r.publishedfiledetails.iter().map(|d| d.publishedfileid()));
+        ids.extend(r.publishedfiledetails.iter().map(|d| (d.publishedfileid(), d.time_subscribed())));
         if got < 100 || ids.len() as u32 >= r.total() {
             break;
         }
     }
     Ok(ids)
+}
+
+/// What Steam says of these items, a hundred in each question.
+async fn details(conn: &Connection, ids: &[u64], language: i32) -> Result<Vec<PublishedFileDetails>, String> {
+    let mut all = Vec::new();
+    for ids in ids.chunks(100) {
+        let req = CPublishedFileGetDetailsRequest {
+            publishedfileids: ids.to_vec(),
+            includechildren: Some(true),
+            includetags: Some(true),
+            short_description: Some(true),
+            strip_description_bbcode: Some(true),
+            language: Some(language),
+            ..Default::default()
+        };
+        let r: CPublishedFileGetDetailsResponse = conn.call("PublishedFile.GetDetails#1", &req).await.map_err(|e| e.to_string())?;
+        all.extend(r.publishedfiledetails);
+    }
+    Ok(all)
+}
+
+/// The subscriptions of the account for `app`, the newest first, in words of `language`.
+pub async fn list(conn: &Connection, me: SteamId, app: AppId, language: &str) -> Result<Vec<Subscribed>, String> {
+    let now = subscribed(conn, me, app).await?;
+    let ids: Vec<u64> = now.iter().map(|n| n.0).collect();
+    let mut known: BTreeMap<u64, PublishedFileDetails> = details(conn, &ids, crate::hub::language_id(language)).await?.into_iter().map(|d| (d.publishedfileid(), d)).collect();
+    Ok(now.into_iter().map(|(id, since)| listed(id, since, &known.remove(&id).unwrap_or_default())).collect())
+}
+
+fn listed(id: u64, since: u32, d: &PublishedFileDetails) -> Subscribed {
+    /// k_EWorkshopFileTypeGameManagedItem
+    const GAME_MANAGED: u32 = 15;
+    // Steam may no longer say anything about an item that was taken away. The account still has it.
+    let entry = if d.result() == 1 { crate::hub::entry(d) } else { Default::default() };
+    Subscribed {
+        entry: crate::hub::FileEntry { id, ..entry },
+        since: if since > 0 { since } else { d.time_subscribed() },
+        needs: d.children.iter().map(|c| c.publishedfileid()).collect(),
+        by_game: d.file_type() == GAME_MANAGED,
+    }
 }
 
 /// One change at a time to a game's items in a library: each one reads the
@@ -126,18 +181,17 @@ pub async fn sync(
     items: Vec<u64>,
     options: SyncOptions,
 ) -> Result<Report, String> {
-    let ids = if items.is_empty() { subscribed(conn, me, app).await? } else { items };
+    let ids = if items.is_empty() { subscribed(conn, me, app).await?.into_iter().map(|n| n.0).collect() } else { items };
     let mut report = Report::default();
     if ids.is_empty() {
         return Ok(report);
     }
-    let req = CPublishedFileGetDetailsRequest { publishedfileids: ids, includechildren: Some(true), ..Default::default() };
-    let details: CPublishedFileGetDetailsResponse = conn.call("PublishedFile.GetDetails#1", &req).await.map_err(|e| e.to_string())?;
+    let details = details(conn, &ids, 0).await?;
     let ws = library.join("steamapps").join("workshop");
     let _turn = turn(library, app).lock_owned().await;
     let mut record = Record::load(&ws, app);
     let mut cdn: Option<Arc<depot::Cdn>> = None;
-    for d in details.publishedfiledetails.iter().filter(|d| d.result() == 1) {
+    for d in details.iter().filter(|d| d.result() == 1) {
         let id = d.publishedfileid();
         let title = d.title().to_string();
         let manifest = d.hcontent_file();
@@ -585,6 +639,19 @@ mod tests {
             assert_eq!(library_of(wp), Some(PathBuf::from(r"D:\Games\SteamLibrary")));
             assert_eq!(library_of(Path::new(r"C:\Games\Somewhere")), None);
         }
+    }
+
+    #[test]
+    fn a_subscription_has_what_the_page_of_a_game_shows() {
+        let child = |id| published_file_details::Child { publishedfileid: Some(id), ..Default::default() };
+        let d = PublishedFileDetails { result: Some(1), publishedfileid: Some(7), title: Some("A mod".into()), file_size: Some(9), time_subscribed: Some(20), children: vec![child(3), child(4)], ..Default::default() };
+        let one = listed(7, 0, &d);
+        assert_eq!((one.entry.id, one.entry.title.as_str(), one.entry.size, one.since, &one.needs[..], one.by_game), (7, "A mod", 9, 20, &[3, 4][..], false));
+        assert_eq!(listed(7, 30, &d).since, 30, "the list of the account knows best");
+        // Taken away, and nothing is said of it: the account has it still.
+        let gone = listed(8, 5, &PublishedFileDetails { result: Some(9), title: Some("?".into()), ..Default::default() });
+        assert_eq!((gone.entry.id, gone.entry.title.as_str(), gone.since), (8, "", 5));
+        assert!(listed(7, 0, &PublishedFileDetails { file_type: Some(15), ..d }).by_game);
     }
 
     #[test]

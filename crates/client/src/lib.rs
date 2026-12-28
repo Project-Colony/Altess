@@ -101,7 +101,7 @@ pub use pads::{
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{Errand, choose_launch_entry, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{Errand, choose_launch_entry, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_or_host_running, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
 /// The layouts of Steam Input: what a file says, and the engine that carries it out.
 pub use vdf::controller;
@@ -518,7 +518,7 @@ pub enum Command {
     DownloadRegion { cell_id: Option<u32>, host: Option<String> },
     /// Speed limit (KB/s, 0 = none) and parallel chunk downloads.
     DownloadLimits { limit_kbps: u64, concurrency: u32 },
-    /// Unsubscribe from a workshop item (Steam removes it from the game).
+    /// Unsubscribe from a workshop item, and delete its files.
     UnsubscribeWorkshop { app_id: AppId, file_id: u64 },
     /// Browse a game's Workshop. `query_type` is Steam's
     /// EPublishedFileQueryType (0 top rated, 1 newest, 3 trending, 9 most subscribed, 12 text search).
@@ -528,6 +528,12 @@ pub enum Command {
     /// `remove`, which also deletes their files. With `only`, every other
     /// subscription of the game goes too.
     WorkshopChange { app_id: AppId, add: Vec<u64>, remove: Vec<u64>, only: bool },
+    /// The items of a game's Workshop that the account subscribes to:
+    /// [`Event::Subscriptions`].
+    LoadSubscriptions { app_id: AppId, language: String },
+    /// The player turned items off or on, or put them in another order
+    /// ([`local::subscriptions`]): a running game is told.
+    SubscriptionsSaved { app_id: AppId },
     /// Check an installed game's files against Steam's manifests, shown on
     /// the Downloads page like Steam's "Verify integrity of game files".
     VerifyGame { game: model::InstalledGame, steam_root: PathBuf },
@@ -819,6 +825,8 @@ impl std::fmt::Debug for Command {
             Command::WorkshopQuery { request_id, app_id, query_type, page, search, days, tags } => f.debug_struct("WorkshopQuery").field("request_id", request_id).field("app_id", app_id).field("query_type", query_type).field("page", page).field("search", search).field("days", days).field("tags", tags).finish(),
             Command::WorkshopChange { app_id, add, remove, only } => f.debug_struct("WorkshopChange").field("app_id", app_id).field("add", add).field("remove", remove).field("only", only).finish(),
             Command::WorkshopSubscribe { app_id, file_id } => f.debug_struct("WorkshopSubscribe").field("app_id", app_id).field("file_id", file_id).finish(),
+            Command::LoadSubscriptions { app_id, language } => f.debug_struct("LoadSubscriptions").field("app_id", app_id).field("language", language).finish(),
+            Command::SubscriptionsSaved { app_id } => f.debug_struct("SubscriptionsSaved").field("app_id", app_id).finish(),
             Command::VerifyGame { game, steam_root } => f.debug_struct("VerifyGame").field("game", game).field("steam_root", steam_root).finish(),
             Command::CancelVerify { app_id } => f.debug_struct("CancelVerify").field("app_id", app_id).finish(),
             Command::MoveGame { game, dest_library } => f.debug_struct("MoveGame").field("app_id", &game.app_id).field("dest_library", dest_library).finish(),
@@ -1184,7 +1192,6 @@ pub enum Event {
     /// These are no downloads any more: cleared, or back in the queue.
     DownloadsCleared(Vec<AppId>),
     DownloadFinished { app_id: AppId, result: Result<String, String> },
-    WorkshopUnsubscribed { file_id: u64, result: Result<(), String> },
     WorkshopResults { request_id: u64, total: u64, items: Vec<model::WorkshopEntry> },
     WorkshopSubscribed { file_id: u64, result: Result<(), String> },
     /// A part of a [`Command::WorkshopChange`] is done: items that are
@@ -1193,6 +1200,8 @@ pub enum Event {
     /// All of it is done: how many came and went, and how many Steam refused,
     /// with its last reason.
     WorkshopChangeDone { on: usize, off: usize, failed: usize, why: String },
+    /// Answer to [`Command::LoadSubscriptions`], the newest subscription first.
+    Subscriptions { app_id: AppId, result: Result<Vec<workshop::Subscribed>, String> },
     /// A verification ended (its row leaves the Downloads page).
     VerifyFinished { app_id: AppId, result: Result<local::manage::VerifyReport, String> },
     /// `to`: the library folder that gets the game.

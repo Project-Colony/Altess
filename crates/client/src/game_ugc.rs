@@ -2,7 +2,8 @@
 //! subscriptions, votes and item downloads, through Steam's PublishedFile
 //! service. Downloads go through [`crate::workshop`], like the library's.
 
-use crate::ipc::protocol::{Reply, UgcItem, UgcQuery, UgcUpdate};
+use crate::ipc::protocol::{Reply, UgcItem, UgcQuery, UgcSubscription, UgcUpdate};
+use local::subscriptions::Subscription;
 use model::AppId;
 use net::{Connection, eresult};
 use proto::*;
@@ -229,12 +230,40 @@ pub async fn query(conn: &Connection, app_id: AppId, q: &UgcQuery) -> Reply {
     }
 }
 
-/// Every item the player subscribed to for this game.
-pub async fn subscribed(conn: &Connection, app_id: AppId, me: u64) -> Vec<u64> {
-    crate::workshop::subscribed(conn, me, app_id).await.unwrap_or_else(|e| {
-        tracing::info!("workshop subscriptions: {e}");
-        Vec::new()
-    })
+/// Every item the player subscribed to for this game, in the order it loads
+/// them. Without an answer from Steam it is the list as it was last kept here.
+pub async fn subscribed(conn: &Connection, app_id: AppId, me: u64, root: &Path) -> Reply {
+    let now = crate::workshop::subscribed(conn, me, app_id).await;
+    subscriptions(local::subscriptions::load(root, model::account_id(me), app_id), now)
+}
+
+fn subscriptions(list: Vec<Subscription>, now: Result<Vec<(u64, u32)>, String>) -> Reply {
+    let list = match now {
+        Ok(now) => local::subscriptions::follow(list, &now),
+        // The game then takes what is installed.
+        Err(message) if list.is_empty() => return Reply::Err { message },
+        Err(e) => {
+            tracing::info!("workshop subscriptions: {e}");
+            list
+        }
+    };
+    Reply::UgcSubscriptions { items: list.iter().map(|s| UgcSubscription { id: s.id, since: s.since, disabled: s.disabled }).collect() }
+}
+
+/// The game has turned items off or on, or changed their order. `locked`: Steam
+/// runs and has the list in memory, so a change would be lost.
+pub fn save_subscriptions(root: &Path, app_id: AppId, me: u64, items: Vec<UgcSubscription>, locked: bool) -> Reply {
+    if locked {
+        return Reply::Err { message: "Steam is running and keeps the list".into() };
+    }
+    let items = items.iter().map(|s| Subscription { id: s.id, since: s.since, disabled: s.disabled }).collect();
+    match local::subscriptions::change(root, model::account_id(me), app_id, |list| *list = items) {
+        Ok(()) => Reply::Ok,
+        Err(message) => {
+            tracing::warn!("workshop subscriptions of {app_id}: {message}");
+            Reply::Err { message }
+        }
+    }
 }
 
 pub async fn subscribe(conn: &Connection, app_id: AppId, id: u64, list: u32, on: bool) -> i32 {
@@ -706,6 +735,31 @@ pub async fn delete_item(conn: &Connection, app_id: AppId, id: u64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_gets_the_order_and_what_is_off_and_can_change_both() {
+        let root = tempfile::tempdir().unwrap();
+        let me = (1 << 56) + 5;
+        let sub = |id, since, disabled| UgcSubscription { id, since, disabled };
+        let ask = |now: Result<Vec<(u64, u32)>, String>| match subscriptions(local::subscriptions::load(root.path(), 5, 620), now) {
+            Reply::UgcSubscriptions { items } => Some(items),
+            Reply::Err { .. } => None,
+            other => panic!("{other:?}"),
+        };
+        let now = || Ok(vec![(3, 30), (2, 20), (1, 10)]);
+        assert_eq!(ask(Err("offline".into())), None, "nothing is known: what is installed counts");
+        assert_eq!(ask(now()).unwrap(), [sub(3, 30, false), sub(2, 20, false), sub(1, 10, false)]);
+
+        let choice = vec![sub(1, 10, false), sub(3, 30, true), sub(2, 20, false)];
+        assert!(matches!(save_subscriptions(root.path(), 620, me, choice.clone(), true), Reply::Err { .. }), "Steam would write over it");
+        assert_eq!(ask(Err("offline".into())), None);
+        assert!(matches!(save_subscriptions(root.path(), 620, me, choice.clone(), false), Reply::Ok));
+        // The same with an answer from Steam and without, and a new item comes last.
+        assert_eq!((ask(now()).unwrap(), ask(Err("offline".into())).unwrap()), (choice.clone(), choice));
+        assert_eq!(ask(Ok(vec![(4, 40), (3, 30), (1, 10)])).unwrap(), [sub(1, 10, false), sub(3, 30, true), sub(4, 40, false)]);
+        // Another game and another account have lists of their own.
+        assert!(local::subscriptions::load(root.path(), 5, 621).is_empty() && local::subscriptions::load(root.path(), 6, 620).is_empty());
+    }
 
     #[test]
     fn maps_steamworks_enums() {

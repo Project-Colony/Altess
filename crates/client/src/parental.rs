@@ -566,6 +566,9 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::RestoreGame { .. }
         | C::CancelRestore
         | C::SyncWorkshop { .. }
+        // Items that the account has already, on and off for this computer.
+        | C::LoadSubscriptions { .. }
+        | C::SubscriptionsSaved { .. }
         | C::InspectInputConfig { .. }
         | C::QueryControllerLayouts { .. }
         | C::DownloadControllerLayout { .. }
