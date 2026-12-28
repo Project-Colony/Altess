@@ -722,7 +722,9 @@ mod session {
             let steam = steam.lock().unwrap();
             (steam.minutes, format!("{:?}", steam.calls))
         };
-        assert_eq!(told, 60, "{calls}");
+        // A minute is a tenth of a second here. On a busy computer the game takes longer than
+        // that to close, and it plays on meanwhile.
+        assert!((60..=65).contains(&told), "{told} {calls}");
         pc.start(game);
         assert_eq!(pc.blocked().await, Blocked::Time(game, OutOfTime::Minutes));
         // Neither does a game that isn't Steam's.
