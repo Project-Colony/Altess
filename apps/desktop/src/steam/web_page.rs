@@ -204,6 +204,11 @@ pub fn under_pointer(app: &mut SteamApp) -> bool {
     with(app, |page| page.hands.inside && page.is_there()).unwrap_or(false)
 }
 
+/// Without the page of the account that has gone: the store follows once somebody is signed in, see [`follow`].
+pub fn forget_account(app: &mut SteamApp) {
+    reach(app, |page| *page = WebPage { unfit: page.unfit, ..WebPage::default() });
+}
+
 /// End the program that draws the page. It takes several hundred megabytes.
 pub fn end(app: &mut SteamApp) {
     reach(app, |page| {

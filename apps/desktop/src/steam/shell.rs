@@ -52,6 +52,11 @@ pub struct State {
 }
 
 impl State {
+    /// Another account signs in: the places under the tabs are not its own.
+    pub fn forget_account(&mut self) {
+        (self.tab, self.seen, self.told, self.web, self.named) = Default::default();
+    }
+
     /// `place` is on screen and belongs to `tab`. `None`: the last tab stays lit,
     /// and keeps the place that was seen under it.
     fn light(&mut self, tab: Option<&str>, place: &(String, Option<String>)) {
@@ -1229,6 +1234,8 @@ mod tests {
         // Steam does not know the name: a page of the community all the same.
         known.vanity_ids.insert("shellnobody".into(), Err("no such profile".into()));
         assert_eq!(show(&mut state, &known, "https://steamcommunity.com/id/shellnobody/"), ("community_home".into(), true));
+        state.forget_account();
+        assert!(state.seen.is_empty() && state.tab.is_empty());
     }
 
     #[test]

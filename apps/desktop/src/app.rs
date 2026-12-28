@@ -1077,6 +1077,10 @@ impl SteamApp {
                 self.overlay.forget_account();
                 self.friend_dialog = None;
                 crate::music::player().forget_account();
+                // At the start nobody was signed in: a link may have led to a page already.
+                if self.state.steam_id != 0 {
+                    self.forget_way();
+                }
             }
             if let Event::ProfileUrlResolved { vanity, result: Ok(id) } = &e {
                 crate::links::learn_name(vanity, *id);
@@ -1385,6 +1389,18 @@ impl SteamApp {
         self.registry.navigate(&page, arg.as_deref());
         self.prefs.page = page;
         self.current_arg = arg;
+    }
+
+    /// The pages that were visited belong to the account that has gone: its own
+    /// profile stands among them with its number or its name.
+    fn forget_way(&mut self) {
+        self.back.clear();
+        self.forward.clear();
+        self.steam.shell.forget_account();
+        if self.prefs.page == crate::steam::web_page::PAGE {
+            self.current_arg = None;
+            crate::steam::web_page::forget_account(self);
+        }
     }
 
     pub(crate) fn restore_desktop_page(&mut self) {
