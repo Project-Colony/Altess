@@ -362,7 +362,8 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak
+          # librsvg2-common: without it Flatpak refuses the SVG icon.
+          sudo apt-get install -y --no-install-recommends flatpak librsvg2-common
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive flathub org.freedesktop.Platform/x86_64/25.08
           pkg="Altess-$VERSION-x86_64.flatpak"

@@ -22,6 +22,7 @@ Repaired since rc8:
 - An update took a game from its beta to the public version.
 - Saves went to Steam Cloud under a wrong name as well, and used up the number of files a game may have there.
 - Games with symbolic links, or with file names that Windows does not allow, could not be installed or moved on Linux.
+- On Hyprland, the window switched between maximized and tiled for two seconds at each start.
 
 ### Before you install
 
@@ -41,6 +42,7 @@ Altess is licensed under GPL-3.0-or-later. The parts from Aurora and SteamInRust
 
 ### Fixes
 
+* **window:** stay still at the start on Hyprland ([#9](https://github.com/Project-Colony/Altess/pull/9))
 * **deps:** update wry, tao and tray-icon ([#4](https://github.com/Project-Colony/Altess/issues/4)) ([160a7c2](https://github.com/Project-Colony/Altess/commit/160a7c2fba3cbf224232017ea61466312ebd67d5))
 
 ## [1.0.0-rc8](https://github.com/mollie2999/Aurora/compare/v1.0.0-rc7...v1.0.0-rc8) (2026-12-24)
