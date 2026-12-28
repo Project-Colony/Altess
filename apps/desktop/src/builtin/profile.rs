@@ -130,7 +130,20 @@ impl Extension for Profile {
         self.pages.on_event(event);
         match event {
             // Nobody answers what the account that has gone asked for.
-            client::Event::LoggedOut { .. } => self.showcase_inventories.clear(),
+            client::Event::LoggedOut { .. } => {
+                self.showcase_inventories.clear();
+                self.edit = edit::EditState::default();
+            }
+            // The first page of the comments is on its way. The lists are asked for when they are shown again.
+            client::Event::WebPageLeft { profiles } => {
+                self.comment_start.retain(|id, _| !profiles.contains(id));
+                self.lists_requested.retain(|(id, ..)| !profiles.contains(id));
+                for id in profiles {
+                    for page in (1..).take_while(|page| ctx.state.reviews.contains_key(&(*id, *page))) {
+                        ctx.send(Command::LoadReviews { steam_id: *id, page });
+                    }
+                }
+            }
             client::Event::Inventory(inv) => {
                 let key = (inv.steam_id, inv.app_id, inv.context_id);
                 self.showcase_inventories.remove(&key);
@@ -1359,5 +1372,26 @@ mod tests {
         assert!(p.viewing == Some(76561197960265729) && p.section == super::Section::Games);
         p.on_navigate("profile", None);
         assert!(p.viewing.is_none() && p.section == super::Section::Profile);
+    }
+
+    #[test]
+    fn after_a_visit_to_steams_page_the_lists_are_asked_for_again() {
+        const FRIEND: super::SteamId = 76561197960265828;
+        let (mut state, mut page) = (client::State::default(), super::Profile::default());
+        for id in [FRIEND, 5] {
+            page.comment_start.insert(id, 12);
+            page.lists_requested.insert((id, super::Section::Groups, 0));
+            for reviews in [1, 2] {
+                state.reviews.insert((id, reviews), Err("old".into()));
+            }
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (client, theme, local, mut registry, mut actions) = (client::Client::from_sender(tx), ui::Theme::nevko(), local::LocalState::default(), extensions::Registry::default(), Vec::new());
+        page.on_event(&client::Event::WebPageLeft { profiles: vec![FRIEND] }, &mut extensions::Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions));
+        // The answer brings the first page of the comments.
+        assert_eq!(page.comment_start.into_iter().collect::<Vec<_>>(), [(5, 12)]);
+        assert_eq!(page.lists_requested.into_iter().map(|list| list.0).collect::<Vec<_>>(), [5]);
+        let asked: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|c| if let client::Command::LoadReviews { steam_id, page } = c { Some((steam_id, page)) } else { None }).collect();
+        assert_eq!(asked, [(FRIEND, 1), (FRIEND, 2)]);
     }
 }

@@ -1180,6 +1180,21 @@ pub struct ProfileEdit {
     pub favorite_badge: u32,
 }
 
+impl ProfileEdit {
+    /// This copy came from `before`, and Steam has `now` meanwhile: take over what
+    /// was not changed here.
+    pub fn follow(&mut self, before: &Self, now: &Self) {
+        macro_rules! follow {
+            ($($field:ident)*) => { $(if self.$field == before.$field { self.$field.clone_from(&now.$field); })* }
+        }
+        // A state or a city means nothing without its country.
+        if (&self.country, &self.state, &self.city) == (&before.country, &before.state, &before.city) {
+            (self.country, self.state, self.city) = (now.country.clone(), now.state.clone(), now.city.clone());
+        }
+        follow!(persona_name real_name custom_url summary location_text privacy hide_awards theme themes backgrounds mini_backgrounds frames animated_avatars equipped background_full favorite_badge);
+    }
+}
+
 /// Which part of the profile a save was for.
 /// Adapted from upstream SteamInRust PR #74 / #101 by madonchik123.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -576,8 +576,9 @@ pub enum Command {
     MaybePaid,
     /// Pages of Steam's website were left: ask again for what the account may have
     /// changed there and Altess shows as well. That is the cart, the wallet, the
-    /// wishlist, the followed games and `profile`. Steam tells about friends by itself.
-    WebPageLeft { profile: SteamId, language: String },
+    /// wishlist, the followed games and `profiles`. Steam tells about friends by itself.
+    /// [`Event::WebPageLeft`] follows for those who have asked for more.
+    WebPageLeft { profiles: Vec<SteamId>, language: String },
     LoadCart,
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
@@ -843,7 +844,7 @@ impl std::fmt::Debug for Command {
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
             Command::MaybePaid => f.write_str("MaybePaid"),
-            Command::WebPageLeft { profile, .. } => f.debug_struct("WebPageLeft").field("profile", profile).finish(),
+            Command::WebPageLeft { profiles, .. } => f.debug_struct("WebPageLeft").field("profiles", profiles).finish(),
             Command::LoadCart => f.write_str("LoadCart"),
             Command::CartAdd { article, gift, gift_to } => f.debug_struct("CartAdd").field("article", article).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
@@ -1058,6 +1059,8 @@ pub enum Event {
     ItemListed { asset_id: u64, result: Result<bool, String> },
     MyListings(Result<model::MyListings, String>),
     ProfileEdit(Result<model::ProfileEdit, String>),
+    /// Pages of Steam's website were left, those of these profiles among them.
+    WebPageLeft { profiles: Vec<SteamId> },
     ProfileSaved { what: model::ProfileSave, result: Result<(), String> },
     /// (code, name) for [`Command::LoadLocations`].
     Locations { country: Option<String>, state: Option<String>, result: Result<Vec<(String, String)>, String> },

@@ -18,6 +18,7 @@ use extensions::{Ctx, Extension, Manifest, PageSpec};
 use i18n::t;
 use ui::icons;
 use ui::steam_style as s;
+use std::collections::BTreeSet;
 use ui::widgets as w;
 
 pub const PAGE: &str = "web";
@@ -71,6 +72,8 @@ pub struct WebPage {
     unfit: bool,
     /// Pages were shown, and nothing was asked again since.
     visited: bool,
+    /// The profiles among them that Altess knows, and that of the account after any page of the community.
+    profiles: BTreeSet<model::SteamId>,
 }
 
 /// The bar that looks for a text on the page.
@@ -123,6 +126,8 @@ impl Extension for WebPage {
         self.hear(ui.ctx());
         let Some(view) = &self.view else { return };
         self.visited = true;
+        let me = ctx.state.steam_id;
+        self.profiles.extend(self.whose(me).filter(|id| *id == me || ctx.state.profiles.contains_key(id)));
         let seen = view.seen();
         let title = seen.full.then(|| seen.title.clone());
         drop(seen);
@@ -155,7 +160,8 @@ impl Extension for WebPage {
         }
         if std::mem::take(&mut self.visited) && ctx.state.steam_id != 0 {
             // What was changed on the page shows on Altess's own ones as well.
-            ctx.send(client::Command::WebPageLeft { profile: self.whose(ctx.state), language: i18n::language().steam_name().into() });
+            let profiles = std::mem::take(&mut self.profiles).into_iter().collect();
+            ctx.send(client::Command::WebPageLeft { profiles, language: i18n::language().steam_name().into() });
         }
         if self.view.is_none() {
             return;
@@ -281,18 +287,12 @@ impl WebPage {
         Some(url)
     }
 
-    /// The profile that is shown, or else that of the account.
-    fn whose(&self, state: &client::State) -> model::SteamId {
-        let arg = match crate::links::in_app(&self.bar().url) {
-            Some((page, Some(arg))) if page == "profile" => arg,
-            _ => String::new(),
-        };
-        let who = arg.split('/').next().unwrap_or_default();
-        match who.strip_prefix("id:") {
-            Some(name) => state.vanity_ids.get(&name.to_ascii_lowercase()).and_then(|id| id.as_ref().ok().copied()),
-            None => who.parse().ok(),
-        }
-        .unwrap_or(state.steam_id)
+    /// The profile that is shown, or else that of the account. `None`: not a page of the community.
+    fn whose(&self, me: model::SteamId) -> Option<model::SteamId> {
+        let url = self.bar().url;
+        let url = crate::links::by_number(&url).unwrap_or(url);
+        let path = url.strip_prefix("https://steamcommunity.com/")?;
+        Some(path.strip_prefix("profiles/").and_then(|rest| rest.split('/').next()?.parse().ok()).unwrap_or(me))
     }
 
     /// There is nothing to show: Altess was closed on this page, the page has
@@ -322,7 +322,7 @@ impl WebPage {
     /// Without the program that draws the page. Its address stays, for the next one.
     fn start_again(&mut self) {
         let url = self.wanted.take().or(Some(self.bar().url)).filter(|url| !url.is_empty());
-        *self = Self { wanted: url, unfit: self.unfit, visited: self.visited, ..Self::default() };
+        *self = Self { wanted: url, unfit: self.unfit, visited: self.visited, profiles: std::mem::take(&mut self.profiles), ..Self::default() };
     }
 
     /// The page does so by itself after Escape, but not one that hangs.
@@ -1154,7 +1154,10 @@ mod tests {
         }
 
         fn frame(&mut self, shown: bool) {
-            let (state, local, theme) = (client::State { steam_id: self.me, ..Default::default() }, local::LocalState::default(), ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() });
+            let (mut state, local, theme) = (client::State { steam_id: self.me, ..Default::default() }, local::LocalState::default(), ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() });
+            for steam_id in [self.me, FRIEND] {
+                state.profiles.insert(steam_id, model::ProfileInfo { steam_id, ..Default::default() });
+            }
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
             let cx = &mut Ctx::new(&state, &local, &theme, 1.0, &self.client, &mut registry, &mut actions);
             let (screen, page) = (Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)), &mut self.page);
@@ -1262,22 +1265,26 @@ mod tests {
         let mut altess = Altess { me: 76561197960265729, ..Altess::new() };
         let mut left = |altess: &mut Altess, shown: bool| {
             altess.frame(shown);
-            std::iter::from_fn(|| altess.asked.try_recv().ok()).filter_map(|asked| if let client::Command::WebPageLeft { profile, .. } = asked { Some(profile) } else { None }).collect::<Vec<_>>()
+            std::iter::from_fn(|| altess.asked.try_recv().ok()).filter_map(|asked| if let client::Command::WebPageLeft { profiles, .. } = asked { Some(profiles) } else { None }).collect::<Vec<_>>()
         };
         assert!(left(&mut altess, false).is_empty(), "no page was shown yet");
         altess.page.on_navigate(PAGE, Some(PORTAL));
         for shown in [true, true] {
             assert!(left(&mut altess, shown).is_empty());
         }
-        assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![76561197960265729], vec![]]);
-        // The profile of somebody else, and its program ends with the window in the tray.
-        left(&mut altess, true);
-        altess.page.view.as_ref().unwrap().seen().url = "https://steamcommunity.com/profiles/76561197960287930/".into();
-        altess.frame(true);
-        assert_eq!(left(&mut altess, false), [76561197960287930]);
+        let nothing = Vec::<Vec<model::SteamId>>::new();
+        assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![vec![]], nothing.clone()], "the store says nothing about profiles");
+        // One's own profile under its chosen name, a page of nobody, then a friend, and somebody whom Altess never showed.
+        crate::links::learn_name("PageFriend", FRIEND);
+        for page in ["app/620/", "id/pagefriend/friends/", "profiles/76561197960265999/"] {
+            altess.page.view.as_ref().unwrap().seen().url = format!("https://steamcommunity.com/{page}");
+            altess.frame(true);
+        }
+        assert_eq!(left(&mut altess, false), [[76561197960265729, FRIEND]]);
+        // Its program ends with the window in the tray.
         left(&mut altess, true);
         altess.page.start_again();
-        assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![76561197960265729], vec![]]);
+        assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![vec![]], nothing]);
     }
 
     #[cfg(target_os = "linux")]

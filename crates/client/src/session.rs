@@ -2596,7 +2596,7 @@ async fn online(
                     sink(Event::AppFollowed { app_id, result });
                 }),
                 Some(Command::MaybePaid) => st.maybe_paid = Some(tokio::time::Instant::now() + Duration::from_secs(3)),
-                Some(Command::WebPageLeft { profile, language }) => st.load_after_web(profile, language, sink),
+                Some(Command::WebPageLeft { profiles, language }) => st.load_after_web(profiles, language, sink),
                 Some(Command::LoadCart) => st.load_cart(sink),
                 Some(Command::CartAdd { article, gift, gift_to }) => st.cart_add(article, gift, gift_to, sink),
                 Some(Command::CartModify { line_item_id, gift, gift_to }) => st.cart_modify(line_item_id, gift, gift_to, sink),
@@ -4257,12 +4257,15 @@ impl Online {
     }
 
     /// See [`Command::WebPageLeft`].
-    fn load_after_web(&self, profile: SteamId, language: String, sink: &Sink) {
+    fn load_after_web(&self, profiles: Vec<SteamId>, language: String, sink: &Sink) {
         if self.link != Link::Online {
             return;
         }
+        sink(Event::WebPageLeft { profiles: profiles.clone() });
         self.load_paid(sink);
-        self.load_profile(profile, sink);
+        for profile in &profiles {
+            self.load_profile(*profile, sink);
+        }
         let (conn, me, quiet) = (self.conn.clone(), self.me, quiet(sink));
         self.with_web(&quiet, move |web, sink| async move {
             if let Ok(followed) = crate::discovery::followed(&conn, me).await {
@@ -4270,9 +4273,11 @@ impl Online {
             }
             // Signed out, these would show less than what is there.
             let Ok(web) = web else { return };
-            sink(Event::ProfilePage { steam_id: profile, result: crate::profile_page::load(Some(&web), profile, &language).await });
-            sink(Event::Comments { steam_id: profile, result: crate::social::comments(Some(&web), profile, 0).await });
-            sink(Event::Showcases { steam_id: profile, result: crate::showcases::load(&conn, profile, &language).await });
+            for profile in profiles {
+                sink(Event::ProfilePage { steam_id: profile, result: crate::profile_page::load(Some(&web), profile, &language).await });
+                sink(Event::Comments { steam_id: profile, result: crate::social::comments(Some(&web), profile, 0).await });
+                sink(Event::Showcases { steam_id: profile, result: crate::showcases::load(&conn, profile, &language).await });
+            }
         });
     }
 
@@ -8397,20 +8402,27 @@ mod reorder_tests {
     async fn what_a_web_page_may_have_changed_is_asked_for() {
         let (conn, mut sent) = net::Connection::loopback();
         let mut st = session(&conn, 76561198000000123, 76561198000000999);
-        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| _ = tx.send(e));
         st.link = crate::Link::Offline;
-        st.load_after_web(76561198000000123, "french".into(), &sink);
+        st.load_after_web(vec![76561198000000123], "french".into(), &sink);
         st.link = crate::Link::Online;
-        assert!(sent.try_recv().is_err(), "nobody would answer");
-        st.load_after_web(76561198000000123, "french".into(), &sink);
+        assert!(sent.try_recv().is_err() && events.try_recv().is_err(), "nobody would answer");
+        // The store alone says nothing about a profile.
+        st.load_after_web(vec![], "french".into(), &sink);
+        assert!(matches!(events.try_recv(), Ok(crate::Event::WebPageLeft { profiles }) if profiles.is_empty()));
         let mut asked = std::collections::BTreeSet::new();
-        while asked.len() < 4 {
-            let p = net::Packet::decode(&sent.recv().await.expect("not asked")).unwrap().unwrap();
-            asked.insert(p.header.target_job_name().to_owned());
-        }
-        for job in ["AccountCart.GetCart#1", "UserAccount.GetClientWalletDetails#1", "Wishlist.GetWishlist#1", "Player.GetProfileItemsEquipped#1"] {
-            assert!(asked.contains(job), "{job}: {asked:?}");
-        }
+        let mut until = async |jobs: &[&str]| {
+            while !jobs.iter().all(|job| asked.contains(*job)) {
+                let p = net::Packet::decode(&sent.recv().await.expect("not asked")).unwrap().unwrap();
+                asked.insert(p.header.target_job_name().to_owned());
+            }
+            asked.clone()
+        };
+        let paid = until(&["AccountCart.GetCart#1", "UserAccount.GetClientWalletDetails#1", "Wishlist.GetWishlist#1"]).await;
+        assert!(!paid.contains("Player.GetProfileItemsEquipped#1"));
+        st.load_after_web(vec![76561198000000123], "french".into(), &sink);
+        until(&["Player.GetProfileItemsEquipped#1"]).await;
     }
 
     #[tokio::test]
