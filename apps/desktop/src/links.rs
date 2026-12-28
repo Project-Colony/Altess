@@ -400,6 +400,10 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
         }
         ("store.steampowered.com", _) => crate::builtin::store::arg_of_url(&validate_http_url(url)?, me).map(|arg| ("store".into(), arg)),
         // Alone or with a language, such as "fr" or "zh-cn".
+        ("help.steampowered.com", [language @ .., "wizard", "HelpWithGame"]) if language.len() <= 1 => {
+            let game = validate_http_url(url)?.query_pairs().find(|(name, _)| name == "appid")?.1.parse::<model::AppId>().ok()?;
+            page("support", Some(&format!("game:{game}")))
+        }
         ("help.steampowered.com", [] | [_]) if parts.first().is_none_or(|p| p.len() == 2 || p.as_bytes().get(2) == Some(&b'-')) => page("support", None),
         _ => None,
     };
@@ -1483,6 +1487,8 @@ mod tests {
             (community, "/my/gamecards/570/?border=1", "profile 76561197960265729/cards/570/foil"),
             (help, "/", "support"),
             (help, "/fr/", "support"),
+            (help, "/wizard/HelpWithGame/?appid=620", "support game:620"),
+            (help, "/fr/wizard/HelpWithGame/?appid=620", "support game:620"),
         ];
         for (host, path, page) in drawn {
             let url = format!("{host}{path}");
@@ -1516,7 +1522,7 @@ mod tests {
             (community, "/profiles/76561197960287930/friends/"),
             (community, "/search/users/#text=gabe"),
             (community, "/discussions/forum/search/?q=portal"),
-            (help, "/fr/wizard/HelpWithGame/?appid=620"),
+            (help, "/fr/wizard/HelpWithPurchase"),
             (help, "/fr/faqs/view/23B7-49AD-4A28-9590"),
         ];
         for (host, path) in steams {
@@ -1592,7 +1598,7 @@ mod tests {
             ("profile", "76561197960287930/games", community("profiles/76561197960287930/games/?tab=all")),
             ("profile", "id:gabe/cards/570/foil", community("id/gabe/gamecards/570/?border=1")),
             ("market", "", community("market/")),
-            ("support", "game:620", Some("https://help.steampowered.com/en/wizard/HelpWithGame/?appid=620".into())),
+            ("support", "game:620", Some("https://help.steampowered.com/wizard/HelpWithGame/?appid=620".into())),
             // What does something, a chat, a request to the support, and what is paid.
             ("community_home", "watch:76561197960287930", None),
             ("community", "76561197960287930", None),

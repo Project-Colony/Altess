@@ -706,7 +706,7 @@ pub(crate) fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<Stri
     let path = match page {
         "store" => return Some(crate::builtin::store::address(Some(arg).filter(|arg| !arg.is_empty()), me)),
         "support" => {
-            let game = arg.strip_prefix("game:").map(|id| format!("en/wizard/HelpWithGame/?appid={id}"));
+            let game = arg.strip_prefix("game:").map(|id| format!("wizard/HelpWithGame/?appid={id}"));
             return Some(format!("https://help.steampowered.com/{}", game.unwrap_or_default()));
         }
         "thread" => return Some(arg.into()),
@@ -1171,7 +1171,7 @@ mod tests {
             ("store", "publisher:Valve"), ("store", "results:term=hades&supportedlang=french&category2=22"), ("store", "results:untags=21&vrsupport=401"), ("store", "results:category1=998&publisher=Valve"), ("store", "tag:19"), ("store", "browse"), ("store", "discovery"), ("store", "wishlist"), ("store", "cart"), ("store", "points"), ("store", "points:620"),
             ("store", "charts:"), ("store", "charts:topselling"), ("store", "charts:topsellers/FR/2026-12-15"), ("store", "charts:steamdecktopplayed/pastmonth"),
             ("community_home", ""), ("community_home", "discussions"), ("community_home", "broadcasts"), ("community_home", "friends"), ("community_home", "watch:76561197960265828"),
-            ("community", ""), ("community", "invites"), ("community", "players"), ("community", "add"), ("support", ""), ("profile", "id:gabe/games"), ("profile", "76561197960265828/groups"),
+            ("community", ""), ("community", "invites"), ("community", "players"), ("community", "add"), ("support", ""), ("support", "game:620"), ("achievements", "620"), ("profile", "id:gabe/games"), ("profile", "76561197960265828/groups"),
             ("profile", "76561197960265828/groupscommon"), ("profile", "76561197960265828/reviews"), ("profile", "76561197960265828/cards/570"), ("profile", "76561197960265828/cards/570/foil"), ("profile", "edit/avatar"),
         ] {
             let arg = Some(arg.to_owned()).filter(|arg| !arg.is_empty());
