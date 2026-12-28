@@ -3831,7 +3831,7 @@ pub struct WorkshopItem {
 /// A value parsed from a file, re-read only when the file changes (its size
 /// or modification time): pages call these every frame, and a workshop
 /// manifest can list thousands of mods.
-fn cached_read<T: Clone + Send + 'static>(cache: &'static std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, T)>>>, path: &Path, parse: impl FnOnce(Option<String>) -> T) -> T {
+pub(crate) fn cached_read<T: Clone + Send + 'static>(cache: &'static std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, T)>>>, path: &Path, parse: impl FnOnce(Option<String>) -> T) -> T {
     let stamp = fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(Default::default);
