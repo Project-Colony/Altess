@@ -5,6 +5,8 @@ use super::{glyphs, menus, web_page, web_style};
 use crate::app::SteamApp;
 use crate::builtin::community_home;
 use crate::builtin::library::Library;
+use crate::builtin::profile::Profile;
+use crate::builtin::store::Store;
 use client::Link;
 use egui::{Align, Color32, CornerRadius, Id, Painter, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2};
 use extensions::{Action, Env, Placement};
@@ -47,6 +49,8 @@ pub struct State {
     rings: Option<f64>,
     /// The page of Steam's website that is shown.
     web: Option<web_page::Bar>,
+    /// The page on screen can be told to load again.
+    reloads: bool,
     /// The name in the address of a profile that Steam was last asked about.
     named: String,
 }
@@ -118,6 +122,7 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
         app.steam.shell.named = name.clone();
     }
     let state = &mut app.steam.shell;
+    state.reloads = web.as_ref().map_or(RELOADS.contains(&&*place.0), |web| !web.loading);
     state.web = web;
     state.light(tab_of(&place.0, address.as_deref(), me).filter(|_| unknown.is_none()), &place);
 
@@ -143,6 +148,7 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
                 Some((page, arg)) => app.open_page(page, arg),
                 None => _ = crate::links::open_http(url),
             },
+            Some(Bar::Reload) if app.steam.shell.web.is_none() => reload(app, &place.0, actions),
             Some(clicked) => _ = web_page::with(app, |page| page.bar_clicked(clicked == Bar::Reload)),
         }
     }
@@ -193,6 +199,20 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
 fn within(actions: &mut Vec<Action>, from: usize, page: &str) -> Vec<(String, Option<String>)> {
     let inside = |action: &mut Action| matches!(action, Action::Navigate { page: to, arg } if to == page && crate::links::instead(to, arg.as_deref()).is_some());
     actions.extract_if(from.., inside).filter_map(|action| if let Action::Navigate { page, arg } = action { Some((page, arg)) } else { None }).collect()
+}
+
+/// The pages of Altess's own that [`reload`] knows. The others have no button: what
+/// they have asked for is kept in many places. Add one here when it is missed.
+const RELOADS: [&str; 2] = ["store", "profile"];
+
+/// Altess's own page asks again for what it shows.
+fn reload(app: &mut SteamApp, page: &str, actions: &mut Vec<Action>) {
+    let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions };
+    if page == "store" {
+        app.registry.with_ext::<Store, _>("store", env, |store, ctx| store.reload(ctx));
+    } else {
+        app.registry.with_ext::<Profile, _>("profile", env, |profile, ctx| profile.reload(ctx));
+    }
 }
 
 /// The library opens games and collections by itself, without a link. Each one
@@ -797,13 +817,12 @@ enum Bar {
 }
 
 /// The address of the page. A click copies it. The button before it loads the
-/// page again, and goes while that lasts. Only a page of Steam's website has it:
-/// Altess's own keep what they have loaded and cannot be told to. At the right end
+/// page again, and goes while a page of Steam's website loads. At the right end
 /// a page leads to its other form: Altess's own to Steam's, and back if `own`.
 fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str, own: bool) -> Option<Bar> {
     let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
     let mut clicked = None;
-    if state.web.as_ref().is_some_and(|web| !web.loading) {
+    if state.reloads {
         let rect = Rect::from_min_size(row.min, vec2(24.0, 22.0));
         let resp = spot(ui, "reload", rect, t!("Reload|steam"));
         let k = over(ui, &resp, 0.15);
@@ -1203,8 +1222,9 @@ mod tests {
             assert_eq!(clicked, other);
         }
         // A page of the website has a button before it, but not while it loads.
-        for (loading, reload) in [(false, Some(Bar::Reload)), (true, None)] {
-            state.web = Some(web_page::Bar { url: url.into(), loading, secure: true });
+        for (reloads, reload) in [(true, Some(Bar::Reload)), (false, None)] {
+            state.web = Some(web_page::Bar { url: url.into(), loading: !reloads, secure: true });
+            state.reloads = reloads;
             let mut clicked = None;
             for events in click(pos2(22.0, 77.0)) {
                 frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url, false)));

@@ -115,6 +115,19 @@ impl Profile {
     pub fn new(flags: super::settings::SharedFlags) -> Self {
         Self { flags, ..Self::default() }
     }
+
+    /// Ask Steam once more for the profile that is shown and its lists.
+    pub(crate) fn reload(&mut self, ctx: &mut Ctx) {
+        if let Some(vanity) = self.vanity.clone() {
+            return ctx.send(Command::ResolveProfileUrl { vanity });
+        }
+        let id = self.viewing.unwrap_or(ctx.state.steam_id);
+        let language = || i18n::language().steam_name().to_string();
+        // As after a visit to Steam's page of it.
+        ctx.send(Command::WebPageLeft { profiles: vec![id], language: language() });
+        ctx.send(Command::LoadPlayerGames { steam_id: id, language: language() });
+        self.reload_badges(ctx, id);
+    }
 }
 
 impl Extension for Profile {

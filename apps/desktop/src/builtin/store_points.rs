@@ -91,6 +91,12 @@ pub(super) struct Points {
     front: steam::Front,
 }
 
+impl Points {
+    pub(super) fn forget_answers(&mut self) {
+        *self = Self { shelf: self.shelf, ..Self::default() };
+    }
+}
+
 impl Store {
     /// The page was opened: what the account has can be something else by now.
     pub(super) fn points_opened(&mut self) {

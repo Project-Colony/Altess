@@ -913,6 +913,20 @@ mod tests {
     }
 
     #[test]
+    fn the_page_asks_again_for_the_same_search() {
+        let mut bench = bench("hades");
+        bench.frame(draw);
+        bench.store.steam.search.find.on_sale = true;
+        bench.frame(draw);
+        bench.store.ask_front();
+        assert!(bench.store.front.is_some() && !bench.store.steam.search.found.unasked());
+        bench.frame(|store, _, _, ctx| store.reload(ctx));
+        assert!(bench.store.front.is_none() && bench.store.steam.search.found.unasked());
+        assert_eq!(bench.store.steam_results_url().as_deref(), Some("https://store.steampowered.com/search/?term=hades&specials=1"));
+        assert!(matches!(&bench.store.search, Some((words, None)) if words == "hades"));
+    }
+
+    #[test]
     fn an_address_with_filters_can_be_the_first_page() {
         let mut bench = Bench::new();
         let address = "results:term=hades&untags=21&supportedlang=french,english&category2=22&deck_compatibility=3";
