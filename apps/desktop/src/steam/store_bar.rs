@@ -84,7 +84,7 @@ pub(crate) fn arg_of_url(url: &reqwest::Url, me: model::SteamId) -> Option<Optio
     let arg = match path[..] {
         [] => return Some(None),
         // The question for the age comes before the page of the game.
-        ["app" | "agecheck", ref id @ ..] => format!("app:{}", id.iter().find_map(|id| id.parse::<AppId>().ok())?),
+        ["app", id, ..] | ["agecheck", "app", id, ..] => format!("app:{}", id.parse::<AppId>().ok()?),
         ["specials"] => "section:specials".into(),
         ["explore"] => "discovery".into(),
         ["explore", "new"] => "section:new_releases".into(),

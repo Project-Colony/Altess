@@ -1495,6 +1495,8 @@ mod tests {
             (store, "/news/collection/steam/"),
             (store, "/curator/45255963/"),
             (store, "/bundle/232/"),
+            (store, "/agecheck/bundle/232/"),
+            (store, "/agecheck/sub/469/"),
             (store, "/sub/469"),
             (store, "/dlc/292030/"),
             (store, "/search/?term=portal&genre=Action"),
