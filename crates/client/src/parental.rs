@@ -294,6 +294,7 @@ impl Guard {
             Need::Game(app) => self.refuses_game(app, clock).map(|why| (why, true)),
             Need::Files(app) => self.now.blocks_app(app).then_some((Blocked::App(app), true)),
             Need::Look(part) => self.now.blocks(part, clock.now).map(|_| (Blocked::Part(part), false)),
+            Need::LookAny(parts) => parts.iter().all(|part| self.now.blocks(*part, clock.now).is_some()).then_some((Blocked::Part(parts[0]), false)),
             Need::Act(part) => self.now.blocks(part, clock.now).map(|_| (Blocked::Part(part), true)),
         }
     }
@@ -346,6 +347,8 @@ enum Need {
     Files(AppId),
     /// This part, to show something of it.
     Look(Feature),
+    /// One of these parts, whose pages all show it.
+    LookAny(&'static [Feature]),
     /// This part, to do something there.
     Act(Feature),
 }
@@ -447,19 +450,21 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::EquipReward { .. }
         | C::CraftBadge { .. }
         | C::ClearAliases => Act(Profile),
-        C::LoadProfileEdit { .. } | C::LoadLocations { .. } | C::LoadOwnedItems { .. } => Look(Profile),
+        C::LoadProfileEdit { .. } | C::LoadLocations { .. } => Look(Profile),
         C::PostComment { steam_id, .. } | C::DeleteComment { steam_id, .. } => Act(whose(steam_id)),
         C::LoadComments { steam_id, .. }
         | C::LoadShowcases { steam_id, .. }
         | C::LoadProfilePage { steam_id, .. }
         | C::LoadAliases { steam_id }
         | C::LoadBadges { steam_id, .. }
-        | C::LoadReviews { steam_id, .. }
         | C::LoadGroups { steam_id }
-        | C::LoadCardSet { steam_id, .. }
-        | C::LoadPlayerGames { steam_id, .. }
-        | C::LoadInventoryApps { steam_id }
-        | C::LoadInventory { steam_id, .. } => Look(whose(steam_id)),
+        | C::LoadCardSet { steam_id, .. } => Look(whose(steam_id)),
+        // Steam's list gives some pages of a profile to other parts than the profile itself.
+        C::LoadReviews { steam_id, .. } => LookAny(if *steam_id == me { &[Community, Profile] } else { &[Community, Friends] }),
+        C::LoadInventoryApps { steam_id } | C::LoadInventory { steam_id, .. } => LookAny(if *steam_id == me { &[Profile, Trading] } else { &[Profile, Friends, Trading] }),
+        // The library says how long the player has played.
+        C::LoadPlayerGames { steam_id, .. } if *steam_id == me => Nothing,
+        C::LoadPlayerGames { .. } => LookAny(&[Community, Friends, Profile]),
         C::ResolveProfileUrl { .. } => Look(Friends),
         C::Screenshots(crate::screenshots::Request::Upload { .. } | crate::screenshots::Request::Delete { .. }) => Act(Profile),
         C::Screenshots(_) => Look(Profile),
@@ -468,8 +473,8 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         C::WorkshopSubscribe { .. } | C::UnsubscribeWorkshop { .. } | C::WorkshopChange { .. } => Act(Community),
         C::MarketPrice { .. } | C::MarketPrices { .. } | C::LoadMyListings | C::WatchBroadcast(Some(_)) | C::WorkshopQuery { .. } | C::LoadWorkshopTags { .. } | C::LoadMyReview { .. } | C::WebPage(_) => Look(Community),
         C::Hub(req) => match req {
-            HubRequest::News { .. } => Look(News),
-            HubRequest::Achievements { steam_id, .. } => Look(whose(steam_id)),
+            // Pages of the community, by Steam's list too.
+            HubRequest::News { .. } | HubRequest::Achievements { .. } => Look(Community),
             HubRequest::Activity { .. } | HubRequest::Group { .. } | HubRequest::GroupPosts { .. } | HubRequest::GroupMembers { .. } | HubRequest::GroupEvents { .. } | HubRequest::GroupComments { .. } => Look(Friends),
             HubRequest::PostStatus { .. } | HubRequest::AnswerGroupInvite { .. } | HubRequest::JoinGroup { .. } | HubRequest::LeaveGroup { .. } | HubRequest::GroupComment { .. } => Act(Friends),
             HubRequest::Vote { .. } | HubRequest::Favorite { .. } | HubRequest::Reply { .. } | HubRequest::NewTopic { .. } => Act(Community),
@@ -486,8 +491,7 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         },
 
         C::WishlistAdd { .. } | C::WishlistRemove { .. } | C::WishlistMove { .. } | C::CartAdd { .. } | C::CartModify { .. } | C::CartRemove { .. } | C::IgnoreApp { .. } | C::FollowApp { .. } | C::SkipDiscoveryQueueItem { .. } | C::BuyReward(_) | C::TakeGift { .. } => Act(Store),
-        C::LoadWishlist | C::LoadCart | C::LoadDiscoveryQueue { .. } | C::LoadPointsBalance | C::LoadRewardApps | C::LoadGift { .. } | C::LoadStoreRecommendations { .. } | C::LoadAppReviews { .. } => Look(Store),
-        C::LoadUserWishlist { steam_id } => Look(whose(steam_id)),
+        C::LoadWishlist | C::LoadCart | C::LoadDiscoveryQueue { .. } | C::LoadPointsBalance | C::LoadRewardApps | C::LoadGift { .. } | C::LoadStoreRecommendations { .. } | C::LoadAppReviews { .. } | C::LoadUserWishlist { .. } | C::LoadOwnedItems { .. } => Look(Store),
         C::OpenWebPage(page) | C::OpenWebView { page, .. } => feature_of_url(&page.url, me).map_or(Nothing, Act),
 
         C::SetNotifyPrefs(_) | C::SetEmailOptOut(_) | C::SignOutDevice { .. } | C::GiveUpGame { .. } => Act(Settings),

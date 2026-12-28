@@ -294,14 +294,20 @@ fn into(part: Feature) -> Vec<Command> {
     let them = ME + 5;
     let page = |url: &str| Command::OpenWebPage(crate::web_window::WebPage { url: url.into(), language: "english", code: "en", words: String::new() });
     match part {
-        Feature::Store => vec![Command::LoadCart, Command::WishlistAdd { app_id: 620 }, Command::LoadStoreRecommendations { language: String::new() }, page("https://store.steampowered.com/app/620")],
-        Feature::Community => vec![Command::WorkshopSubscribe { app_id: 620, file_id: 1 }, Command::LoadMyListings, Command::Hub(Hub::Vote { file_id: 1, up: true }), page("https://steamcommunity.com/market/")],
+        Feature::Store => vec![
+            Command::LoadCart, Command::WishlistAdd { app_id: 620 }, Command::LoadStoreRecommendations { language: String::new() }, Command::LoadUserWishlist { steam_id: them },
+            page("https://store.steampowered.com/app/620"), page("https://store.steampowered.com/legal/../app/620/"),
+        ],
+        Feature::Community => vec![
+            Command::WorkshopSubscribe { app_id: 620, file_id: 1 }, Command::LoadMyListings, Command::Hub(Hub::Vote { file_id: 1, up: true }), Command::Hub(Hub::News { app_id: 620, count: 1 }),
+            page("https://steamcommunity.com/market/"),
+        ],
         Feature::Profile => vec![Command::SaveProfilePrivacy(Default::default()), Command::LoadBadges { steam_id: ME, language: String::new(), order: Default::default(), page: 1 }, Command::PostComment { steam_id: ME, text: String::new() }],
         Feature::Friends => vec![
             Command::SendMessage { to: them, text: String::new() }, Command::LoadHistory { friend: them }, Command::SetPersonaState(Default::default()),
             Command::Voice(VoiceOp::CallFriend(them)), Command::LoadBadges { steam_id: them, language: String::new(), order: Default::default(), page: 1 }, Command::Hub(Hub::LeaveGroup { group: 1 }),
         ],
-        Feature::News => vec![Command::Hub(Hub::News { app_id: 620, count: 1 }), page("https://store.steampowered.com/news/app/620")],
+        Feature::News => vec![page("https://store.steampowered.com/news/app/620")],
         Feature::Trading => vec![Command::LoadTradeOfferUrl, page("https://steamcommunity.com/tradeoffer/1")],
         Feature::Settings => vec![Command::LoadDevices, Command::SignOutDevice { id: 1 }],
         Feature::Browser => vec![page("https://example.com/"), page("https://help.steampowered.com:x@example.com/")],
@@ -329,6 +335,40 @@ fn every_way_into_a_part_is_closed_with_it() {
     let mut opened = guard(&with_pin(message(), "1234"));
     opened.unlock(&pin("1234")).unwrap();
     assert!(Feature::ALL.into_iter().flat_map(into).all(|cmd| opened.refuses(&cmd, NOW).is_none()));
+}
+
+/// A page whose address is open must get what it asks for: it asks only once, and nobody
+/// is told that it was refused.
+#[test]
+fn a_page_gets_what_it_shows_when_its_own_part_is_open() {
+    use crate::hub::Request as Hub;
+    let (them, language) = (ME + 5, String::new);
+    let profile = |rest: &str| format!("https://steamcommunity.com/profiles/{them}{rest}");
+    let mine = |rest: &str| format!("https://steamcommunity.com/profiles/{ME}{rest}");
+    for (url, asks) in [
+        ("https://store.steampowered.com/wishlist/".into(), vec![Command::LoadWishlist, Command::LoadUserWishlist { steam_id: ME }]),
+        (format!("https://store.steampowered.com/wishlist/profiles/{them}/"), vec![Command::LoadUserWishlist { steam_id: them }]),
+        ("https://store.steampowered.com/points/shop/".into(), vec![Command::LoadPointsBalance, Command::LoadRewardApps, Command::LoadOwnedItems { apps: vec![620] }]),
+        ("https://steamcommunity.com/app/620/allnews/".into(), vec![Command::Hub(Hub::News { app_id: 620, count: 20 })]),
+        ("https://steamcommunity.com/stats/620/achievements/".into(), [ME, them].map(|steam_id| Command::Hub(Hub::Achievements { steam_id, app_id: 620, language: language() })).into()),
+        (profile("/"), vec![Command::LoadProfilePage { steam_id: them, language: language() }, Command::LoadShowcases { steam_id: them, language: language() }]),
+        (mine("/"), vec![Command::LoadProfilePage { steam_id: ME, language: language() }, Command::LoadGroups { steam_id: ME }]),
+        (profile("/games/"), vec![Command::LoadPlayerGames { steam_id: them, language: language() }]),
+        (mine("/games/"), vec![Command::LoadPlayerGames { steam_id: ME, language: language() }]),
+        (profile("/recommended/"), vec![Command::LoadReviews { steam_id: them, page: 1 }]),
+        (mine("/recommended/"), vec![Command::LoadReviews { steam_id: ME, page: 1 }]),
+        (profile("/inventory/"), vec![Command::LoadInventoryApps { steam_id: them }]),
+        (mine("/inventory/"), vec![Command::LoadInventoryApps { steam_id: ME }]),
+        ("https://steamcommunity.com/market/".into(), vec![Command::LoadMyListings]),
+    ] {
+        let part = feature_of_url(&url, ME).unwrap();
+        let open = guard(&ParentalSettings { enabled_features: Some(part.bit()), ..message() });
+        let closed = guard(&message());
+        for cmd in asks {
+            assert_eq!(open.refuses(&cmd, NOW), None, "{url}: {cmd:?} with {part:?} open");
+            assert!(closed.refuses(&cmd, NOW).is_none_or(|(_, tell)| !tell), "{cmd:?}");
+        }
+    }
 }
 
 /// All ways to start a game.
