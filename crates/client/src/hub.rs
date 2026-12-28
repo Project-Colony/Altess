@@ -428,7 +428,8 @@ fn user_files_url(steam_id: SteamId, kind: FileKind, language: &str) -> String {
         FileKind::Art => ("images", ""),
         FileKind::Videos => ("videos", ""),
         FileKind::Guides => ("myworkshopfiles", "&section=guides"),
-        FileKind::Items | FileKind::Collections => ("myworkshopfiles", ""),
+        FileKind::Collections => ("myworkshopfiles", "&section=collections"),
+        FileKind::Items => ("myworkshopfiles", ""),
     };
     let lang = if language.is_empty() { "english" } else { language };
     format!("{COMMUNITY}/profiles/{steam_id}/{path}/?l={lang}{section}")
@@ -1496,6 +1497,18 @@ mod tests {
         state.apply(&Event::Hub(Response::Voted { file_id: 1, up: true, result: Ok(()) }));
         assert_eq!(mark(&state, 1), Mark { subscribed: Some(false), vote: Some(true), reported: false });
         assert_eq!((mark(&state, 2).subscribed, mark(&state, 3).subscribed), (Some(true), None));
+    }
+
+    #[test]
+    fn a_failed_answer_leaves_the_subscriptions_that_are_known() {
+        let mut state = crate::State::default();
+        let mut answer = |result| {
+            state.apply(&Event::Subscriptions { app_id: 620, result });
+            (state.subscriptions.get(&620).map(Vec::len), state.subscription_errors.get(&620).cloned())
+        };
+        assert_eq!(answer(Err("busy".into())), (None, Some("busy".into())));
+        assert_eq!(answer(Ok(vec![Default::default()])), (Some(1), None));
+        assert_eq!(answer(Err("busy".into())), (Some(1), Some("busy".into())));
     }
 
     #[test]

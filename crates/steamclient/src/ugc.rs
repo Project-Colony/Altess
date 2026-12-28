@@ -8,7 +8,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::ifaces::{This, copy_out, put, slice, text};
-use crate::protocol::{Reply, Request, UgcItem, UgcQuery, UgcUpdate};
+use crate::protocol::{Reply, Request, UgcItem, UgcQuery, UgcSubscription, UgcUpdate};
 use crate::state::{Bytes, lock};
 use crate::vt::Fp;
 use std::collections::{HashMap, HashSet};
@@ -28,6 +28,7 @@ const GET_VOTE_RESULT: i32 = 3409;
 const START_PLAYTIME_RESULT: i32 = 3410;
 const STOP_PLAYTIME_RESULT: i32 = 3411;
 const DELETE_ITEM_RESULT: i32 = 3417;
+const SUBSCRIPTIONS_CHANGED: i32 = 3418;
 const SUBSCRIBE_RESULT: i32 = 1313;
 const UNSUBSCRIBE_RESULT: i32 = 1315;
 const FILE_SUBSCRIBED: i32 = 1321;
@@ -114,6 +115,10 @@ pub fn imp(name: &str) -> Option<Fp> {
         "UnsubscribeItem" => f!(unsubscribe),
         "GetNumSubscribedItems" => f!(count),
         "GetSubscribedItems" => f!(items),
+        "GetNumSubscribedItems021" => f!(count_all),
+        "GetSubscribedItems021" => f!(items_all),
+        "SetItemsDisabledLocally" => f!(set_disabled),
+        "SetSubscriptionsLoadOrder" => f!(set_load_order),
         "GetItemState" => f!(state),
         "GetItemInstallInfo" => f!(install_info),
         "GetItemDownloadInfo" => f!(download_info),
@@ -140,7 +145,7 @@ struct Ugc {
     next: u64,
     queries: HashMap<u64, (UgcQuery, Vec<UgcItem>)>,
     updates: HashMap<u64, UpdateState>,
-    subscribed: Option<Vec<u64>>,
+    subscribed: Option<Vec<UgcSubscription>>,
     /// Downloading now: item -> expected bytes.
     downloading: HashMap<u64, u64>,
     queued: HashSet<u64>,
@@ -708,14 +713,12 @@ fn subscription(id: u64, on: bool) -> u64 {
         let result = eresult(&r);
         if result == OK {
             if let Some(list) = u().subscribed.as_mut() {
-                list.retain(|x| *x != id);
+                list.retain(|x| x.id != id);
                 if on {
-                    list.push(id);
+                    list.push(UgcSubscription { id, ..Default::default() });
                 }
             }
-            let mut b = Bytes::new(16);
-            b.u64(0, id).u32(8, app_id());
-            lock().post(if on { FILE_SUBSCRIBED } else { FILE_UNSUBSCRIBED }, b.0);
+            post_subscription(id, on);
             // Steam downloads what you subscribe to.
             if on && !installed(id) {
                 start_download(id);
@@ -735,30 +738,85 @@ extern "C" fn unsubscribe(_t: This, id: u64) -> u64 {
     subscription(id, false)
 }
 
+/// RemoteStoragePublishedFile(Un)Subscribed_t: item, app.
+fn post_subscription(id: u64, on: bool) {
+    let mut b = Bytes::new(16);
+    b.u64(0, id).u32(8, app_id());
+    lock().post(if on { FILE_SUBSCRIBED } else { FILE_UNSUBSCRIBED }, b.0);
+}
+
 /// The subscriptions (loaded once; offline: what's installed).
-fn subscribed() -> Vec<u64> {
+fn subscribed() -> Vec<UgcSubscription> {
     if let Some(list) = u().subscribed.clone() {
         return list;
     }
-    let list = match crate::ipc::request(Request::UgcSubscribed) {
-        Some(Reply::UgcIds { ids }) => ids,
-        _ => installed_items(),
-    };
-    crate::log!("ugc: {} subscribed item(s)", list.len());
-    u().subscribed = Some(list.clone());
-    // Like Steam: subscribed items the game can't find yet get downloaded.
-    for id in list.iter().filter(|id| !installed(**id)) {
-        start_download(*id);
-    }
+    let list = load().unwrap_or_else(|| installed_items().into_iter().map(|id| UgcSubscription { id, ..Default::default() }).collect());
+    keep(list.clone());
     list
 }
 
-extern "C" fn count(_t: This) -> u32 {
-    subscribed().len() as u32
+/// A question about the subscriptions, to Altess.
+fn ask(req: Request) -> Option<Reply> {
+    #[cfg(test)]
+    if let Some(altess) = tests::ALTESS.with_borrow(|a| a.clone()) {
+        return altess(req);
+    }
+    crate::ipc::request(req)
 }
 
-extern "C" fn items(_t: This, out: *mut u64, max: u32) -> u32 {
-    let list = subscribed();
+fn load() -> Option<Vec<UgcSubscription>> {
+    match ask(Request::UgcSubscribed) {
+        Some(Reply::UgcSubscriptions { items }) => Some(items),
+        _ => None,
+    }
+}
+
+fn keep(list: Vec<UgcSubscription>) {
+    crate::log!("ugc: {} subscribed item(s), {} turned off", list.len(), list.iter().filter(|s| s.disabled).count());
+    u().subscribed = Some(list.clone());
+    // Like Steam: subscribed items the game can't find yet get downloaded.
+    for s in list.iter().filter(|s| !installed(s.id)) {
+        start_download(s.id);
+    }
+}
+
+/// The player changed the subscriptions, their order, or turned some off or on
+/// while the game runs. UserSubscribedItemsListChanged_t: app.
+pub fn subscriptions_changed() {
+    let before = u().subscribed.clone();
+    if let Some(before) = before
+        && let Some(now) = load()
+    {
+        keep(now.clone());
+        let missing = |from: &[UgcSubscription], to: &[UgcSubscription]| from.iter().map(|s| s.id).filter(|id| !to.iter().any(|s| s.id == *id)).collect::<Vec<_>>();
+        missing(&now, &before).into_iter().for_each(|id| post_subscription(id, true));
+        missing(&before, &now).into_iter().for_each(|id| post_subscription(id, false));
+    }
+    let mut b = Bytes::new(4);
+    b.u32(0, app_id());
+    lock().post(SUBSCRIPTIONS_CHANGED, b.0);
+}
+
+/// What a game gets: an item that is turned off counts as not subscribed,
+/// unless the game asks for `all` of them.
+fn listed(list: &[UgcSubscription], all: bool) -> Vec<u64> {
+    list.iter().filter(|s| all || !s.disabled).map(|s| s.id).collect()
+}
+
+extern "C" fn count(t: This) -> u32 {
+    count_all(t, false)
+}
+
+extern "C" fn count_all(_t: This, all: bool) -> u32 {
+    listed(&subscribed(), all).len() as u32
+}
+
+extern "C" fn items(t: This, out: *mut u64, max: u32) -> u32 {
+    items_all(t, out, max, false)
+}
+
+extern "C" fn items_all(_t: This, out: *mut u64, max: u32, all: bool) -> u32 {
+    let list = listed(&subscribed(), all);
     let n = list.len().min(max as usize);
     for (i, id) in list.iter().take(n).enumerate() {
         if !out.is_null() {
@@ -768,17 +826,69 @@ extern "C" fn items(_t: This, out: *mut u64, max: u32) -> u32 {
     n as u32
 }
 
+/// Items that the game names, as `ids` and `n` of a call.
+fn named(ids: *const u64, n: u32) -> Vec<u64> {
+    if ids.is_null() {
+        return Vec::new();
+    }
+    (0..n as usize).map(|i| unsafe { ids.add(i).read_unaligned() }).collect()
+}
+
+/// The game changes the list for the player. False when Altess can't keep it.
+fn save(list: Vec<UgcSubscription>) -> bool {
+    let kept = matches!(ask(Request::UgcSaveSubscriptions { items: list.clone() }), Some(Reply::Ok));
+    crate::log!("ugc: subscriptions changed by the game: {}", if kept { "kept" } else { "refused" });
+    if kept {
+        u().subscribed = Some(list);
+    }
+    kept
+}
+
+extern "C" fn set_disabled(_t: This, ids: *const u64, n: u32, disabled: bool) -> bool {
+    let mut list = subscribed();
+    turn(&mut list, &named(ids, n), disabled);
+    save(list)
+}
+
+fn turn(list: &mut [UgcSubscription], ids: &[u64], disabled: bool) {
+    let ids: HashSet<u64> = ids.iter().copied().collect();
+    list.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.disabled = disabled);
+}
+
+extern "C" fn set_load_order(_t: This, ids: *const u64, n: u32) -> bool {
+    let mut list = subscribed();
+    put_in_order(&mut list, &named(ids, n));
+    save(list)
+}
+
+/// Items that are not in `ids` come after them, the oldest subscription first.
+fn put_in_order(list: &mut [UgcSubscription], ids: &[u64]) {
+    let mut place = HashMap::new();
+    for (i, id) in ids.iter().enumerate() {
+        place.entry(*id).or_insert(i);
+    }
+    list.sort_by_key(|s| (place.get(&s.id).copied().unwrap_or(usize::MAX), s.since));
+    // The order is a choice from now on, also for items without a time.
+    list.iter_mut().for_each(|s| s.since = s.since.max(1));
+}
+
 /// EItemState: 1 subscribed, 2 legacy, 4 installed, 16 downloading, 32
-/// download pending.
+/// download pending, 64 turned off here. The SDK's header says that such an item
+/// "shouldn't be considered subscribed", so it doesn't have the 1: a game that
+/// doesn't know the 64 leaves it out as well.
 extern "C" fn state(_t: This, id: u64) -> u32 {
-    let sub = subscribed().contains(&id);
+    let sub = match subscribed().iter().find(|s| s.id == id) {
+        Some(s) if s.disabled => 64,
+        Some(_) => 1,
+        None => 0,
+    };
     let (downloading, pending) = {
         let u = u();
         (u.downloading.contains_key(&id), u.queued.contains(&id))
     };
     let installed = installed(id);
     let legacy = installed && legacy_file(id).is_some();
-    (sub as u32) | if legacy { 2 } else { 0 } | if installed { 4 } else { 0 } | if downloading { 16 } else { 0 } | if pending && !downloading { 32 } else { 0 }
+    sub | if legacy { 2 } else { 0 } | if installed { 4 } else { 0 } | if downloading { 16 } else { 0 } | if pending && !downloading { 32 } else { 0 }
 }
 
 // ---------------------------------------------------------------- content
@@ -990,6 +1100,87 @@ mod tests {
         std::fs::write(content.join("42/22_legacy.bin"), b"zip").unwrap();
         assert_eq!(legacy_file_of(&content, 42), Some(content.join("42/22_legacy.bin")));
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_game_gets_the_items_that_are_on_in_their_order() {
+        let sub = |id, since, disabled| UgcSubscription { id, since, disabled };
+        let mut list = vec![sub(1, 40, false), sub(2, 30, true), sub(3, 20, false), sub(4, 10, false)];
+        assert_eq!((listed(&list, false), listed(&list, true)), (vec![1, 3, 4], vec![1, 2, 3, 4]));
+        turn(&mut list, &[2, 3, 99], true);
+        assert_eq!(listed(&list, false), [1, 4]);
+        turn(&mut list, &[3], false);
+        // A part of them, one twice and one that the player doesn't have.
+        put_in_order(&mut list, &[3, 77, 1, 3]);
+        assert_eq!(listed(&list, true), [3, 1, 4, 2]);
+        assert_eq!(listed(&list, false), [3, 1, 4]);
+        put_in_order(&mut list, &[]);
+        assert_eq!(listed(&list, true), [4, 3, 2, 1]);
+        let mut found = vec![sub(1, 0, false), sub(2, 0, true)];
+        put_in_order(&mut found, &[2, 1]);
+        assert_eq!(found, [sub(2, 1, true), sub(1, 1, false)], "a time of 0 would say that nobody chose the place");
+    }
+
+    type Altess = std::rc::Rc<dyn Fn(Request) -> Option<Reply>>;
+    thread_local! {
+        /// What answers in the place of Altess, for the test of this thread.
+        pub(super) static ALTESS: std::cell::RefCell<Option<Altess>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[test]
+    fn the_calls_of_a_game_reach_altess_and_back() {
+        use std::rc::Rc;
+        let sub = |id, since, disabled| UgcSubscription { id, since, disabled };
+        // The list as Altess has it, and whether it can be written.
+        let kept = Rc::new(std::cell::RefCell::new((vec![sub(1, 40, false), sub(2, 30, true), sub(3, 20, false)], true)));
+        let altess = kept.clone();
+        ALTESS.set(Some(Rc::new(move |req| match req {
+            Request::UgcSubscribed => Some(Reply::UgcSubscriptions { items: altess.borrow().0.clone() }),
+            Request::UgcSaveSubscriptions { .. } if !altess.borrow().1 => Some(Reply::Err { message: "Steam runs".into() }),
+            Request::UgcSaveSubscriptions { items } => {
+                altess.borrow_mut().0 = items;
+                Some(Reply::Ok)
+            }
+            _ => None,
+        })));
+        u().subscribed = None;
+        let this = std::ptr::null_mut();
+        let get = |all: bool| {
+            let mut out = [0u64; 9];
+            let n = if all { items_all(this, out.as_mut_ptr(), 9, true) } else { items(this, out.as_mut_ptr(), 9) };
+            assert_eq!(n, if all { count_all(this, true) } else { count(this) });
+            out[..n as usize].to_vec()
+        };
+        assert_eq!((get(false), get(true)), (vec![1, 3], vec![1, 2, 3]));
+        assert_eq!((state(this, 1) & 65, state(this, 2) & 65, state(this, 9) & 65), (1, 64, 0));
+        // Fewer places than items, and none.
+        let mut two = [0u64; 2];
+        assert_eq!((items_all(this, two.as_mut_ptr(), 2, true), two), (2, [1, 2]));
+        assert_eq!(items_all(this, std::ptr::null_mut(), 9, true), 3);
+
+        assert!(set_disabled(this, [1u64, 9].as_ptr(), 2, true) && set_disabled(this, [2u64].as_ptr(), 1, false));
+        assert!(set_load_order(this, [3u64, 1].as_ptr(), 2));
+        assert_eq!(kept.borrow().0, [sub(3, 20, false), sub(1, 40, true), sub(2, 30, false)]);
+        assert_eq!(get(true), [3, 1, 2]);
+        // A list that Altess can't write now: the call says so, and nothing changes.
+        kept.borrow_mut().1 = false;
+        assert!(!set_disabled(this, [3u64].as_ptr(), 1, true) && !set_load_order(this, [2u64].as_ptr(), 1));
+        assert_eq!(get(true), [3, 1, 2]);
+        assert!(!set_disabled(this, std::ptr::null(), 5, true));
+
+        // The player changes the list beside the game: one item came, one went, one is off.
+        kept.borrow_mut().0 = vec![sub(4, 50, false), sub(2, 30, true), sub(3, 20, false)];
+        subscriptions_changed();
+        assert_eq!((get(false), get(true)), (vec![4, 3], vec![4, 2, 3]));
+        let posted = |kind: i32| lock().queue.iter().filter(|c| c.0 == kind).map(|c| c.1.clone()).collect::<Vec<_>>();
+        let items = |kind| posted(kind).iter().map(|d| u64::from_le_bytes(d[..8].try_into().unwrap())).collect::<Vec<_>>();
+        assert_eq!((items(FILE_SUBSCRIBED), items(FILE_UNSUBSCRIBED), posted(SUBSCRIPTIONS_CHANGED)), (vec![4], vec![1], vec![vec![0; 4]]));
+        // Altess has gone: the list stays as it was.
+        ALTESS.set(Some(Rc::new(|_| None)));
+        subscriptions_changed();
+        assert_eq!(get(true), [4, 2, 3]);
+        ALTESS.set(None);
+        u().subscribed = None;
     }
 
     #[test]

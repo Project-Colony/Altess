@@ -245,6 +245,12 @@ pub struct State {
     pub guard_error: Option<String>,
     /// Community pages loaded so far (Workshop items, guides, discussions).
     pub hub: crate::hub::Cache,
+    /// The Workshop items that the account subscribes to, for the games whose list was asked for.
+    pub subscriptions: HashMap<AppId, Vec<crate::workshop::Subscribed>>,
+    /// Why Steam didn't send the list of a game the last time. The one that came before stays.
+    pub subscription_errors: HashMap<AppId, String>,
+    /// How often subscriptions have changed. A list that was asked for before is out of date.
+    pub subscription_changes: u32,
     /// The Workshop, the Market and Steam's forums, as far as they were opened.
     pub web_pages: crate::web_pages::Cache,
     /// Online, offline mode, or reconnecting.
@@ -1083,13 +1089,24 @@ impl State {
                     self.launching = None;
                 }
             }
-            Event::WorkshopSubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], true),
-            Event::WorkshopUnsubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], false),
+            Event::WorkshopSubscribed { file_id, result: Ok(()) } => {
+                self.hub.subscribe(&[*file_id], true);
+                self.subscription_changes += 1;
+            }
             Event::WorkshopChanged { on, off } => {
                 self.hub.subscribe(on, true);
                 self.hub.subscribe(off, false);
+                for list in self.subscriptions.values_mut() {
+                    list.retain(|s| !off.contains(&s.entry.id));
+                }
             }
-            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } | Event::WorkshopChangeDone { .. } => {}
+            Event::WorkshopChangeDone { .. } => self.subscription_changes += 1,
+            Event::Subscriptions { app_id, result: Ok(list) } => {
+                self.subscription_errors.remove(app_id);
+                self.subscriptions.insert(*app_id, list.clone());
+            }
+            Event::Subscriptions { app_id, result: Err(e) } => _ = self.subscription_errors.insert(*app_id, e.clone()),
+            Event::KeyActivated(_) => {}
             Event::WorkshopResults { .. } | Event::WorkshopSubscribed { .. } | Event::WorkshopSync { .. } | Event::FreeLicense { .. } => {}
             Event::Download(d) if self.hides(d.app_id) => {}
             Event::Download(d) => {

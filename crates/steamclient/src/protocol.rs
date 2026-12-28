@@ -85,8 +85,12 @@ pub enum Request {
     Http { method: i32, url: String, headers: Vec<(String, String)>, params: Vec<(String, String)>, body: Option<(String, Vec<u8>)>, timeout_ms: u32 },
     /// A Workshop query (ISteamUGC): answered with [`Reply::UgcResults`].
     UgcQuery(Box<UgcQuery>),
-    /// The player's subscribed Workshop items for this game.
+    /// The player's subscribed Workshop items for this game: answered with
+    /// [`Reply::UgcSubscriptions`].
     UgcSubscribed,
+    /// All subscriptions again, after the game has turned some off or on or
+    /// has put them in another order.
+    UgcSaveSubscriptions { items: Vec<UgcSubscription> },
     /// Subscribe (or unsubscribe) the player; `list` 1 subscriptions, 2 favorites.
     UgcSubscribe { id: u64, list: u32, on: bool },
     UgcVote { id: u64, up: bool },
@@ -277,6 +281,18 @@ pub struct UgcUpdate {
     pub add_kv_tags: Vec<(String, String)>,
 }
 
+/// A Workshop item that the player subscribes to. A list of them is in the
+/// order in which the game loads them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UgcSubscription {
+    pub id: u64,
+    /// Unix seconds, 0 when it isn't known, 1 when only its place is known
+    /// (`local::subscriptions::PLACED`).
+    pub since: u32,
+    /// Turned off on this computer.
+    pub disabled: bool,
+}
+
 /// One Workshop item, everything SteamUGCDetails_t and the query getters return.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UgcItem {
@@ -379,6 +395,9 @@ pub enum GameEvent {
     /// Something about a friend changed while the game runs
     /// (PersonaStateChange_t).
     FriendChanged(Friend),
+    /// The player subscribed to Workshop items or left some, turned some off
+    /// or on, or changed their order (UserSubscribedItemsListChanged_t).
+    SubscriptionsChanged,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -400,7 +419,7 @@ pub enum Reply {
     LobbyList { lobbies: Vec<Lobby> },
     Result { eresult: i32 },
     UgcResults { eresult: i32, total: u32, items: Vec<UgcItem>, cursor: String },
-    UgcIds { ids: Vec<u64> },
+    UgcSubscriptions { items: Vec<UgcSubscription> },
     UgcVote { eresult: i32, up: bool, down: bool, skipped: bool },
     UgcCreated { eresult: i32, id: u64, needs_agreement: bool },
     UgcUpdated { eresult: i32, id: u64, needs_agreement: bool },

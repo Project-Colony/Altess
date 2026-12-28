@@ -1851,7 +1851,7 @@ fn official_steam_open() -> bool {
 /// Something runs that keeps Steam's files in memory and writes them back: the
 /// official client or the headless host. A client in a sandbox (Flatpak) leaves
 /// its pid file in a home of its own, so the names of the processes count too.
-pub(crate) fn steam_or_host_running() -> bool {
+pub fn steam_or_host_running() -> bool {
     #[cfg(windows)]
     return steam_settings_locked().is_some();
     #[cfg(not(windows))]

@@ -526,7 +526,7 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         C::Screenshots(_) => Look(Profile),
 
         C::SellItem { .. } | C::CancelListing { .. } | C::CancelBuyOrder { .. } | C::PostReview { .. } | C::DeleteReview { .. } | C::VoteReview { .. } => Act(Community),
-        C::WorkshopSubscribe { .. } | C::UnsubscribeWorkshop { .. } | C::WorkshopChange { .. } => Act(Community),
+        C::WorkshopSubscribe { .. } | C::WorkshopChange { .. } => Act(Community),
         C::MarketPrice { .. } | C::MarketPrices { .. } | C::LoadMyListings | C::WatchBroadcast(Some(_)) | C::WorkshopQuery { .. } | C::LoadWorkshopTags { .. } | C::LoadMyReview { .. } | C::WebPage(_) => Look(Community),
         C::Hub(req) => match req {
             // Pages of the community, by Steam's list too.
@@ -635,6 +635,9 @@ fn need(cmd: &Command, me: SteamId) -> Need {
         | C::RestoreGame { .. }
         | C::CancelRestore
         | C::SyncWorkshop { .. }
+        // Items that the account has already, on and off for this computer.
+        | C::LoadSubscriptions { .. }
+        | C::SubscriptionsSaved { .. }
         | C::InspectInputConfig { .. }
         | C::QueryControllerLayouts { .. }
         | C::DownloadControllerLayout { .. }

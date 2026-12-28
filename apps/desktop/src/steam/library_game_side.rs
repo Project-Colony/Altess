@@ -10,6 +10,8 @@ use client::game_page::PlayTime;
 pub(super) struct State {
     /// Games whose review was asked for.
     pub(super) asked: BTreeSet<AppId>,
+    /// Games whose Workshop items were asked for, and how many changes there had been then.
+    workshop: BTreeSet<(AppId, u32)>,
     /// The game whose note is being written.
     writing: Option<AppId>,
     /// Long groups of friends that were opened.
@@ -334,17 +336,30 @@ impl Library {
     }
 
     fn steam_workshop(&mut self, ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
-        let items = game.installed.as_ref().map(|g| local::manage::workshop_items(g).len()).unwrap_or(0);
-        if items == 0 && !game.category(&[30]) {
+        let here = game.installed.as_ref().map(local::manage::workshop_items).unwrap_or_default();
+        if here.is_empty() && !game.category(&[30]) {
             return;
         }
+        let state = ctx.state;
+        if state.online() && self.steam.game.side.workshop.insert((game.id, state.subscription_changes)) {
+            ctx.send(Command::LoadSubscriptions { app_id: game.id, language: i18n::language().steam_name().into() });
+        }
+        // As many as the page behind the link has.
+        let known = state.subscriptions.get(&game.id);
+        let items = match known {
+            Some(known) => known.iter().filter(|s| !s.by_game).count(),
+            None => {
+                let list = local::subscriptions::load(&ctx.local.steam_root, model::account_id(state.steam_id), game.id);
+                local::subscriptions::with_installed(list, here.iter().map(|i| i.id)).len()
+            }
+        };
         let text = match items {
+            0 if known.is_none() && state.online() && !state.subscription_errors.contains_key(&game.id) => t!("Loading…").to_owned(),
             0 => t!("You have no Workshop subscriptions.").to_owned(),
             1 => t!("You have {n} Workshop subscription.", n = 1),
             n => t!("You have {n} Workshop subscriptions.", n = n),
         };
-        let mine = if game.installed.is_some() { t!("View My Subscriptions") } else { "" };
-        match boxed(ui, t!("Steam Workshop|steam"), Links { left: mine, right: t!("Visit this Workshop") }, |ui| words(ui, &text, LINK)) {
+        match boxed(ui, t!("Steam Workshop|steam"), Links { left: t!("View My Subscriptions"), right: t!("Visit this Workshop") }, |ui| words(ui, &text, LINK)) {
             Some(Clicked::Left) => self.props = Some(props::Props { app: game.id, tab: props::PropTab::Workshop, ..Default::default() }),
             Some(Clicked::Right) => ctx.navigate("workshop", Some(game.id.to_string())),
             None => {}
@@ -806,6 +821,27 @@ mod tests {
         let words: Vec<String> = texts(&bench.frame(vec![]).1).into_iter().map(|t| t.0).collect();
         assert_eq!(words.iter().filter(|w| *w == "4.5 hrs played recently").count(), 7);
         assert!(words.iter().any(|w| w == "Show Less"));
+    }
+
+    #[test]
+    fn the_box_of_the_workshop_counts_what_the_account_has() {
+        let mut bench = Bench::new(false);
+        let mut words = |bench: &mut Bench| -> (Vec<String>, Vec<String>) {
+            let sent = bench.frame(vec![]).0.into_iter().filter(|c| c.starts_with("LoadSubscriptions")).collect();
+            (sent, texts(&bench.frame(vec![]).1).into_iter().map(|t| t.0).filter(|t| t.contains("Workshop subscription") || t.contains("My Subscriptions") || t == "Loading…").collect())
+        };
+        assert_eq!(words(&mut bench), (vec![], vec![]), "a game without a Workshop");
+        bench.state.apps.as_mut().unwrap().get_mut(&620).unwrap().categories = vec![30];
+        let (sent, there) = words(&mut bench);
+        assert_eq!((sent.len(), there), (1, vec!["Loading…".to_owned(), "View My Subscriptions".into()]));
+        // One of the three belongs to the game itself, and Steam's list leaves it out.
+        let item = |id, by_game| client::workshop::Subscribed { entry: client::hub::FileEntry { id, ..Default::default() }, by_game, ..Default::default() };
+        bench.apply(client::Event::Subscriptions { app_id: 620, result: Ok(vec![item(1, false), item(2, false), item(3, true)]) });
+        assert_eq!(words(&mut bench), (vec![], vec!["You have 2 Workshop subscriptions.".into(), "View My Subscriptions".into()]));
+        bench.apply(client::Event::WorkshopChanged { on: vec![], off: vec![1] });
+        bench.apply(client::Event::WorkshopChangeDone { on: 0, off: 1, failed: 0, why: String::new() });
+        let (sent, there) = words(&mut bench);
+        assert_eq!((sent.len(), there[0].as_str()), (1, "You have 1 Workshop subscription."), "it asks again after a change");
     }
 
     /// Gives the extension of the screenshots what the client found on the disk.

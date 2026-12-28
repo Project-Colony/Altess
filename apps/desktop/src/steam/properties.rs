@@ -16,6 +16,9 @@ use local::manage::WorkshopItem;
 use std::collections::{HashMap, HashSet};
 use ui::steam_style::{self as s, List, Look, hex};
 
+#[path = "properties_workshop.rs"]
+mod workshop;
+
 /// Size of the window at first, and the smallest one.
 const SIZE: [f32; 2] = [842.0, 601.0];
 const SQUARE: CornerRadius = CornerRadius::ZERO;
@@ -26,7 +29,6 @@ const LABEL: Color32 = hex(0xdfe3e6);
 const SOFT: Color32 = hex(0xb8bcbf);
 /// A line of a table of DLC, with a picture of 90 x 42.
 const DLC_ROW: f32 = 58.0;
-const ITEM_ROW: f32 = 80.0;
 
 /// What this window remembers between frames. It is a part of [`Props`], so it
 /// is new for each game.
@@ -47,6 +49,7 @@ pub(in crate::builtin::library) struct State {
     checked: bool,
     /// The files that leave the cloud when the question is answered, and what they are called in it.
     delete_saves: Option<(Vec<String>, String)>,
+    workshop: workshop::State,
 }
 
 /// What the table of DLC is sorted by.
@@ -315,15 +318,15 @@ fn at<R>(ui: &mut Ui, id: &str, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R
     add(&mut ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect)))
 }
 
-/// The check box of a row. True when it was clicked.
-fn tick(ui: &Ui, id: AppId, center: Pos2, on: bool, name: &str, enabled: bool) -> bool {
+/// The check box of a row.
+fn tick(ui: &Ui, id: u64, center: Pos2, on: bool, name: &str, enabled: bool) -> Response {
     let spot = Rect::from_center_size(center, Vec2::splat(22.0));
     let resp = ui.interact(spot, ui.scope_id().with(("tick", id)), if enabled { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, on, name));
     let k = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.18);
     s::check_mark(ui.painter(), spot, k, resp.hovered(), enabled);
     s::focus(ui, &resp, spot, 2.0);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A title in the first row of a table. `up`: the table is sorted by it.
@@ -435,7 +438,7 @@ impl Library {
         let Some(props) = &mut self.props else { return true };
         let since = *props.steam.since.get_or_insert_with(|| ui.input(|i| i.time).to_bits());
         let ui = &mut ui.new_child(UiBuilder::new().id_salt(since).max_rect(ui.max_rect()));
-        let asking = props.storage_dialog.is_some() || props.ws_confirm || props.steam.delete_saves.is_some();
+        let asking = props.storage_dialog.is_some() || props.steam.delete_saves.is_some() || props.steam.workshop.busy();
         let leave = !asking && !props.steam.typing && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         // A page that was asked for may not be there: a game without DLC, for example.
@@ -1113,7 +1116,7 @@ impl Library {
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut inner, DLC_ROW, list.len(), |ui, rows| {
             for d in &list[rows] {
                 let (row, _) = ui.allocate_exact_size(vec2(body.width(), DLC_ROW), Sense::hover());
-                if tick(ui, d.id, pos2((xs[0] + xs[1]) / 2.0, row.center().y), d.on, &d.name, !held) {
+                if tick(ui, d.id.into(), pos2((xs[0] + xs[1]) / 2.0, row.center().y), d.on, &d.name, !held).clicked() {
                     ticked = Some((d.id, !d.on, d.content));
                 }
                 if dlc_name(ui, row.with_min_x(xs[1]).with_max_x(xs[2]), game.id, d.id, &d.name, d.pictured) {
@@ -1138,127 +1141,6 @@ impl Library {
             if content {
                 self.steam_apply(ctx, game, before);
             }
-        }
-    }
-
-    // ---------- workshop ----------
-
-    fn steam_subscriptions(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game) {
-        let items = game.installed.as_ref().map(local::manage::workshop_items).unwrap_or_default();
-        let known = if items.is_empty() { Vec::new() } else { self.workshop_details(&items) };
-        let title = |id: u64| known.iter().find(|r| r.id == id).map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("#{id}"));
-        let Some(props) = &mut self.props else { return };
-        let app = game.id;
-        let mut go = None;
-
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            // A `card_button` has a frame, which does not go to the next line.
-            let button = |ui: &mut Ui, label: &str| s::button_sized(ui, label, Look::Card, 34.0, 13.0, 0.0);
-            let room = ui.available_width() - 28.0;
-            let (mut name, mut label) = (game.name.clone(), t!("Visit the {game} Workshop", game = game.name));
-            while ui.painter().layout_no_wrap(label.clone(), w::font(13.0), LABEL).size().x > room && name.pop().is_some() {
-                label = t!("Visit the {game} Workshop", game = format!("{}…", name.trim_end()));
-            }
-            if button(ui, &label).clicked() {
-                go = Some(("workshop", app.to_string()));
-            }
-            let help = t!("Downloads every item you subscribe to that's missing or out of date. This also happens before the game starts.");
-            if game.installed.is_some() && button(ui, t!("Download subscribed items")).on_hover_text(help).clicked() {
-                ctx.send(Command::SyncWorkshop { app_id: app });
-            }
-            if !items.is_empty() && button(ui, if props.ws_selecting { t!("Done") } else { t!("Select") }).clicked() {
-                props.ws_selecting = !props.ws_selecting;
-                props.ws_selected.clear();
-            }
-        });
-        ui.add_space(10.0);
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-        let p = ui.painter().clone();
-        let label = |x: f32, text: &str| s::line(&p, pos2(x, row.center().y), Align::Min, text, w::font(14.0), s::TEXT_DIM).right() + 12.0;
-        let left = label(row.left(), t!("Filter:"));
-        let field = Rect::from_min_size(pos2(left, row.top()), vec2((row.center().x - 8.0 - left).min(296.0), 36.0));
-        at(ui, "search", field, |ui| s::search(ui, &mut props.ws_search, t!("All|workshop"), field.width(), 36.0));
-        let left = label(row.center().x, t!("Sort By:"));
-        let mut side = ui.new_child(UiBuilder::new().id_salt("order").max_rect(row.with_min_x(left).translate(vec2(0.0, 1.0))));
-        s::choose(&mut side, &mut props.ws_sort, &[(WsSort::Name, t!("Name")), (WsSort::Updated, t!("Last Updated|workshop")), (WsSort::Size, t!("Size"))]);
-
-        let q = props.ws_search.trim().to_lowercase();
-        let mut shown: Vec<(&WorkshopItem, String)> = items.iter().map(|i| (i, title(i.id))).filter(|(i, name)| model::contains_ignore_case(name, &q) || i.id.to_string().contains(&q)).collect();
-        match props.ws_sort {
-            WsSort::Updated => shown.sort_by_key(|i| std::cmp::Reverse(i.0.updated)),
-            WsSort::Name => shown.sort_by(|a, b| model::cmp_ignore_case(&a.1, &b.1)),
-            WsSort::Size => shown.sort_by_key(|i| std::cmp::Reverse(i.0.size)),
-        }
-        if props.ws_selecting {
-            ui.add_space(8.0);
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 38.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let mut all = !shown.is_empty() && shown.iter().all(|i| props.ws_selected.contains(&i.0.id));
-                if s::check(ui, &mut all, t!("Select all")).changed() {
-                    props.ws_selected = if all { shown.iter().map(|i| i.0.id).collect() } else { Default::default() };
-                }
-                let picked = items.iter().filter(|i| props.ws_selected.contains(&i.id));
-                let (n, size) = picked.fold((0, 0), |(n, size), i| (n + 1, size + i.size));
-                ui.add_enabled_ui(n > 0, |ui| props.ws_confirm |= s::card_button(ui, &t!("Unsubscribe selected ({n})", n = n)).clicked());
-                ui.label(w::text(ui::bytes_short(size, 2), 13.0, s::TEXT_DIM));
-            });
-        }
-        ui.add_space(20.0);
-
-        let mut removed = Vec::new();
-        let page = ui.available_rect_before_wrap();
-        let table = page.with_max_y(page.bottom() - 24.0);
-        if shown.is_empty() {
-            let text = if game.installed.is_none() {
-                t!("This game isn't installed.")
-            } else if items.is_empty() {
-                t!("You're not subscribed to any Workshop items for this game.")
-            } else {
-                t!("No items match your search.")
-            };
-            s::text(ui, text, 13.0, 18.0, s::TEXT_DIM);
-        } else {
-            let table = table.with_max_y(table.bottom().min(table.top() + ITEM_ROW * shown.len() as f32 + 2.0));
-            let mut inner = ui.new_child(UiBuilder::new().id_salt("items").max_rect(table.shrink(1.0)));
-            inner.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut inner, ITEM_ROW, shown.len(), |ui, rows| {
-                for (item, name) in &shown[rows] {
-                    let picture = known.iter().find(|r| r.id == item.id).and_then(|r| r.preview.as_deref());
-                    let picked = props.ws_selecting.then(|| props.ws_selected.contains(&item.id));
-                    match workshop_row(ui, item, name, picture, picked) {
-                        Some(ItemAct::Pick) if picked == Some(true) => _ = props.ws_selected.remove(&item.id),
-                        Some(ItemAct::Pick) => _ = props.ws_selected.insert(item.id),
-                        Some(ItemAct::Open) => go = Some(("workshop_item", item.id.to_string())),
-                        Some(ItemAct::Remove) => removed.push((*item).clone()),
-                        None => {}
-                    }
-                }
-            });
-            p.rect_stroke(table, SQUARE, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-        }
-
-        if props.ws_confirm {
-            let n = props.ws_selected.len();
-            let modal = w::modal(ui.ctx(), Id::unique("steam-unsubscribe")).show(ui.ctx(), |ui| {
-                ui.set_width(s::dialog_width(ui.ctx(), 480.0));
-                s::dialog_title(ui, &t!("Unsubscribe from {n} items?", n = n), true);
-                s::dialog_text(ui, t!("They'll be removed from this game and their files deleted. You can subscribe again later from the Workshop."));
-                s::dialog_buttons(ui, &[(t!("Unsubscribe"), Look::Red, true), (t!("Cancel"), Look::Grey, true)])
-            });
-            if modal.inner == Some(0) {
-                removed.extend(items.iter().filter(|i| props.ws_selected.contains(&i.id)).cloned());
-                (props.ws_selecting, props.ws_selected) = (false, Default::default());
-            }
-            props.ws_confirm = modal.inner.is_none() && !modal.should_close();
-        }
-        for item in &removed {
-            ctx.send(Command::UnsubscribeWorkshop { app_id: app, file_id: item.id });
-            let _ = local::manage::delete_workshop_files(item);
-        }
-        if let Some((page, arg)) = go {
-            self.steam_go(ctx, page, arg);
         }
     }
 
@@ -1342,7 +1224,7 @@ impl Library {
             dlc.sort_by(|a, b| of(b).cmp(&of(a)).then_with(|| model::cmp_ignore_case(&a.name, &b.name)));
             for d in dlc {
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), DLC_ROW), Sense::hover());
-                if tick(ui, d.app_id, pos2(line.left() + 31.0, line.center().y), of(d), &d.name, true) {
+                if tick(ui, d.app_id.into(), pos2(line.left() + 31.0, line.center().y), of(d), &d.name, true).clicked() {
                     ctx.send(Command::SetAppsPrivate { app_ids: vec![d.app_id], private: !of(d) });
                 }
                 if dlc_name(ui, line.with_min_x(line.left() + 54.0), app, d.app_id, &d.name, d.store_assets) {
@@ -1516,67 +1398,6 @@ fn dlc_name(ui: &mut Ui, rect: Rect, game: AppId, id: AppId, name: &str, picture
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// What a row of the workshop asks for.
-enum ItemAct {
-    Pick,
-    Open,
-    Remove,
-}
-
-/// An item of the workshop. `picked`: whether it has its tick, while several are chosen.
-fn workshop_row(ui: &mut Ui, item: &WorkshopItem, name: &str, picture: Option<&str>, picked: Option<bool>) -> Option<ItemAct> {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ITEM_ROW), Sense::hover());
-    let resp = ui.interact(row, ui.scope_id().with(("item", item.id)), Sense::click());
-    match picked {
-        Some(on) => resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name)),
-        None => resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, name)),
-    }
-    let mut act = None;
-    if resp.clicked() {
-        act = Some(if picked.is_some() { ItemAct::Pick } else { ItemAct::Open });
-    }
-    ui.painter().rect_filled(row, SQUARE, if resp.hovered() { hex(0x2c303a) } else { s::CARD });
-    let mut left = row.left() + 8.0;
-    if let Some(on) = picked {
-        let spot = Rect::from_center_size(pos2(left + 11.0, row.center().y), Vec2::splat(22.0));
-        s::check_mark(ui.painter(), spot, if on { 1.0 } else { 0.0 }, resp.hovered(), true);
-        left = spot.right() + 8.0;
-    }
-    let place = Rect::from_min_size(pos2(left, row.center().y - 24.0), Vec2::splat(48.0));
-    ui.painter().rect_filled(place, SQUARE, Color32::BLACK);
-    if let Some(url) = picture {
-        w::paint_cover(ui, place, url, SQUARE);
-    }
-    let mut right = row.right() - 12.0;
-    if picked.is_none() {
-        let spot = Rect::from_center_size(pos2(right - 18.0, row.center().y), Vec2::splat(36.0));
-        let off = ui.interact(spot, resp.id.with("off"), Sense::click());
-        off.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Unsubscribe")));
-        ui.painter().rect_filled(spot, 2.0, if off.hovered() { hex(0x464d58) } else { sunken() });
-        glyphs::paint(ui, spot.shrink(11.0), glyphs::CLOSE, LABEL);
-        s::focus(ui, &off, spot, 2.0);
-        if off.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("Unsubscribe")).clicked() {
-            act = Some(ItemAct::Remove);
-        }
-        right = spot.left() - 12.0;
-    }
-    let grey = hex(0x969696);
-    let when = t!("Last Updated: {day}", day = ui::date(item.updated));
-    let end = s::line(ui.painter(), pos2(right, row.center().y), Align::Max, &when, w::font(12.0), grey).left();
-    let left = place.right() + 7.0;
-    let title = s::cut(ui.painter(), name, w::font_medium(13.0), LABEL, end - 12.0 - left);
-    s::galley(ui.painter(), pos2(left, row.center().y - 9.5), Align::Min, title, LABEL);
-    s::line(ui.painter(), pos2(left, row.center().y + 10.5), Align::Min, &t!("Size: {size}", size = ui::bytes_short(item.size, 2)), w::font(12.0), grey);
-    s::focus(ui, &resp, row.shrink(2.0), 2.0);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).context_menu(|ui| {
-        if s::menu_item(ui, t!("Open folder")).clicked() {
-            local::open_folder(&item.folder);
-            ui.close();
-        }
-    });
-    act
-}
-
 /// Which Proton runs the game.
 #[cfg(not(windows))]
 fn compatibility(ui: &mut Ui, game: &Game) {
@@ -1605,26 +1426,26 @@ mod tests {
     use super::*;
     use egui::{Event, PointerButton, RawInput};
 
-    const APP: AppId = 7;
+    pub(super) const APP: AppId = 7;
     const PACK: AppId = 71;
     const EXTRA: AppId = 72;
     /// Another game with the same pages.
     const OTHER: AppId = 8;
 
     /// The window of a game, as it paints in a viewport of its own.
-    struct Bench {
-        egui: egui::Context,
+    pub(super) struct Bench {
+        pub(super) egui: egui::Context,
         theme: Theme,
-        state: client::State,
-        local: local::LocalState,
-        library: Library,
-        size: Vec2,
+        pub(super) state: client::State,
+        pub(super) local: local::LocalState,
+        pub(super) library: Library,
+        pub(super) size: Vec2,
         time: f64,
-        sent: Vec<Command>,
-        went: Vec<String>,
-        shapes: Vec<egui::epaint::ClippedShape>,
+        pub(super) sent: Vec<Command>,
+        pub(super) went: Vec<String>,
+        pub(super) shapes: Vec<egui::epaint::ClippedShape>,
         /// Escape has closed it.
-        left: bool,
+        pub(super) left: bool,
         /// A library folder with files, which goes with the bench.
         folder: Option<std::path::PathBuf>,
     }
@@ -1638,7 +1459,7 @@ mod tests {
     }
 
     impl Bench {
-        fn new(tab: PropTab) -> Self {
+        pub(super) fn new(tab: PropTab) -> Self {
             let egui = egui::Context::default();
             egui_extras::install_image_loaders(&egui);
             ui::install_fonts(&egui);
@@ -1684,13 +1505,13 @@ mod tests {
         }
 
         /// Another page slides in.
-        fn settle(&mut self) {
+        pub(super) fn settle(&mut self) {
             for _ in 0..6 {
                 self.frame(vec![]);
             }
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        pub(super) fn frame(&mut self, events: Vec<Event>) {
             self.time += 0.1;
             let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
             let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
@@ -1716,25 +1537,25 @@ mod tests {
             self.went.extend(actions.into_iter().filter_map(|a| if let Action::Navigate { page, arg } = a { Some(format!("{page} {}", arg.unwrap_or_default())) } else { None }));
         }
 
-        fn click(&mut self, at: Pos2) {
+        pub(super) fn click(&mut self, at: Pos2) {
             let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
             for events in [vec![Event::PointerMoved(at)], vec![], vec![press(true)], vec![press(false)], vec![], vec![]] {
                 self.frame(events);
             }
         }
 
-        fn type_in(&mut self, at: Pos2, text: &str) {
+        pub(super) fn type_in(&mut self, at: Pos2, text: &str) {
             self.click(at);
             self.frame(vec![Event::Text(text.into())]);
         }
 
-        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        pub(super) fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
             let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
             self.frame(vec![event(true)]);
             self.frame(vec![event(false)]);
         }
 
-        fn escape(&mut self) {
+        pub(super) fn escape(&mut self) {
             self.key(egui::Key::Escape, Default::default());
         }
 
@@ -1744,7 +1565,7 @@ mod tests {
             self.settle();
         }
 
-        fn game(&mut self) -> &mut OwnedApp {
+        pub(super) fn game(&mut self) -> &mut OwnedApp {
             self.state.apps.as_mut().unwrap().get_mut(&APP).unwrap()
         }
 
@@ -1757,7 +1578,7 @@ mod tests {
         }
 
         /// The game in a library folder where `file` of `steamapps` says `text`.
-        fn with_file(mut self, name: &str, file: &str, text: &str) -> Self {
+        pub(super) fn with_file(mut self, name: &str, file: &str, text: &str) -> Self {
             // Two tests may use the same name at the same time, and each removes its folder at the end.
             static FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let number = FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1776,12 +1597,12 @@ mod tests {
             self.text("Advanced users may choose to enter modifications to their launch options.").center_bottom() + vec2(0.0, 30.0)
         }
 
-        fn has(&self, text: &str) -> bool {
+        pub(super) fn has(&self, text: &str) -> bool {
             window::texts(&self.shapes).iter().any(|t| t.0 == text)
         }
 
         /// Where a text stands. The one of the page, when the list has it too.
-        fn text(&self, text: &str) -> Rect {
+        pub(super) fn text(&self, text: &str) -> Rect {
             let texts = window::texts(&self.shapes);
             texts.iter().rfind(|t| t.0 == text).unwrap_or_else(|| panic!("no {text:?} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1
         }
@@ -1836,14 +1657,12 @@ mod tests {
     #[test]
     fn the_buttons_of_the_workshop_stay_on_the_page() {
         let mut bench = long_workshop();
-        let select = bench.text("Select");
-        assert!(select.right() + 14.0 <= 816.0, "{select:?}");
-        bench.click(select.center());
-        assert!(bench.has("Select all") && bench.has("Unsubscribe selected (0)"));
-        // A short name leaves all in one row.
+        let more = bench.text("Show Advanced Options");
+        assert!(more.right() + 14.0 <= 816.0, "{more:?}");
+        // A short name leaves both in one row.
         bench.game().name = "Game".into();
         bench.settle();
-        assert!((bench.text("Visit the Game Workshop").center().y - bench.text("Done").center().y).abs() < 3.0);
+        assert!((bench.text("Visit the Game Workshop").center().y - bench.text("Show Advanced Options").center().y).abs() < 3.0);
     }
 
     #[test]

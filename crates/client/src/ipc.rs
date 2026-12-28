@@ -81,8 +81,13 @@ impl Slot {
     fn push_at(&mut self, event: GameEvent, now: Instant) {
         self.procs.retain(|_, p| now.saturating_duration_since(p.last_poll) < GONE);
         // A change says all there is to say about the friend, so only the last
-        // one is kept. A game that polls late would find nothing else here.
-        let outdated = |old: &GameEvent| matches!((old, &event), (GameEvent::FriendChanged(old), GameEvent::FriendChanged(new)) if old.steam_id == new.steam_id);
+        // one is kept. A game that polls late would find nothing else here. And
+        // for the subscriptions the game asks for the whole list each time.
+        let outdated = |old: &GameEvent| match (old, &event) {
+            (GameEvent::FriendChanged(old), GameEvent::FriendChanged(new)) => old.steam_id == new.steam_id,
+            (GameEvent::SubscriptionsChanged, GameEvent::SubscriptionsChanged) => true,
+            _ => false,
+        };
         self.recent.retain(|(_, e)| !outdated(e));
         for p in self.procs.values_mut() {
             p.events.retain(|e| !outdated(e));
@@ -249,8 +254,16 @@ impl Server {
 
     /// Queue an event for every running copy of `app_id`.
     pub fn push(&self, app_id: AppId, event: GameEvent) {
-        for slot in self.tokens.lock().unwrap().values_mut().filter(|s| s.app_id == app_id && !s.overlay_only) {
-            slot.push(event.clone());
+        self.pusher()(app_id, event);
+    }
+
+    /// [`Server::push`] for a task that goes on by itself.
+    pub fn pusher(&self) -> impl Fn(AppId, GameEvent) + Send + use<> {
+        let tokens = self.tokens.clone();
+        move |app_id, event| {
+            for slot in tokens.lock().unwrap().values_mut().filter(|s| s.app_id == app_id && !s.overlay_only) {
+                slot.push(event.clone());
+            }
         }
     }
 
@@ -1694,6 +1707,11 @@ mod tests {
         slot.push_at(changed(9, 1), t0);
         slot.push_at(changed(9, 2), t0);
         assert_eq!(seen(&mut slot, t0 + Duration::from_secs(1)), [(9, 2)]);
+        // A row of the load order that goes 30 places with the arrow keys is one change.
+        for _ in 0..30 {
+            slot.push_at(GameEvent::SubscriptionsChanged, t0);
+        }
+        assert_eq!(slot.proc_at(1, t0 + Duration::from_secs(1)).events.len(), 1);
     }
 
     #[tokio::test]

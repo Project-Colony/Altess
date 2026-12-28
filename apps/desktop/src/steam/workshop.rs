@@ -9,6 +9,7 @@ use crate::steam::glyphs;
 use crate::steam::web_parts as parts;
 use crate::steam::web_style as web;
 use client::web_pages::{About, Home, ItemQuery, Page, Request, SHOPS, Shared, Shop, ShopSort, Shops};
+use client::workshop::Change;
 use egui::{Id, Response, Stroke, Vec2, pos2};
 use egui::RectAlign;
 use ui::steam_style::{self as s, hex};
@@ -1136,7 +1137,7 @@ fn take(ui: &Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Debug, corn
     }
     if resp.on_hover_text(hint).clicked() {
         let (app_id, file_id) = (item.entry.app_id, item.entry.id);
-        ctx.send(if on { Command::WorkshopChange { app_id, add: Vec::new(), remove: vec![file_id], only: false } } else { Command::WorkshopSubscribe { app_id, file_id } });
+        ctx.send(if on { Command::WorkshopChange { app_id, change: Change::Leave(vec![file_id]) } } else { Command::WorkshopSubscribe { app_id, file_id } });
     }
 }
 

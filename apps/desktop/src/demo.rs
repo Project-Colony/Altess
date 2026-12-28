@@ -535,6 +535,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             cat("Language", true, &["English", "Spanish", "French", "German", "Russian", "Italian", "Chinese", "Japanese", "Korean", "Polish", "Portuguese", "Vietnamese"]),
         ]),
     });
+    out.push(Event::Subscriptions { app_id: 620, result: Ok(portal_subscriptions(now)) });
     // Your badges, reviews and groups (`--page=profile --arg=<id>/reviews`).
     let me = 76561197960265729;
     out.push(Event::ProfileEdit(Ok(demo_profile_edit())));
@@ -1062,6 +1063,35 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         }
     });
     client::Client::from_sender(tx)
+}
+
+/// Items of Portal 2's Workshop, for the page in its properties. One needs an
+/// item that the account doesn't have.
+fn portal_subscriptions(now: u64) -> Vec<client::workshop::Subscribed> {
+    let item = |id: u64, title: &str, tags: &[&str], needs: &[u64], app: u32, days: u64| client::workshop::Subscribed {
+        entry: client::hub::FileEntry {
+            id,
+            app_id: 620,
+            title: title.into(),
+            preview: Some(model::art::header(app)),
+            description: "Two chambers, one laser and a cube that does not want to be moved. For one player".into(),
+            size: (id % 7 + 1) * 11 << 20,
+            updated: now - days * 86_400,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        },
+        since: (now - (2000 - id) * 86_400) as u32,
+        needs: needs.to_vec(),
+        by_game: false,
+    };
+    vec![
+        item(1006, "The Long Way Down", &["Singleplayer"], &[1001, 1999], 400, 3),
+        item(1005, "Gel and Sunlight", &["Singleplayer", "Custom Visuals"], &[], 620, 12),
+        item(1004, "Two Doors, One Button", &["Cooperative"], &[1002], 413150, 40),
+        item(1003, "Aperture Offices at Night", &["Singleplayer", "Custom Textures"], &[1001], 1145360, 41),
+        item(1002, "Better Test Elements", &["Custom Elements"], &[], 292030, 90),
+        item(1001, "Old Aperture Textures", &["Custom Textures"], &[], 570, 200),
+    ]
 }
 
 #[cfg(test)]

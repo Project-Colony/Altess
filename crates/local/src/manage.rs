@@ -3831,7 +3831,7 @@ pub struct WorkshopItem {
 /// A value parsed from a file, re-read only when the file changes (its size
 /// or modification time): pages call these every frame, and a workshop
 /// manifest can list thousands of mods.
-fn cached_read<T: Clone + Send + 'static>(cache: &'static std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, T)>>>, path: &Path, parse: impl FnOnce(Option<String>) -> T) -> T {
+pub(crate) fn cached_read<T: Clone + Send + 'static>(cache: &'static std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, T)>>>, path: &Path, parse: impl FnOnce(Option<String>) -> T) -> T {
     let stamp = fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(Default::default);
@@ -3853,16 +3853,21 @@ fn cached_read<T: Clone + Send + 'static>(cache: &'static std::sync::Mutex<Optio
 }
 
 pub fn workshop_items(game: &InstalledGame) -> Vec<WorkshopItem> {
-    static CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, Vec<WorkshopItem>)>>> = std::sync::Mutex::new(None);
-    let ws = game.library.join("steamapps").join("workshop");
-    let acf = ws.join(format!("appworkshop_{}.acf", game.app_id));
-    cached_read(&CACHE, &acf, |text| parse_workshop_items(game, &ws, text))
+    workshop_items_in(&game.library, game.app_id)
 }
 
-fn parse_workshop_items(game: &InstalledGame, ws: &Path, text: Option<String>) -> Vec<WorkshopItem> {
+/// The Workshop items of a game that are in this library folder.
+pub fn workshop_items_in(library: &Path, app: AppId) -> Vec<WorkshopItem> {
+    static CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, Vec<WorkshopItem>)>>> = std::sync::Mutex::new(None);
+    let ws = library.join("steamapps").join("workshop");
+    let acf = ws.join(format!("appworkshop_{app}.acf"));
+    cached_read(&CACHE, &acf, |text| parse_workshop_items(app, &ws, text))
+}
+
+fn parse_workshop_items(app: AppId, ws: &Path, text: Option<String>) -> Vec<WorkshopItem> {
     let Some(text) = text else { return Vec::new() };
     let Ok(doc) = vdf::parse(&text) else { return Vec::new() };
-    let content = ws.join("content").join(game.app_id.to_string());
+    let content = ws.join("content").join(app.to_string());
     let mut items: Vec<WorkshopItem> = doc
         .path(&["AppWorkshop", "WorkshopItemsInstalled"])
         .map(|o| {

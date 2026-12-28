@@ -2,7 +2,7 @@
 
 use ui::widgets::EditMenu;
 use super::{GameSettings, Library};
-use client::Command;
+use client::{Command, workshop::Change};
 use egui::{Align, Layout, Margin, Sense, Ui, vec2};
 use extensions::{Action, Ctx};
 use i18n::t;
@@ -1163,7 +1163,7 @@ impl Library {
             });
         }
         ui.add_space(8.0);
-        let mut removed: Vec<u64> = Vec::new();
+        let mut leave: Vec<u64> = Vec::new();
         for item in &shown {
             let info = remote.iter().find(|r| r.id == item.id);
             let picked = props.ws_selected.contains(&item.id);
@@ -1193,9 +1193,7 @@ impl Library {
                     if !props.ws_selecting {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if w::button(ui, t, Some(icons::TRASH), t!("Unsubscribe"), w::Kind::Danger, w::Size::Sm).on_hover_text(t!("Remove it from this game and delete its files")).clicked() {
-                                ctx.send(Command::UnsubscribeWorkshop { app_id: app, file_id: item.id });
-                                let _ = local::manage::delete_workshop_files(item);
-                                removed.push(item.id);
+                                leave.push(item.id);
                             }
                             if w::icon_button(ui, t, icons::FOLDER, t!("Open folder"), false, 0).clicked() {
                                 local::open_folder(&item.folder);
@@ -1238,22 +1236,16 @@ impl Library {
                 });
             });
             if go {
-                for item in items.iter().filter(|i| props.ws_selected.contains(&i.id)) {
-                    ctx.send(Command::UnsubscribeWorkshop { app_id: app, file_id: item.id });
-                    let _ = local::manage::delete_workshop_files(item);
-                    removed.push(item.id);
-                }
-                props.ws_selected.clear();
+                leave.extend(std::mem::take(&mut props.ws_selected));
                 props.ws_selecting = false;
             }
             if go || cancel {
                 props.ws_confirm = false;
             }
         }
-        match removed.len() {
-            0 => {}
-            1 => ctx.toast(t!("Unsubscribed from item {id}", id = removed[0])),
-            n => ctx.toast(t!("Unsubscribed from {n} items", n = n)),
+        if !leave.is_empty() {
+            // Their files go once Steam has agreed, and a toast says so.
+            ctx.send(Command::WorkshopChange { app_id: app, change: Change::Leave(leave) });
         }
     }
 

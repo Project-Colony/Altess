@@ -214,6 +214,9 @@ fn versioned(version: &str, kind: &str, method: &'static str) -> &'static str {
     match (kind, method) {
         // int32* outputs until 013, uint64* from 014 on.
         ("ISteamRemoteStorage", "GetQuota") if num < 14 => "GetQuota32",
+        // From 021 on the game can also ask for items that are turned off.
+        ("ISteamUGC", "GetNumSubscribedItems") if num >= 21 => "GetNumSubscribedItems021",
+        ("ISteamUGC", "GetSubscribedItems") if num >= 21 => "GetSubscribedItems021",
         _ => method,
     }
 }
@@ -411,6 +414,21 @@ mod tests {
                 assert_eq!(names.to_vec(), m32.iter().map(|(n, _)| *n).collect::<Vec<_>>(), "{v}");
             }
         }
+    }
+
+    #[test]
+    fn only_the_newest_workshop_interface_asks_for_items_that_are_off() {
+        // Before 021 the slot has no third argument: what is there is not to be read.
+        for version in ["STEAMUGC_INTERFACE_VERSION003", "STEAMUGC_INTERFACE_VERSION018", "STEAMUGC_INTERFACE_VERSION020"] {
+            assert_eq!(versioned(version, "ISteamUGC", "GetSubscribedItems"), "GetSubscribedItems");
+            assert!(!layout(version).unwrap().1.contains(&"SetItemsDisabledLocally"));
+        }
+        let version = "STEAMUGC_INTERFACE_VERSION021";
+        for (method, bytes) in [("GetNumSubscribedItems", 4), ("GetSubscribedItems", 12), ("SetItemsDisabledLocally", 12), ("SetSubscriptionsLoadOrder", 8)] {
+            assert!(layout32(version).unwrap().1.contains(&(method, bytes)));
+            assert!(crate::ifaces::imp("ISteamUGC", versioned(version, "ISteamUGC", method)).is_some(), "{method}");
+        }
+        assert_ne!(versioned(version, "ISteamUGC", "GetSubscribedItems"), "GetSubscribedItems");
     }
 
     #[test]
