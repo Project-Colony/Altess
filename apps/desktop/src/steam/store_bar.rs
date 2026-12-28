@@ -4,6 +4,7 @@
 use super::*;
 use egui::Order;
 use store::query::Filters;
+use store::search::Search;
 
 pub(super) const HEIGHT: f32 = 46.0;
 /// The field with the button behind it.
@@ -96,14 +97,17 @@ pub(crate) fn arg_of_url(url: &reqwest::Url, me: model::SteamId) -> Option<Optio
         ["points", "shop", "app", id] => format!("points:{}", id.parse::<AppId>().ok()?),
         ["charts", ref chart @ ..] if crate::links::steam_pages() => format!("charts:{}", store::charts::Chart::from_path(&chart.join("/"))?.path()),
         ["search"] => {
-            // Altess looks for one thing at a time. The rest names the language or where the link was.
-            let mut asked = url.query_pairs().filter(|(name, value)| !value.is_empty() && !["snr", "l", "cc", "ndl"].contains(&&**name));
-            let (first, second) = (asked.next(), asked.next());
-            match (first.as_ref().map(|(name, value)| (&**name, &**value)), second) {
-                (None, _) => "browse".into(),
-                (Some(("term", text)), None) => format!("search:{text}"),
-                (Some((kind @ ("developer" | "publisher" | "franchise"), name)), None) => format!("{kind}:{name}"),
-                (Some(("tags", tag)), None) => format!("tag:{}", tag.parse::<u32>().ok()?),
+            // These name the language, where the link was and how far somebody has read.
+            let asked = url.query_pairs().filter(|(name, value)| !value.is_empty() && !["snr", "l", "cc", "ndl", "page"].contains(&&**name));
+            let asked: Vec<_> = asked.map(|(name, value)| (name.into_owned(), value.into_owned())).collect();
+            let known = |(name, value): &(String, String)| Search::from_params([(name, value)]).params() == [(name.as_str(), value.clone())];
+            match &asked[..] {
+                [] => "browse".into(),
+                [(name, text)] if name == "term" => format!("search:{text}"),
+                [(kind, name)] if matches!(&**kind, "developer" | "publisher" | "franchise") => format!("{kind}:{name}"),
+                [(name, tag)] if name == "tags" && tag.parse::<u32>().is_ok() => format!("tag:{tag}"),
+                // Only the Steam interface has filters beside the results.
+                _ if crate::links::steam_pages() && asked.iter().all(known) => format!("results:{}", search::query(&Search::from_params(asked))),
                 _ => return None,
             }
         }

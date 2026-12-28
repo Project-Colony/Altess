@@ -146,7 +146,7 @@ fn from_filters(f: &Filters) -> Search {
 }
 
 /// The part of an address behind the question mark.
-fn query(search: &Search) -> String {
+pub(super) fn query(search: &Search) -> String {
     let params = search.params();
     let pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
     if pairs.is_empty() {

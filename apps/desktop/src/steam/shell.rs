@@ -1152,7 +1152,7 @@ mod tests {
         crate::links::use_web(crate::links::Web { me: ME, ..Default::default() });
         for (page, arg) in [
             ("store", ""), ("store", "app:620"), ("store", "section:specials"), ("store", "section:new_releases"), ("store", "section:coming_soon"), ("store", "search:two words"),
-            ("store", "publisher:Valve"), ("store", "tag:19"), ("store", "browse"), ("store", "discovery"), ("store", "wishlist"), ("store", "cart"), ("store", "points"), ("store", "points:620"),
+            ("store", "publisher:Valve"), ("store", "results:term=hades&supportedlang=french&category2=22"), ("store", "results:untags=21&vrsupport=401"), ("store", "results:category1=998&publisher=Valve"), ("store", "tag:19"), ("store", "browse"), ("store", "discovery"), ("store", "wishlist"), ("store", "cart"), ("store", "points"), ("store", "points:620"),
             ("store", "charts:"), ("store", "charts:topselling"), ("store", "charts:topsellers/FR/2026-12-15"), ("store", "charts:steamdecktopplayed/pastmonth"),
             ("community_home", ""), ("community_home", "discussions"), ("community_home", "broadcasts"), ("community_home", "friends"), ("community_home", "watch:76561197960265828"),
             ("community", ""), ("community", "invites"), ("community", "players"), ("community", "add"), ("support", ""), ("profile", "id:gabe/games"), ("profile", "76561197960265828/groups"),
