@@ -136,7 +136,7 @@ fn a_news_on_the_front_of_a_hub_opens() {
 #[test]
 fn a_whole_collection_is_one_question_and_one_command() {
     let mut b = Bench::new(hub::Hub::default(), "workshop_item", Some("99998"));
-    let entry = |id: u64| client::hub::FileEntry { id, app_id: 620, title: format!("Item {id}"), ..Default::default() };
+    let entry = |id: u64| client::hub::FileEntry { id, app_id: 620, title: format!("Item {id}"), size: 1 << 20, ..Default::default() };
     let item = client::hub::Item { entry: entry(99_998), app_name: "Portal 2".into(), file_type: client::hub::COLLECTION, required: (1..=40).map(entry).collect(), ..Default::default() };
     b.state.hub.items.insert(99_998, Ok(item));
     b.settle();
@@ -146,9 +146,15 @@ fn a_whole_collection_is_one_question_and_one_command() {
     let changes = |b: &mut Bench<hub::Hub>| b.commands().into_iter().filter_map(|c| if let Command::WorkshopChange { add, remove, only, .. } = c { Some((add.len(), remove, only)) } else { None }).collect::<Vec<_>>();
     b.press("Subscribe to all");
     assert!(changes(&mut b).is_empty(), "it asks first");
+    assert!(b.has("Items to add: 38. Size: 38 MB."), "without the two that are there");
     b.press("Add Only");
     assert_eq!(changes(&mut b), [(38, vec![], false)]);
     b.press("Unsubscribe from all");
+    assert!(changes(&mut b).is_empty() && b.has("Unsubscribe from 2 items?") && b.has("Items: 2. Size: 2 MB."), "it asks first");
+    b.press("Cancel");
+    assert!(changes(&mut b).is_empty() && !b.has("Unsubscribe from 2 items?"));
+    b.press("Unsubscribe from all");
+    b.press("Unsubscribe");
     assert_eq!(changes(&mut b), [(0, vec![3, 4], false)]);
     b.press("Subscribe to all");
     b.press("Overwrite My Subscriptions");

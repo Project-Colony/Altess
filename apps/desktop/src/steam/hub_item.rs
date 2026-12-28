@@ -431,16 +431,16 @@ fn facts(ui: &mut Ui, it: &Item, wide: f32) {
     }
 }
 
-/// The items of a game's Workshop on this computer. Read once for a page: a
-/// game can have thousands.
-fn installed(io: &Io, app: AppId) -> HashSet<u64> {
-    io.local.games.iter().find(|g| g.app_id == app).map(|g| local::manage::workshop_items(g).into_iter().map(|i| i.id).collect()).unwrap_or_default()
+/// The items of a game's Workshop on this computer, with their size. Read once
+/// for a page: a game can have thousands.
+fn installed(io: &Io, app: AppId) -> HashMap<u64, u64> {
+    io.local.games.iter().find(|g| g.app_id == app).map(|g| local::manage::workshop_items(g).into_iter().map(|i| (i.id, i.size)).collect()).unwrap_or_default()
 }
 
 /// Whether the account subscribes to an item. Until Steam has said so, what is
 /// on this computer (`here`) counts.
-fn is_subscribed(io: &Io, here: &HashSet<u64>, id: u64, listed: bool) -> bool {
-    subscribed(io.state, id).unwrap_or(listed || here.contains(&id))
+fn is_subscribed(io: &Io, here: &HashMap<u64, u64>, id: u64, listed: bool) -> bool {
+    subscribed(io.state, id).unwrap_or(listed || here.contains_key(&id))
 }
 
 fn toggle_subscription(io: &mut Io, e: &FileEntry, on: bool) {
@@ -702,7 +702,7 @@ fn collection_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &I
 }
 
 /// The box with the two buttons for all items of a collection, 50 high.
-fn subscribe_all(ui: &mut Ui, io: &mut Io, here: &HashSet<u64>, it: &Item) {
+fn subscribe_all(ui: &mut Ui, io: &mut Io, here: &HashMap<u64, u64>, it: &Item) {
     if it.required.is_empty() {
         return;
     }
@@ -735,35 +735,41 @@ fn subscribe_all(ui: &mut Ui, io: &mut Io, here: &HashSet<u64>, it: &Item) {
     }
     let app_id = it.entry.app_id;
     let of = |io: &Io, on: bool| -> Vec<u64> { it.required.iter().filter(|i| is_subscribed(io, here, i.id, false) == on).map(|i| i.id).collect() };
-    if button(t!("Unsubscribe from all"), false) {
-        let remove = of(io, true);
-        if !remove.is_empty() {
-            io.send(Command::WorkshopChange { app_id, add: Vec::new(), remove, only: false });
-        }
+    if button(t!("Unsubscribe from all"), false) && !of(io, true).is_empty() {
+        ui.data_mut(|d| d.insert_temp(id, Question::Leave));
     }
     let Some(question) = ui.data(|d| d.get_temp::<Question>(id)) else { return };
-    let next = question.ask(ui, id);
+    // How many items it is about, and how large they are.
+    let sizes: Vec<u64> = match question {
+        Question::How => it.required.iter().filter(|i| !is_subscribed(io, here, i.id, false)).map(|i| i.size).collect(),
+        Question::Sure => here.iter().filter(|h| !it.required.iter().any(|i| i.id == *h.0)).map(|h| *h.1).collect(),
+        Question::Leave => it.required.iter().filter(|i| is_subscribed(io, here, i.id, false)).map(|i| here.get(&i.id).copied().unwrap_or(i.size)).collect(),
+    };
+    let next = question.ask(ui, id, sizes.len(), sizes.iter().sum());
     if let Some(next) = next {
         ui.data_mut(|d| match next {
             Next::Ask(question) => drop(d.insert_temp(id, question)),
-            Next::Close | Next::Add | Next::Replace => drop(d.remove::<Question>(id)),
+            Next::Close | Next::Add | Next::Replace | Next::Leave => drop(d.remove::<Question>(id)),
         });
         let add = of(io, false);
         match next {
             Next::Add if !add.is_empty() => io.send(Command::WorkshopChange { app_id, add, remove: Vec::new(), only: false }),
             // All of them: what is here already must not be taken for one of the others.
             Next::Replace => io.send(Command::WorkshopChange { app_id, add: it.required.iter().map(|i| i.id).collect(), remove: Vec::new(), only: true }),
+            Next::Leave => io.send(Command::WorkshopChange { app_id, add: Vec::new(), remove: of(io, true), only: false }),
             _ => {}
         }
     }
 }
 
-/// The question before a whole collection is subscribed to, and the second one
-/// before it takes the place of every other subscription.
+/// The question before a whole collection is subscribed to, the second one
+/// before it takes the place of every other subscription, and the one before
+/// the account leaves all of its items.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Question {
     How,
     Sure,
+    Leave,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -772,28 +778,42 @@ enum Next {
     Close,
     Add,
     Replace,
+    Leave,
 }
 
 impl Question {
-    fn ask(self, ui: &Ui, id: Id) -> Option<Next> {
-        let (title, text, buttons, answers): (_, _, &[_], [Next; 2]) = match self {
+    /// `n` items with `bytes` in all.
+    fn ask(self, ui: &Ui, id: Id, n: usize, bytes: u64) -> Option<Next> {
+        let size = ui::bytes_short(bytes, 2);
+        let (title, amount, text, buttons, answers): (_, _, _, &[_], [Next; 2]) = match self {
             Question::How => (
                 t!("Subscribe to all"),
-                t!("Do you want to add the items of this collection to your subscriptions, or should your subscriptions contain only the items of this collection?").to_owned(),
+                t!("Items to add: {n}. Size: {size}.", n = n, size = size),
+                t!("Do you want to add the items of this collection to your subscriptions, or should your subscriptions contain only the items of this collection?"),
                 &[(t!("Add Only"), s::Look::Blue, true), (t!("Overwrite My Subscriptions"), s::Look::Grey, true), (t!("Cancel"), s::Look::Grey, true)],
                 [Next::Add, Next::Ask(Question::Sure)],
             ),
             Question::Sure => (
                 t!("Overwrite My Subscriptions"),
-                t!("Are you sure that you want to overwrite your subscriptions? All your subscriptions of this game are removed, with their files on this computer, and the items of this collection take their place.").to_owned(),
+                t!("Items on this computer that go: {n}. Size: {size}.", n = n, size = size),
+                t!("Are you sure that you want to overwrite your subscriptions? All your subscriptions of this game are removed, with their files on this computer, and the items of this collection take their place."),
                 &[(t!("Yes, Overwrite My Subscriptions"), s::Look::Red, true), (t!("Cancel"), s::Look::Grey, true)],
                 [Next::Replace, Next::Close],
             ),
+            Question::Leave => {
+                let modal = w::modal(ui.ctx(), id.with("question")).show(ui.ctx(), |ui| parts::leave_question(ui, n, bytes));
+                return match modal.inner {
+                    Some(0) => Some(Next::Leave),
+                    None if !modal.should_close() => None,
+                    _ => Some(Next::Close),
+                };
+            }
         };
         let modal = w::modal(ui.ctx(), id.with("question")).show(ui.ctx(), |ui| {
             ui.set_width(s::dialog_width(ui.ctx(), 560.0));
             s::dialog_title(ui, title, self == Question::Sure);
-            s::dialog_text(ui, &text);
+            s::dialog_text(ui, &amount);
+            s::dialog_text(ui, text);
             s::dialog_buttons(ui, buttons)
         });
         match modal.inner {
@@ -804,7 +824,7 @@ impl Question {
 }
 
 /// An item of a collection, 105 high, with its own button.
-fn collected(ui: &mut Ui, io: &mut Io, here: &HashSet<u64>, i: usize, e: &FileEntry) {
+fn collected(ui: &mut Ui, io: &mut Io, here: &HashMap<u64, u64>, i: usize, e: &FileEntry) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 105.0), Sense::hover());
     let resp = web::spot(ui, ("collected", i), rect.with_max_x(rect.right() - 60.0), &e.title);
     if !ui.is_rect_visible(rect) {
