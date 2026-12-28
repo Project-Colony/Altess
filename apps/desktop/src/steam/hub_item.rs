@@ -109,7 +109,7 @@ fn way(ui: &mut Ui, io: &mut Io, it: &Item) {
     let last = entries.len() - 1;
     match parts::crumbs(ui, &entries, web::GREY) {
         Some(0) => io.go(View::Hub { app: e.app_id, tab: HubTab::All }),
-        Some(i) if i == last => io.go(View::UserFiles { user: e.creator, kind }),
+        Some(i) if i == last => io.go(View::UserFiles { user: e.creator, kind, app: 0 }),
         Some(1) => io.go(target(e.app_id, tab)),
         Some(_) => io.go(View::Page("workshop".into(), Some(format!("{}/collections", e.app_id)))),
         None => {}

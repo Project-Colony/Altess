@@ -1025,7 +1025,8 @@ pub(super) fn kind_title(kind: FileKind) -> String {
         FileKind::Art => t!("Artwork"),
         FileKind::Videos => t!("Videos"),
         FileKind::Guides => t!("Guides"),
-        FileKind::Items | FileKind::Collections => t!("Workshop items"),
+        FileKind::Items => t!("Workshop items"),
+        FileKind::Collections => t!("Collections|workshop"),
     }
     .to_string()
 }
@@ -1084,8 +1085,10 @@ fn user_filter_bar(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, user: 
     });
 }
 
-/// What one person shared or favorited, like their screenshots page.
-pub(super) fn user_files(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, user: model::SteamId, kind: FileKind) {
+/// What one person shared or favorited, like their screenshots page. `app`: the
+/// game that the filter starts with, 0 for all.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn user_files(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, user: model::SteamId, kind: FileKind, app: AppId) {
     let p = io.state.persona(user);
     ui.add_space(16.0);
     ui.horizontal(|ui| {
@@ -1100,18 +1103,18 @@ pub(super) fn user_files(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, 
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
-        for k in [FileKind::Screenshots, FileKind::Art, FileKind::Videos, FileKind::Items, FileKind::Guides] {
+        for k in [FileKind::Screenshots, FileKind::Art, FileKind::Videos, FileKind::Items, FileKind::Collections, FileKind::Guides] {
             if w::nav_tab(ui, t, &kind_title(k), k == kind, 32.0).clicked() && k != kind {
-                io.go(View::UserFiles { user, kind: k });
+                io.go(View::UserFiles { user, kind: k, app: 0 });
             }
         }
     });
     ui.add_space(10.0);
-    let before = hv.user_filters.get(&(user, kind)).copied().unwrap_or_default();
+    let before = hv.user_filters.get(&(user, kind, app)).copied().unwrap_or(hub::UserFilter { app_id: app, ..Default::default() });
     let mut filter = before;
     user_filter_bar(hv, ui, t, io, user, kind, &p.name, &mut filter);
-    hv.user_filters.insert((user, kind), filter);
-    let page_key = format!("user{user}/{kind:?}");
+    hv.user_filters.insert((user, kind, app), filter);
+    let page_key = format!("user{user}/{kind:?}/{app}");
     if filter != before {
         hv.pages.insert(page_key.clone(), 1);
     }

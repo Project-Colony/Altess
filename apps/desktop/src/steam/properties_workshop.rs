@@ -276,7 +276,7 @@ impl Library {
                 }
                 let help = t!("With collections you can change quickly between sets of items. A new collection is made on Steam's page.");
                 match s::setting(ui, t!("Collections|workshop"), help, |ui| stacked(ui, &[(t!("View Collections"), state.steam_id != 0), (t!("New Collection|workshop"), true)])) {
-                    Some(0) => go = Some(("user_files", format!("{}/collections", state.steam_id))),
+                    Some(0) => go = Some(("user_files", format!("{}/collections/{app}", state.steam_id))),
                     Some(_) => _ = crate::links::open_http(&format!("https://steamcommunity.com/workshop/editcollection/?appid={app}")),
                     None => {}
                 }

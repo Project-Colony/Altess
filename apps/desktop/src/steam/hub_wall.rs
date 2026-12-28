@@ -229,7 +229,7 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
                 }
             },
             Click::Person(id) => io.go(View::Page("profile".into(), Some(id.to_string()))),
-            Click::Files(user, kind) => io.go(View::UserFiles { user, kind }),
+            Click::Files(user, kind) => io.go(View::UserFiles { user, kind, app: 0 }),
             Click::Vote(file_id, up) => io.send(Command::Hub(Request::Vote { file_id, up })),
         }
     }

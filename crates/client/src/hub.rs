@@ -428,7 +428,8 @@ fn user_files_url(steam_id: SteamId, kind: FileKind, language: &str) -> String {
         FileKind::Art => ("images", ""),
         FileKind::Videos => ("videos", ""),
         FileKind::Guides => ("myworkshopfiles", "&section=guides"),
-        FileKind::Items | FileKind::Collections => ("myworkshopfiles", ""),
+        FileKind::Collections => ("myworkshopfiles", "&section=collections"),
+        FileKind::Items => ("myworkshopfiles", ""),
     };
     let lang = if language.is_empty() { "english" } else { language };
     format!("{COMMUNITY}/profiles/{steam_id}/{path}/?l={lang}{section}")
