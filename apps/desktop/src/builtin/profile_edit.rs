@@ -41,6 +41,19 @@ impl Section {
             _ => Section::General,
         }
     }
+
+    /// The end of its address on Steam's website.
+    pub fn path(self) -> &'static str {
+        match self {
+            Section::General => "edit/info",
+            Section::Avatar => "edit/avatar",
+            Section::Background => "edit/background",
+            Section::MiniProfile => "edit/miniprofile",
+            Section::Theme => "edit/theme",
+            Section::Badge => "edit/favoritebadge",
+            Section::Privacy => "edit/settings",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1178,5 +1191,12 @@ mod tests {
         let mut draft = ProfileEdit { city: "2".into(), summary: "Mine".into(), ..before.clone() };
         draft.follow(&before, &now);
         assert_eq!(draft, ProfileEdit { country: "FR".into(), city: "2".into(), summary: "Mine".into(), ..now });
+    }
+
+    #[test]
+    fn the_address_leads_to_the_part_that_is_shown() {
+        for part in [Section::General, Section::Avatar, Section::Background, Section::MiniProfile, Section::Theme, Section::Badge, Section::Privacy] {
+            assert_eq!(part.path().strip_prefix("edit/").map(Section::from_arg), Some(part));
+        }
     }
 }

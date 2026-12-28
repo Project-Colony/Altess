@@ -260,7 +260,7 @@ impl Extension for Profile {
             Section::Groups => "groups/",
             Section::CommonGroups => "groupscommon/",
             Section::Cards => &format!("gamecards/{}/{}", self.cards.0, if self.cards.1 { "?border=1" } else { "" }),
-            Section::Edit => "edit/info",
+            Section::Edit => self.edit.section.path(),
             Section::Profile => "",
         };
         crate::links::page_url_menu(ui, &format!("https://steamcommunity.com/profiles/{id}/{path}"));
