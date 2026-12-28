@@ -314,7 +314,7 @@ impl Library {
         if super::cd_keys::offered(ctx, id) {
             entry(ui, t!("CD keys|menu"), Pick::CdKeys, pick);
         }
-        if super::controller_layout::offered(ctx, id) {
+        if super::controller_layout::offered() {
             line(ui, t!("Controller layout"), MenuAct::Layout);
         }
         if self.steam.game_menu.suggested {

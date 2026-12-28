@@ -16,7 +16,7 @@ use crate::steam::web_style::count;
 use client::{BindingChoice, BindingOrigin, Command, CommunityCursor, CommunityLayout, InputConfigReport, LayoutDocument, LayoutRequest};
 use egui::{Color32, CornerRadius, Id, Rect, Role, Vec2, ViewportId, WidgetInfo, pos2};
 use ui::steam_style::{self as s, Look, hex};
-use client::controller::layout::{ActivatorKind, Input, Layout as Compiled, Source};
+use client::controller::layout::{ActivatorKind, Input, Layout as Compiled, Mode, Source};
 use client::controller::{Output, key_name};
 
 #[path = "controller_editor.rs"]
@@ -93,6 +93,8 @@ struct Open {
     /// The title and the description in the dialog that names a copy.
     export: Option<(String, String)>,
     details: bool,
+    /// What had the keyboard before the dialog, and gets it back.
+    focus: Option<Id>,
     next: u64,
 }
 
@@ -100,13 +102,18 @@ fn window_id() -> ViewportId {
     ViewportId::from_hash_of("controller-layout-window")
 }
 
-/// Whether Steam offers the layout of a game: a controller is connected, or the
-/// game supports one in part (category 18) or in full (28).
-pub(super) fn offered(ctx: &Ctx, app: AppId) -> bool {
-    let supports = ctx.state.apps.as_ref().and_then(|a| a.get(&app)).is_some_and(|o| o.categories.iter().any(|c| [18, 28].contains(c)));
-    // What the tests see does not depend on the controllers of the computer they run on.
-    supports || !cfg!(test) && client::connected_pad_summary().total > 0
+/// Whether the page and the menu of a game lead here: like Steam, only while a controller is connected.
+/// The properties of a game always do.
+pub(super) fn offered() -> bool {
+    #[cfg(test)]
+    return CONNECTED.get();
+    #[cfg(not(test))]
+    return client::connected_pad_summary().total > 0;
 }
+
+// What the tests see does not depend on the controllers of the computer they run on.
+#[cfg(test)]
+thread_local!(pub(super) static CONNECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 fn account(ctx: &Ctx) -> u32 {
     (ctx.state.steam_id & 0xffff_ffff) as u32
@@ -210,6 +217,7 @@ impl Open {
             delete: None,
             export: None,
             details: false,
+            focus: None,
             next: 0,
         }
     }
@@ -322,10 +330,33 @@ impl Open {
         }
     }
 
-    /// The list and the page beside it. True when Escape closes the window.
+    fn asks(&self) -> bool {
+        self.delete.is_some() || self.export.is_some() || self.details || self.editor.asks()
+    }
+
+    /// The whole window. True when Escape closes it.
     fn pages(&mut self, ui: &mut Ui, ctx: &mut Ctx) -> bool {
+        let (asked, focused) = (self.asks(), ui.memory(|m| m.focused()));
+        let leave = self.list_and_page(ui, ctx);
+        if self.asks() {
+            if !asked {
+                self.focus = focused;
+            }
+        } else if let Some(id) = self.focus {
+            // egui takes the keyboard from all that is under a dialog, for one more frame after it.
+            if ui.memory(|m| m.top_modal_layer().is_some()) {
+                ui.ctx().request_repaint();
+            } else {
+                self.focus = None;
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
+        leave
+    }
+
+    fn list_and_page(&mut self, ui: &mut Ui, ctx: &mut Ctx) -> bool {
         self.refresh(ctx);
-        let dialog = self.delete.is_some() || self.export.is_some() || self.details || self.editor.asks();
+        let dialog = self.asks();
         let typing = ui.ctx().text_edit_focused();
         let escape = !dialog && !typing && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
@@ -802,18 +833,26 @@ fn contents(ui: &mut Ui, doc: &LayoutDocument, set: &mut usize) {
     for source in Source::ALL {
         let Some((_, at)) = layout.sets.get(*set).and_then(|now| now.active.iter().rfind(|(s, _)| *s == source)) else { continue };
         let Some(group) = layout.group_at(*at).map(|at| &layout.groups[at]) else { continue };
-        let lines: Vec<(String, String)> = group.inputs.iter().filter_map(|input| {
+        let mut inputs: Vec<&Input> = group.inputs.iter().collect();
+        inputs.sort_by_key(|input| editor::place_of(source, &group.mode, &input.name));
+        let lines: Vec<(String, String)> = inputs.into_iter().filter_map(|input| {
             let what = commands_of(input, &layout);
             (!what.is_empty()).then(|| (editor::input_name(source, &group.mode, &input.name), what))
         }).collect();
-        let mode = editor::mode_name(&group.mode);
-        if lines.is_empty() && !editor::does_something(&group.mode) {
+        let pulled = match group.settings.number("output_trigger").filter(|_| group.mode == Mode::Trigger).map(|n| n as i32) {
+            Some(1) => Some(editor::source_name(Source::LeftTrigger).to_owned()),
+            Some(2) => Some(editor::source_name(Source::RightTrigger).to_owned()),
+            _ => None,
+        };
+        let moved = || editor::does_something(&group.mode).then(|| editor::mode_name(&group.mode));
+        let whole = group.actions.first().cloned().or(pulled).or_else(moved);
+        if lines.is_empty() && whole.is_none() {
             continue;
         }
         s::group_title(ui, editor::source_name(source));
         s::card(ui, |ui| {
-            if editor::does_something(&group.mode) {
-                contents_line(ui, t!("Behavior|layout"), &group.actions.first().cloned().unwrap_or(mode));
+            if let Some(whole) = &whole {
+                contents_line(ui, t!("Behavior|layout"), whole);
             }
             for (name, what) in &lines {
                 contents_line(ui, name, what);
@@ -926,11 +965,21 @@ mod tests {
             self.settle();
         }
 
-        fn escape(&mut self) {
-            let event = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        fn key(&mut self, key: egui::Key) {
+            let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
             self.frame(vec![event(true)]);
             self.frame(vec![event(false)]);
             self.settle();
+        }
+
+        fn escape(&mut self) {
+            self.key(egui::Key::Escape);
+        }
+
+        /// The texts on the button that the keyboard is on.
+        fn focused(&self) -> Vec<String> {
+            let on = self.egui.memory(|m| m.focused()).and_then(|id| self.egui.read_response(id)).map(|r| r.rect);
+            window::texts(&self.shapes).into_iter().filter(|t| on.is_some_and(|on| on.expand(2.0).contains(t.1.center()))).map(|t| t.0).collect()
         }
 
         /// The middle of the last text that says this: a dialog lies over the page.
@@ -996,6 +1045,74 @@ mod tests {
         state.on_event(&client::Event::InputConfigInspected { key, report: late });
         bench.open = state.open.unwrap();
         assert!(changed.values().any(|v| *v == [Output::Pad(Control::RT)]) && bench.open.document().unwrap().simple() == changed);
+    }
+
+    #[test]
+    fn the_keyboard_goes_back_to_the_command_after_its_dialog() {
+        let mut bench = Bench::new(4_000_000_106, View::Edit(Part::Buttons));
+        bench.open.apply(BindingChoice::Template(TemplateChoice::BuiltIn(BuiltInTemplate::Keyboard)));
+        bench.open.view = View::Edit(Part::Buttons);
+        bench.settle();
+        for _ in 0..30 {
+            bench.key(egui::Key::Tab);
+            if bench.focused() == ["Space Key"] {
+                break;
+            }
+        }
+        assert_eq!(bench.focused(), ["Space Key"]);
+        bench.key(egui::Key::Enter);
+        assert!(bench.open.editor.asks());
+        bench.key(egui::Key::Tab);
+        assert_ne!(bench.focused(), ["Space Key"], "the dialog has the keyboard");
+        bench.escape();
+        assert!(!bench.open.editor.asks() && !bench.left);
+        assert_eq!(bench.focused(), ["Space Key"]);
+        bench.key(egui::Key::Tab);
+        assert!(!bench.focused().is_empty() && bench.focused() != ["Space Key"], "and it goes on from there: {:?}", bench.focused());
+    }
+
+    #[test]
+    fn the_number_over_a_slider_moves_with_it_and_the_file_waits() {
+        let mut bench = Bench::new(4_000_000_107, View::Current);
+        let template = BindingChoice::Template(TemplateChoice::BuiltIn(BuiltInTemplate::Keyboard));
+        bench.open.apply(template.clone());
+        bench.settle();
+        let row = bench.at("Right Joystick Sensitivity").y;
+        let number = |bench: &Bench| window::texts(&bench.shapes).into_iter().find(|t| t.0.ends_with(" %") && (t.1.center().y - row).abs() < 6.0).expect("a number").0;
+        assert_eq!(number(&bench), "100 %");
+        // The grip stands at a quarter of the way: 100 of 400.
+        let grip = Pos2::new(383.0, row + 31.0);
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        bench.frame(vec![Event::PointerMoved(grip)]);
+        bench.frame(vec![press(grip, true)]);
+        let mut seen = vec![number(&bench)];
+        for x in [500.0, 700.0] {
+            bench.frame(vec![Event::PointerMoved(Pos2::new(x, grip.y))]);
+            bench.frame(vec![]);
+            seen.push(number(&bench));
+        }
+        assert!(seen[0] != seen[1] && seen[1] != seen[2], "{seen:?}");
+        assert_eq!(client::app_binding(bench.open.app), template, "nothing is written while the button is down");
+        bench.frame(vec![press(Pos2::new(700.0, grip.y), false)]);
+        bench.settle();
+        assert_eq!(number(&bench), seen[2]);
+        assert!(matches!(client::app_binding(bench.open.app), BindingChoice::Custom(_)));
+    }
+
+    #[test]
+    fn the_summary_has_the_triggers_and_one_order_for_all_parts() {
+        let mut bench = Bench::new(4_000_000_108, View::Current);
+        bench.open.apply(BindingChoice::Template(TemplateChoice::BuiltIn(BuiltInTemplate::Gamepad)));
+        bench.settle();
+        let texts = |bench: &Bench| window::texts(&bench.shapes).into_iter().map(|t| t.0).collect::<Vec<_>>();
+        let page = texts(&bench);
+        assert_eq!(page.iter().filter(|t| *t == "Left Trigger").count(), 2, "the title and what it does: {page:?}");
+        assert_eq!(page.iter().filter(|t| *t == "Right Trigger").count(), 2);
+        bench.open.apply(BindingChoice::Template(TemplateChoice::BuiltIn(BuiltInTemplate::Keyboard)));
+        bench.settle();
+        let page = texts(&bench);
+        let ways: Vec<_> = page.iter().filter(|t| ["Up", "Down", "Left", "Right"].contains(&t.as_str())).map(String::as_str).collect();
+        assert_eq!(ways, ["Up", "Down", "Left", "Right", "Up", "Down", "Left", "Right"]);
     }
 
     #[test]

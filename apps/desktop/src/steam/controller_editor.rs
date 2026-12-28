@@ -5,7 +5,7 @@
 
 use super::*;
 use client::controller::engine::{chord_bit, complete, gyro_bit};
-use client::controller::layout::{ActionSet, Activator, ActivatorKind, Binding, Group, Mode, Settings};
+use client::controller::layout::{ActionSet, Activator, ActivatorKind, Binding, Group, Settings};
 use client::controller::{Control, all_keys};
 use ui::steam_style::Tick;
 
@@ -615,6 +615,12 @@ const SWITCHES: [(&str, &[&str]); 4] = [
     ("Always On", &["always_on_action"]),
 ];
 
+/// Where an input stands on the pages of the editor. What they do not list comes after it, in the order of the file.
+pub(super) fn place_of(source: Source, mode: &Mode, input: &str) -> usize {
+    let listed: Vec<&str> = if source == Source::Switches { SWITCHES.iter().flat_map(|(_, inputs)| *inputs).copied().collect() } else { inputs_of(source, mode).to_vec() };
+    listed.iter().position(|name| *name == input).unwrap_or(listed.len())
+}
+
 /// The tabs of the action sets of a layout, with the layers after their sets. Nothing for a single one.
 pub(super) fn set_tabs(ui: &mut Ui, layout: &Compiled, set: &mut usize) {
     if layout.sets.len() < 2 {
@@ -662,15 +668,18 @@ fn setting_card(ui: &mut Ui, setting: &Setting, settings: &Settings) -> Option<S
             s::setting(ui, &label, "", |ui| s::choose(ui, &mut now, &rows)).then(|| now.to_string())
         }
         Range(from, to, step, usual, unit, after) => {
-            let old = settings.or(setting.key, usual).clamp(from, to);
+            // A slider that is being drawn moves the file only once it stops: each change is written to the disk.
+            // Until then its value waits here.
+            let id = ui.scope_id().with(("knob", setting.key));
+            let old = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| settings.or(setting.key, usual).clamp(from, to));
             let mut now = old;
             let digits = if unit >= 100.0 && unit < 327.0 { 2 } else if unit == 10.0 { 1 } else { 0 };
             let shown = format!("{}{after}", i18n::decimal(f64::from(now / unit), digits));
             s::setting_slider(ui, &label, "", &shown, &mut now, from..=to, step, Some(usual), None);
-            // A slider that is being drawn moves the file only once it stops: each change is written to the disk.
-            let id = ui.scope_id().with(("knob", setting.key));
             if now != old {
                 ui.data_mut(|d| d.insert_temp(id, now));
+                // The number over the slider is painted before it.
+                ui.ctx().request_repaint();
             }
             let waiting = ui.data(|d| d.get_temp::<f32>(id));
             waiting.filter(|_| !ui.input(|i| i.pointer.primary_down())).map(|now| {
@@ -1060,6 +1069,7 @@ impl Open {
             ui.set_width(s::dialog_width(ui.ctx(), 560.0));
             ui.spacing_mut().item_spacing.y = 0.0;
             s::dialog_title(ui, &t!("{input} Settings", input = input_name(place.source, &mode, &place.input)), false);
+            s::gap(ui, 8.0);
             s::dialog_body(ui, |ui| {
                 let analog = matches!(place.source, Source::LeftTrigger | Source::RightTrigger) || place.source.stick() || place.source.pad();
                 let kinds: Vec<(ActivatorKind, &str)> = ActivatorKind::ALL.iter().map(|(k, _)| *k).filter(|k| analog || !matches!(k, ActivatorKind::Soft | ActivatorKind::Analog)).map(|k| (k, activator_name(k))).collect();

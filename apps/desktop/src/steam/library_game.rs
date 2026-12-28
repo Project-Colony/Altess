@@ -844,7 +844,7 @@ impl Library {
         let heart = game.custom.is_none();
         let round = |back: f32| Rect::from_min_size(pos2(row.right() - 32.0 - 42.0 * back, row.center().y - 16.0), Vec2::splat(32.0));
         let last = if heart { 1.0 } else { 0.0 };
-        let pad = game.custom.is_none() && super::controller_layout::offered(ctx, game.id);
+        let pad = game.custom.is_none() && super::controller_layout::offered();
         if pad && round_button(ui, "pad", round(last + 2.0), glyphs::PAD, t!("Configure Controller"), false, None).clicked() {
             self.menu_request = Some((game.id, MenuAct::Layout));
         }
@@ -1815,12 +1815,18 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_game_for_controllers_has_the_way_to_its_layout() {
+    fn a_connected_controller_brings_the_way_to_the_layout_of_the_game() {
         let mut bench = Bench::new(true);
         bench.state.apps.as_mut().unwrap().get_mut(&620).unwrap().categories = vec![28];
+        let at = pos2(834.0, 353.0);
+        bench.frame(vec![]);
+        for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(at, true)], vec![button(at, false)]] {
+            bench.frame(events);
+        }
+        assert!(bench.library.menu_request.is_none(), "Steam shows nothing there without a controller");
+        super::super::controller_layout::CONNECTED.set(true);
         bench.frame(vec![]);
         // Left of the cog, and before it for the keyboard too.
-        let at = pos2(834.0, 353.0);
         let mut reached = Vec::new();
         for _ in 0..3 {
             bench.frame(vec![key(egui::Key::Tab)]);
