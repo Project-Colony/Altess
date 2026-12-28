@@ -1833,7 +1833,7 @@ pub(super) mod tests {
             bench.frame(events);
         }
         assert!(bench.library.menu_request.is_none(), "Steam shows nothing there without a controller");
-        super::super::controller_layout::CONNECTED.set(true);
+        super::super::controller_layout::CONNECTED.set(Some(client::PadParts::ALL));
         bench.frame(vec![]);
         // Left of the cog, and before it for the keyboard too.
         let mut reached = Vec::new();

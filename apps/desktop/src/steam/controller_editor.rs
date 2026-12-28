@@ -93,6 +93,8 @@ pub(super) struct Editor {
     /// The settings of a group are open, with their title.
     tuning: Option<(String, Source, Mode)>,
     rename: Option<Rename>,
+    /// The action set or layer that goes, once the player says so.
+    remove: Option<usize>,
 }
 
 enum Rename {
@@ -104,7 +106,7 @@ enum Rename {
 
 impl Editor {
     pub fn asks(&self) -> bool {
-        self.choose.is_some() || self.timing.is_some() || self.tuning.is_some() || self.rename.is_some()
+        self.choose.is_some() || self.timing.is_some() || self.tuning.is_some() || self.rename.is_some() || self.remove.is_some()
     }
 }
 
@@ -168,6 +170,12 @@ pub(super) fn activator_name(kind: ActivatorKind) -> &'static str {
         ActivatorKind::Chord => t!("Button Chord"),
         ActivatorKind::Analog => t!("Analog|layout"),
     }
+}
+
+/// Where an analog activator goes to.
+pub(super) fn axis_name(act: &Activator) -> String {
+    let at = act.settings.or("activator_output_axis", 0.0) as i32;
+    AXES.iter().find(|(n, _)| *n == at).map(|(_, name)| i18n::tr_dyn(name)).unwrap_or_default()
 }
 
 pub(super) fn input_name(source: Source, mode: &Mode, input: &str) -> String {
@@ -265,6 +273,11 @@ fn set_name(set: &ActionSet) -> &str {
     if set.title == "Default" { t!("Default") } else { &set.title }
 }
 
+/// "Long Press: Jump".
+pub(super) fn joined(what: &str, name: &str) -> String {
+    t!("{what}: {name}", what = what, name = name)
+}
+
 /// What a command does, without the name its author gave it.
 fn output_name(output: &Output, layout: &Compiled) -> String {
     let set = |n: usize| layout.sets.get(n - 1).map_or_else(|| n.to_string(), |s| set_name(s).into());
@@ -281,13 +294,13 @@ fn output_name(output: &Output, layout: &Compiled) -> String {
         Output::Wheel(_) => t!("Scroll Wheel Down").into(),
         Output::MouseMove => t!("As Mouse").into(),
         Output::Native(_, action) => action.clone(),
-        Output::Set(n) => format!("{}: {}", t!("Change Action Set"), set(*n)),
-        Output::AddLayer(n) => format!("{}: {}", t!("Add Action Set Layer"), set(*n)),
-        Output::RemoveLayer(n) => format!("{}: {}", t!("Remove Action Set Layer"), set(*n)),
-        Output::HoldLayer(n) => format!("{}: {}", t!("Hold Action Set Layer"), set(*n)),
+        Output::Set(n) => joined(t!("Change Action Set"), &set(*n)),
+        Output::AddLayer(n) => joined(t!("Add Action Set Layer"), &set(*n)),
+        Output::RemoveLayer(n) => joined(t!("Remove Action Set Layer"), &set(*n)),
+        Output::HoldLayer(n) => joined(t!("Hold Action Set Layer"), &set(*n)),
         Output::Shift(source, group) => {
             let mode = layout.group_id(group).map(|at| mode_name(&layout.groups[at].mode)).unwrap_or_default();
-            format!("{}: {} ({mode})", t!("Mode Shift"), source_name(*source))
+            joined(t!("Mode Shift"), &format!("{} ({mode})", source_name(*source)))
         }
         Output::Cursor(..) => t!("Move Cursor").into(),
         Output::Turn(degrees, _) => t!("Turn Camera {n}°", n = degrees),
@@ -335,6 +348,10 @@ use Knob::{Buttons, Choice, Range, Switch};
 const CURVES: &[(i32, &str)] = &[(0, "Linear|layout"), (1, "Aggressive|layout"), (2, "Relaxed|layout"), (3, "Wide|layout"), (4, "Extra Wide"), (5, "Custom Curve")];
 const HAPTICS: &[(i32, &str)] = &[(0, "Off|layout"), (1, "Low"), (2, "Medium|layout"), (3, "High")];
 const STICKS: &[(i32, &str)] = &[(0, "Left Joystick"), (1, "Right Joystick"), (2, "Relative Mouse")];
+const AXES: &[(i32, &str)] = &[
+    (0, "Left Trigger"), (1, "Right Trigger"), (2, "Left Stick Right"), (3, "Left Stick Left"), (4, "Left Stick Up"), (5, "Left Stick Down"),
+    (6, "Right Stick Right"), (7, "Right Stick Left"), (8, "Right Stick Up"), (9, "Right Stick Down"),
+];
 const DAMPENING: &[(i32, &str)] = &[
     (0, "Off|layout"), (1, "Right Trigger Soft Pull Dampening"), (2, "Left Trigger Soft Pull Dampening"), (3, "Both Trigger Soft Pull Dampening"),
     (4, "Right Trigger Soft/Full Pull Dampening"), (5, "Left Trigger Soft/Full Pull Dampening"), (6, "Both Trigger Soft/Full Pull Dampening"),
@@ -543,10 +560,7 @@ fn activator_settings(kind: ActivatorKind) -> Vec<&'static Setting> {
         set("gyro_ratchet_button_requireany_or_all", "Require Any/All Chord Buttons", Choice(0, &[(0, "Any|buttons"), (1, "All|buttons")])),
         set("deadzone_inner_radius", "Analog Range Start", RADIUS),
         set("deadzone_outer_radius", "Analog Range End", Range(0.0, 32767.0, 327.67, 32767.0, 327.67, " %")),
-        set("activator_output_axis", "Output Axis", Choice(0, &[
-            (0, "Left Trigger"), (1, "Right Trigger"), (2, "Left Stick Right"), (3, "Left Stick Left"), (4, "Left Stick Up"), (5, "Left Stick Down"),
-            (6, "Right Stick Right"), (7, "Right Stick Left"), (8, "Right Stick Up"), (9, "Right Stick Down"),
-        ])),
+        set("activator_output_axis", "Output Axis", Choice(0, AXES)),
         set("delay_start", "Fire Start Delay", Range(0.0, 1000.0, 1.0, 0.0, 1.0, " ms")),
         set("delay_end", "Fire End Delay", Range(0.0, 1000.0, 1.0, 0.0, 1.0, " ms")),
         set("hold_repeats", "Hold to Repeat (Turbo)", Switch(false)),
@@ -621,12 +635,17 @@ pub(super) fn place_of(source: Source, mode: &Mode, input: &str) -> usize {
     listed.iter().position(|name| *name == input).unwrap_or(listed.len())
 }
 
+fn group_in(layout: &Compiled, set: usize, source: Source) -> Option<&Group> {
+    let (_, at) = layout.sets.get(set)?.active.iter().rfind(|(s, _)| *s == source)?;
+    Some(&layout.groups[layout.group_at(*at)?])
+}
+
 /// The tabs of the action sets of a layout, with the layers after their sets. Nothing for a single one.
 pub(super) fn set_tabs(ui: &mut Ui, layout: &Compiled, set: &mut usize) {
     if layout.sets.len() < 2 {
         return;
     }
-    let names: Vec<String> = layout.sets.iter().map(|s| if s.layer { t!("{name} (Layer)", name = set_name(s)) } else { set_name(s).into() }).collect();
+    let names: Vec<String> = layout.sets.iter().map(|s| if s.layer { t!("Layer: {name}", name = set_name(s)) } else { set_name(s).into() }).collect();
     let options: Vec<(usize, &str)> = names.iter().enumerate().map(|(n, name)| (n, name.as_str())).collect();
     s::setting(ui, t!("Action Set"), "", |ui| s::choose(ui, set, &options));
     s::gap(ui, 4.0);
@@ -716,12 +735,12 @@ impl Open {
     pub(super) fn edit_page(&mut self, ui: &mut Ui, ctx: &mut Ctx, part: Part) {
         let layout = Compiled::read(&self.draft());
         if part == Part::Sets {
-            self.sets_page(ui, ctx, &layout);
+            self.sets_page(ui, &layout);
         } else {
             let mut set = self.set.min(layout.sets.len() - 1);
             set_tabs(ui, &layout, &mut set);
             self.set = set;
-            for source in part.sources() {
+            for source in part.sources().iter().filter(|source| self.has(**source, "")).collect::<Vec<_>>() {
                 self.source_cards(ui, ctx, &layout, *source);
             }
             if part == Part::Buttons {
@@ -732,18 +751,48 @@ impl Open {
         self.timing_dialog(ui, ctx, &layout);
         self.tuning_dialog(ui, ctx, &layout);
         self.rename_dialog(ui, ctx, &layout);
+        self.remove_dialog(ui, ctx, &layout);
+    }
+
+    /// Does a connected controller have this part? Without a controller every part can be set up.
+    fn has(&self, source: Source, input: &str) -> bool {
+        let PadParts { trackpads: [left, right, center], gyro, capture, grips } = self.parts;
+        match (source, input) {
+            (Source::LeftPad, _) => left,
+            (Source::RightPad, _) => right,
+            (Source::CenterPad, _) => center,
+            (Source::Gyro, _) => gyro,
+            (_, "button_capture") => capture,
+            (_, "button_back_right_upper") => grips & 1 != 0,
+            (_, "button_back_left_upper") => grips & 2 != 0,
+            (_, "button_back_right") => grips & 4 != 0,
+            (_, "button_back_left") => grips & 8 != 0,
+            _ => true,
+        }
+    }
+
+    /// Is there anything on this page?
+    pub(super) fn shows(&self, part: Part) -> bool {
+        part == Part::Sets || part.sources().iter().any(|source| self.has(*source, ""))
     }
 
     /// The group of a source in the set on the page. A layer shows only what it changes.
     fn group_of<'a>(&self, layout: &'a Compiled, source: Source) -> Option<&'a Group> {
-        let (_, at) = layout.sets.get(self.set)?.active.iter().rfind(|(s, _)| *s == source)?;
-        Some(&layout.groups[layout.group_at(*at)?])
+        group_in(layout, self.set, source)
+    }
+
+    /// The group that has the click of a stick now: a layer without one leaves it to its set.
+    fn click_of(&self, layout: &Compiled, source: Source) -> Option<String> {
+        let group = self.group_of(layout, source).or_else(|| group_in(layout, layout.base_of(self.set), source));
+        group.filter(|_| source.stick()).map(|group| group.id.clone())
     }
 
     fn source_cards(&mut self, ui: &mut Ui, ctx: &mut Ctx, layout: &Compiled, source: Source) {
         s::group_title(ui, source_name(source));
         let group = self.group_of(layout, source);
-        if !self.behavior_card(ui, ctx, layout, source, group, false) && let Some(group) = group {
+        self.behavior_card(ui, ctx, layout, source, group, false);
+        // Also in the frame of a new behavior, with what was there before: a page that is short for one frame loses its place.
+        if let Some(group) = group {
             self.group_inputs(ui, ctx, layout, source, group);
         }
         // What the part does while the button of a mode shift is down.
@@ -751,15 +800,14 @@ impl Open {
             let Some(group) = layout.group_id(&id).map(|at| &layout.groups[at]) else { continue };
             s::group_title(ui, &t!("Mode Shift - {part}", part = source_name(source)));
             ui.push_id(&id, |ui| {
-                if !self.behavior_card(ui, ctx, layout, source, Some(group), true) {
-                    self.group_inputs(ui, ctx, layout, source, group);
-                }
+                self.behavior_card(ui, ctx, layout, source, Some(group), true);
+                self.group_inputs(ui, ctx, layout, source, group);
             });
         }
     }
 
-    /// What a part does as a whole, and the way to its settings. True when that changed.
-    fn behavior_card(&mut self, ui: &mut Ui, ctx: &mut Ctx, layout: &Compiled, source: Source, group: Option<&Group>, shift: bool) -> bool {
+    /// What a part does as a whole, and the way to its settings.
+    fn behavior_card(&mut self, ui: &mut Ui, ctx: &mut Ctx, layout: &Compiled, source: Source, group: Option<&Group>, shift: bool) {
         let layer = layout.sets[self.set].layer && !shift;
         let old = group.map_or(Mode::Disabled, |g| g.mode.clone());
         let mut modes: Vec<Mode> = modes_of(source).to_vec();
@@ -784,21 +832,23 @@ impl Open {
             self.editor.tuning = Some((group.id.clone(), source, old.clone()));
         }
         if at == was {
-            return false;
+            return;
         }
         let set = self.set;
         match (modes.get(at).cloned(), group.filter(|_| shift)) {
             (Some(mode), Some(group)) => self.change(ctx, |doc| {
-                doc.set_group_mode(&group.id, &mode);
-                first_commands(doc, &group.id, source, &old, &mode);
+                let click = source.stick().then_some(group.id.as_str());
+                new_way(doc, source, &old, &mode, click, |doc| {
+                    doc.set_group_mode(&group.id, &mode);
+                    group.id.clone()
+                });
             }),
-            (Some(mode), None) => self.change(ctx, |doc| {
-                let group = doc.set_mode(set, source, &mode);
-                first_commands(doc, &group, source, &old, &mode);
-            }),
+            (Some(mode), None) => {
+                let click = self.click_of(layout, source);
+                self.change(ctx, |doc| _ = new_way(doc, source, &old, &mode, click.as_deref(), |doc| doc.set_mode(set, source, &mode)));
+            }
             (None, _) => self.change(ctx, |doc| doc.unbind(set, source)),
         }
-        true
     }
 
     fn group_inputs(&mut self, ui: &mut Ui, ctx: &mut Ctx, layout: &Compiled, source: Source, group: &Group) {
@@ -824,6 +874,10 @@ impl Open {
         let empty = Group { id: String::new(), mode: Mode::Switches, settings: Settings::default(), inputs: Vec::new(), actions: Vec::new() };
         let group = self.group_of(layout, Source::Switches).unwrap_or(&empty);
         for (title, inputs) in SWITCHES {
+            let inputs: Vec<_> = inputs.iter().filter(|input| self.has(Source::Switches, input)).collect();
+            if inputs.is_empty() {
+                continue;
+            }
             s::group_title(ui, &i18n::tr_dyn(title));
             for input in inputs {
                 self.input_cards(ui, ctx, layout, Source::Switches, group, input);
@@ -851,10 +905,7 @@ impl Open {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let more = s::icon_button(ui, icons::GEAR, t!("Settings"), false, 0, 34.0);
                 if act.kind == ActivatorKind::Analog {
-                    let axis = act.settings.number("activator_output_axis").map(|n| n as usize);
-                    let names = ["Left Trigger", "Right Trigger", "Left Stick Right", "Left Stick Left", "Left Stick Up", "Left Stick Down", "Right Stick Right", "Right Stick Left", "Right Stick Up", "Right Stick Down"];
-                    let name = axis.and_then(|n| names.get(n)).map(|n| i18n::tr_dyn(n)).unwrap_or_default();
-                    ui.add_enabled_ui(false, |ui| command_button(ui, &name));
+                    ui.add_enabled_ui(false, |ui| command_button(ui, &axis_name(act)));
                     return more;
                 }
                 let each = ui.available_width() / act.bindings.len().max(1) as f32 - 28.0 - 8.0;
@@ -958,6 +1009,9 @@ impl Open {
             s::gap(ui, 14.0);
             s::dialog_body(ui, |ui| {
                 let mut row = |ui: &mut Ui, list: Vec<Output>| {
+                    if list.is_empty() {
+                        return;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                         for output in list {
@@ -1009,12 +1063,12 @@ impl Open {
                         s::field_title(ui, t!("Mode Shift"));
                         s::text(ui, t!("While the button is down, another part of the controller works in another way."), 13.0, 18.0, s::TEXT_DIM);
                         s::gap(ui, 8.0);
-                        for source in [Source::RightStick, Source::LeftStick, Source::RightPad, Source::LeftPad, Source::Diamond, Source::Dpad, Source::Gyro].into_iter().filter(|s| *s != place.source) {
+                        for source in [Source::RightStick, Source::LeftStick, Source::RightPad, Source::LeftPad, Source::Diamond, Source::Dpad, Source::Gyro].into_iter().filter(|s| *s != place.source && self.has(*s, "")) {
                             let modes: Vec<&Mode> = modes_of(source).iter().collect();
                             let names: Vec<String> = modes.iter().map(|m| mode_name(m)).collect();
                             let rows: Vec<(usize, &str)> = names.iter().enumerate().map(|(n, name)| (n, name.as_str())).collect();
                             let now = usize::MAX;
-                            if let Some(n) = s::setting(ui, source_name(source), "", |ui| s::pick(ui, now, &rows)) {
+                            if let Some(n) = s::setting(ui, source_name(source), "", |ui| s::pick(ui, now, &rows, t!("Choose…"))) {
                                 shift = Some((source, modes[n].clone()));
                             }
                         }
@@ -1036,16 +1090,19 @@ impl Open {
             list.push(Activator { kind: ActivatorKind::Full, settings: Settings::default(), bindings: Vec::new() });
         }
         let (set, n) = (self.set, place.activator.min(list.len() - 1));
+        let click = shift.as_ref().and_then(|(source, _)| self.click_of(layout, *source));
         self.change(ctx, |doc| {
             let output = match shift {
                 Some((source, mode)) => {
-                    let group = doc.shift_group(set, source, &mode);
-                    first_commands(doc, &group, source, &Mode::Disabled, &mode);
+                    let group = new_way(doc, source, &Mode::Disabled, &mode, click.as_deref(), |doc| doc.shift_group(set, source, &mode));
                     Output::Shift(source, group)
                 }
                 None => picked.unwrap_or(Output::Unassigned),
             };
-            let binding = Binding::new(output, "");
+            // The menu over the game shows the name of an entry, and would have only the command to show without one.
+            let entry = place.input.starts_with("touch_menu_button_") && output != Output::Unassigned;
+            let name = if entry { output_name(&output, &Compiled::read(doc)) } else { String::new() };
+            let binding = Binding::new(output, &name);
             match list[n].bindings.get_mut(place.binding) {
                 Some(old) => *old = binding,
                 None => list[n].bindings.push(binding),
@@ -1147,29 +1204,39 @@ impl Open {
             ui.set_width(s::dialog_width(ui.ctx(), 460.0));
             s::dialog_title(ui, &title, false);
             let field = s::input(ui, name, "", ui.available_width(), false);
-            w::autofocus(&field, name.is_empty());
+            if w::autofocus(&field, true) {
+                // What is typed takes the place of the name that is there.
+                let mut state = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+                let end = egui::text::CCursor::new(name.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+                state.store(ui.ctx(), field.id);
+            }
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let button = s::dialog_buttons(ui, &[(t!("OK"), Look::Blue, true), (t!("Cancel"), Look::Grey, true)]);
             if entered { Some(0) } else { button }
         });
+        // A name that a file cannot hold is none.
+        let some = |name: &str| name.chars().any(|c| c != '#' && !c.is_whitespace());
         match modal.inner {
             Some(0) => match rename {
-                Rename::Set(n, name) if !name.trim().is_empty() => self.change(ctx, |doc| doc.rename_set(n, &name)),
-                Rename::NewSet(name) if !name.trim().is_empty() => {
-                    let copy = self.set;
+                // The name on the page can be a translation, which must not get into the file.
+                Rename::Set(n, name) if layout.sets.get(n).is_some_and(|set| set_name(set) == name) => {}
+                Rename::Set(n, name) if some(&name) => self.change(ctx, |doc| doc.rename_set(n, &name)),
+                Rename::NewSet(name) if some(&name) => {
+                    let copy = layout.base_of(self.set);
                     let mut made = 0;
                     self.change(ctx, |doc| made = doc.add_set(&name, Some(copy)));
                     self.set = made;
                 }
-                Rename::NewLayer(n, name) if !name.trim().is_empty() => {
+                Rename::NewLayer(n, name) if some(&name) => {
                     let mut made = 0;
                     self.change(ctx, |doc| made = doc.add_layer(n, &name));
                     self.set = made;
                 }
                 Rename::Command(place, name) => {
                     let mut list = self.activators(layout, &place);
-                    if let Some(binding) = list.get_mut(place.activator).and_then(|a| a.bindings.get_mut(place.binding)) {
-                        *binding = Binding::new(binding.output.clone(), &name);
+                    if let Some(binding) = list.get_mut(place.activator).and_then(|a| a.bindings.get_mut(place.binding)).filter(|b| b.label != name) {
+                        *binding = binding.named(&name);
                         self.write(ctx, place.source, &place.group, &place.input, list);
                     }
                 }
@@ -1180,8 +1247,32 @@ impl Open {
         }
     }
 
-    fn sets_page(&mut self, ui: &mut Ui, ctx: &mut Ctx, layout: &Compiled) {
-        let mut remove = None;
+    fn remove_dialog(&mut self, ui: &mut Ui, ctx: &mut Ctx, layout: &Compiled) {
+        let Some(n) = self.editor.remove.take() else { return };
+        let Some(set) = layout.sets.get(n) else { return };
+        let name = set_name(set);
+        let (title, question) = if set.layer {
+            (t!("Remove Layer: {name}", name = name), t!("Are you sure you want to remove layer {name}?", name = name))
+        } else {
+            (t!("Remove Set: {name}", name = name), t!("Are you sure you want to remove set {name}?", name = name))
+        };
+        let modal = w::modal(ui.ctx(), Id::unique("steam-layout-remove")).show(ui.ctx(), |ui| {
+            ui.set_width(s::dialog_width(ui.ctx(), 460.0));
+            s::dialog_title(ui, &title, true);
+            s::dialog_text(ui, &question);
+            s::dialog_buttons(ui, &[(t!("Remove|steam"), Look::Red, true), (t!("Cancel"), Look::Grey, true)])
+        });
+        match modal.inner {
+            Some(0) => {
+                self.change(ctx, |doc| doc.remove_set(n));
+                self.set = 0;
+            }
+            None if !modal.should_close() => self.editor.remove = Some(n),
+            _ => {}
+        }
+    }
+
+    fn sets_page(&mut self, ui: &mut Ui, layout: &Compiled) {
         for (n, set) in layout.sets.iter().enumerate() {
             let parent = set.parent.as_ref().and_then(|p| layout.sets.iter().find(|s| s.name == *p)).map(set_name);
             let help = if set.layer { t!("Layer of {set}", set = parent.unwrap_or_default()) } else { String::new() };
@@ -1189,7 +1280,7 @@ impl Open {
             s::setting(ui, set_name(set), &help, |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if ui.add_enabled_ui(!lone, |ui| s::card_button(ui, if set.layer { t!("Remove Layer") } else { t!("Remove Set") })).inner.clicked() {
-                    remove = Some(n);
+                    self.editor.remove = Some(n);
                 }
                 if s::card_button(ui, t!("Rename")).clicked() {
                     self.editor.rename = Some(Rename::Set(n, set_name(set).into()));
@@ -1205,17 +1296,13 @@ impl Open {
         }
         s::gap(ui, 10.0);
         s::text(ui, t!("A new action set starts as a copy of the one that was on the pages before. A layer starts empty and changes only what you give it."), 13.0, 18.0, s::TEXT_DIM);
-        if let Some(n) = remove {
-            self.change(ctx, |doc| doc.remove_set(n));
-            self.set = 0;
-        }
     }
 
     /// The settings that players look for most, without the way through the editor.
     pub(super) fn quick_settings(&mut self, ui: &mut Ui, ctx: &mut Ctx, doc: &LayoutDocument) {
         let layout = Compiled::read(doc);
         let stick = self.group_of(&layout, Source::RightStick).filter(|g| g.actions.is_empty());
-        let gyro = self.group_of(&layout, Source::Gyro);
+        let gyro = self.group_of(&layout, Source::Gyro).filter(|_| self.has(Source::Gyro, ""));
         let mouse = stick.filter(|g| g.mode == Mode::JoystickMouse || g.settings.number("output_joystick") == Some(2.0));
         let turns = gyro.filter(|g| g.mode == Mode::GyroToMouse).or(stick.filter(|g| g.mode == Mode::FlickStick));
         let moves = gyro.filter(|g| matches!(g.mode, Mode::GyroToMouse | Mode::GyroToJoystick));
@@ -1265,8 +1352,20 @@ fn tab_of(output: &Output) -> Tab {
     }
 }
 
+/// Give a part another way of working. `make` names the group that has it. The click of a stick is a button of its own,
+/// which stays as it is in the group `click`.
+fn new_way(doc: &mut LayoutDocument, source: Source, old: &Mode, mode: &Mode, click: Option<&str>, make: impl FnOnce(&mut LayoutDocument) -> String) -> String {
+    let before = doc.clone();
+    let group = make(doc);
+    first_commands(doc, &group, source, old, mode);
+    if let Some(from) = click.filter(|_| *mode != Mode::Disabled) {
+        doc.copy_input("click", &group, &before, from);
+    }
+    group
+}
+
 /// A part that changes its way of working starts with commands that make sense for it, as in Steam:
-/// four keys for a direction pad, the click it had before.
+/// four keys for a direction pad, the click of a stick.
 fn first_commands(doc: &mut LayoutDocument, group: &str, source: Source, old: &Mode, mode: &Mode) {
     let layout = Compiled::read(doc);
     let Some(now) = layout.group_id(group).map(|at| &layout.groups[at]) else { return };

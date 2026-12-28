@@ -13,7 +13,7 @@ use super::*;
 use crate::steam::glyphs;
 use crate::steam::settings_window::{self as window, Entry};
 use crate::steam::web_style::count;
-use client::{BindingChoice, BindingOrigin, Command, CommunityCursor, CommunityLayout, InputConfigReport, LayoutDocument, LayoutRequest};
+use client::{BindingChoice, BindingOrigin, Command, CommunityCursor, CommunityLayout, InputConfigReport, LayoutDocument, LayoutRequest, PadParts};
 use egui::{Color32, CornerRadius, Id, Rect, Role, Vec2, ViewportId, WidgetInfo, pos2};
 use ui::steam_style::{self as s, Look, hex};
 use client::controller::layout::{ActivatorKind, Input, Layout as Compiled, Mode, Source};
@@ -86,6 +86,8 @@ struct Open {
     preview: Option<Item>,
     /// The action set that the page shows.
     set: usize,
+    /// What the connected controllers have, or everything while none is connected.
+    parts: PadParts,
     online: Online,
     search: String,
     editor: Editor,
@@ -105,15 +107,20 @@ fn window_id() -> ViewportId {
 /// Whether the page and the menu of a game lead here: like Steam, only while a controller is connected.
 /// The properties of a game always do.
 pub(super) fn offered() -> bool {
+    connected().is_some()
+}
+
+/// What the connected controllers have, if there are any.
+fn connected() -> Option<PadParts> {
     #[cfg(test)]
     return CONNECTED.get();
     #[cfg(not(test))]
-    return client::connected_pad_summary().total > 0;
+    return Some(client::connected_pad_summary()).filter(|pads| pads.total > 0).map(|pads| pads.parts);
 }
 
 // What the tests see does not depend on the controllers of the computer they run on.
 #[cfg(test)]
-thread_local!(pub(super) static CONNECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+thread_local!(pub(super) static CONNECTED: std::cell::Cell<Option<PadParts>> = const { std::cell::Cell::new(None) });
 
 fn account(ctx: &Ctx) -> u32 {
     (ctx.state.steam_id & 0xffff_ffff) as u32
@@ -211,6 +218,7 @@ impl Open {
             items: Vec::new(),
             preview: None,
             set: 0,
+            parts: PadParts::ALL,
             online: Online::default(),
             search: String::new(),
             editor: Editor::default(),
@@ -276,12 +284,19 @@ impl Open {
     }
 
     fn apply(&mut self, choice: BindingChoice) {
+        // A layout that is still on its way was asked for before this one.
+        self.online.fetching = None;
         client::set_app_binding(self.app, choice);
         (self.choice, self.preview, self.view, self.set) = (None, None, View::Current, 0);
     }
 
+    /// The chosen layout is not on this computer: what was found in its place is not shown for it.
+    fn missing(&self) -> bool {
+        self.report.as_ref().is_some_and(|r| r.missing)
+    }
+
     fn document(&self) -> Option<&LayoutDocument> {
-        self.report.as_ref()?.document.as_ref()
+        self.report.as_ref().filter(|r| !r.missing)?.document.as_ref()
     }
 
     /// What the editor starts from: the layout in use, or that of a plain gamepad.
@@ -293,6 +308,7 @@ impl Open {
 
     /// Change the layout. The first change of a layout that is not the player's makes a copy that is.
     fn change(&mut self, ctx: &mut Ctx, edit: impl FnOnce(&mut LayoutDocument)) {
+        self.online.fetching = None;
         let mut doc = self.draft();
         edit(&mut doc);
         let choice = client::app_binding(self.app);
@@ -356,13 +372,22 @@ impl Open {
 
     fn list_and_page(&mut self, ui: &mut Ui, ctx: &mut Ctx) -> bool {
         self.refresh(ctx);
+        self.parts = connected().unwrap_or(PadParts::ALL);
+        if let View::Edit(part) = self.view {
+            // Another choice or another controller can come while the page is open.
+            if self.missing() {
+                self.view = View::Current;
+            } else if !self.shows(part) {
+                self.view = View::Edit(Part::Buttons);
+            }
+        }
         let dialog = self.asks();
         let typing = ui.ctx().text_edit_focused();
         let escape = !dialog && !typing && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         let editing = matches!(self.view, View::Edit(_));
         let names = if editing {
-            Part::ALL.iter().map(|part| (View::Edit(*part), part.name())).collect()
+            Part::ALL.iter().filter(|part| self.shows(**part)).map(|part| (View::Edit(*part), part.name())).collect()
         } else {
             vec![
                 (View::Current, t!("Current Button Layout")),
@@ -419,8 +444,19 @@ impl Open {
     fn current(&self) -> Option<Item> {
         let report = self.report.as_ref()?;
         let choice = client::app_binding(self.app);
-        let mut item = self.items.iter().find(|i| i.choice == choice || report.active_path.is_some() && matches!(&i.choice, BindingChoice::LocalFile(p) if Some(p) == report.active_path.as_ref())).cloned();
-        if item.is_none() && let Some(doc) = &report.document {
+        let mut item = self.items.iter().find(|i| i.choice == choice || !report.missing && report.active_path.is_some() && matches!(&i.choice, BindingChoice::LocalFile(p) if Some(p) == report.active_path.as_ref())).cloned();
+        if item.is_none() && report.missing {
+            item = Some(Item {
+                title: if let BindingChoice::Workshop(id) = choice { t!("Workshop #{id}", id = id) } else { self.name.clone() },
+                by: String::new(),
+                about: String::new(),
+                kind: String::new(),
+                origin: BindingOrigin::Official(0),
+                doc: None,
+                votes: None,
+                choice,
+            });
+        } else if item.is_none() && let Some(doc) = &report.document {
             let by = if report.active_workshop_id.is_some() { t!("Official Layout for {game}", game = &self.name) } else { String::new() };
             item = Some(Item {
                 title: doc.title().map(String::from).unwrap_or_else(|| self.name.clone()),
@@ -446,7 +482,11 @@ impl Open {
             return;
         };
         layout_row(ui, &item, true, None);
-        self.current_buttons(ui, ctx, true);
+        self.current_buttons(ui, ctx, !self.missing());
+        if self.missing() {
+            s::note(ui, t!("What it does is shown once it is on this computer."));
+            return;
+        }
         if let Some(doc) = item.doc.or_else(|| self.document().cloned().map(Arc::new)) {
             self.quick_settings(ui, ctx, &doc);
             contents(ui, &doc, &mut self.set);
@@ -457,7 +497,7 @@ impl Open {
         s::gap(ui, 4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if s::button(ui, t!("Edit Layout"), Look::Blue).clicked() {
+            if ui.add_enabled_ui(!self.missing(), |ui| s::button(ui, t!("Edit Layout"), Look::Blue)).inner.clicked() {
                 self.view = View::Edit(Part::Buttons);
             }
             if s::button(ui, t!("Load New Layout"), Look::Grey).clicked() {
@@ -695,7 +735,11 @@ impl Open {
                     let report = self.report.as_ref();
                     let path = report.and_then(|r| r.active_path.as_ref()).map(|p| p.display().to_string());
                     let id = report.and_then(|r| r.active_workshop_id).map(|id| id.to_string());
-                    for (name, value) in [(t!("Title|layout"), &item.title), (t!("Author|layout"), &item.by), (t!("Description"), &item.about), (t!("Made for"), &kind_name(&item.kind))] {
+                    let author = self.online.items.iter().find(|found| item.choice == BindingChoice::Community(found.id)).map(|found| ctx.state.persona(found.author).name);
+                    for (name, value) in [
+                        (t!("Title|layout"), &item.title), (t!("Author|layout"), &author.unwrap_or_default()), (t!("Origin|layout"), &item.by),
+                        (t!("Description"), &item.about), (t!("Made for"), &kind_name(&item.kind)),
+                    ] {
                         detail(ui, name, value);
                     }
                     detail(ui, t!("Layout ID"), &id.unwrap_or_default());
@@ -877,11 +921,11 @@ fn contents_line(ui: &mut Ui, name: &str, what: &str) {
 fn commands_of(input: &Input, layout: &Compiled) -> String {
     let activators = input.activators.iter().filter_map(|act| {
         let commands: Vec<String> = act.bindings.iter().filter(|b| b.output != Output::Unassigned).map(|b| editor::binding_name(b, layout)).collect();
-        let commands = commands.join(" + ");
+        let commands = if act.kind == ActivatorKind::Analog { editor::axis_name(act) } else { commands.join(" + ") };
         match act.kind {
             _ if commands.is_empty() => None,
             ActivatorKind::Full => Some(commands),
-            kind => Some(format!("{}: {commands}", editor::activator_name(kind))),
+            kind => Some(editor::joined(editor::activator_name(kind), &commands)),
         }
     });
     activators.collect::<Vec<_>>().join(", ")
@@ -900,6 +944,7 @@ mod tests {
         state: client::State,
         open: Open,
         time: f64,
+        height: f32,
         sent: Vec<Command>,
         shapes: Vec<egui::epaint::ClippedShape>,
         left: bool,
@@ -925,7 +970,7 @@ mod tests {
             theme.apply(&egui);
             let mut open = Open::new(app);
             (open.name, open.view) = ("Game".into(), view);
-            let mut bench = Self { egui, theme, state: Default::default(), open, time: 0.0, sent: Vec::new(), shapes: Vec::new(), left: false };
+            let mut bench = Self { egui, theme, state: Default::default(), open, time: 0.0, height: 2000.0, sent: Vec::new(), shapes: Vec::new(), left: false };
             bench.settle();
             bench
         }
@@ -938,7 +983,7 @@ mod tests {
 
         fn frame(&mut self, events: Vec<Event>) {
             self.time += 0.1;
-            let screen = Rect::from_min_size(Pos2::ZERO, vec2(SIZE[0], 2000.0));
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(SIZE[0], self.height));
             let input = RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
             let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
             let client = client::Client::from_sender(sender);
@@ -957,7 +1002,15 @@ mod tests {
         }
 
         fn click(&mut self, text: &str) {
-            let at = self.at(text);
+            self.click_at(self.at(text));
+        }
+
+        /// The cog of the command that says this.
+        fn cog(&mut self, text: &str) {
+            self.click_at(pos2(795.0, self.at(text).y));
+        }
+
+        fn click_at(&mut self, at: Pos2) {
             let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
             for events in [vec![Event::PointerMoved(at)], vec![], vec![press(true)], vec![press(false)]] {
                 self.frame(events);
@@ -988,9 +1041,280 @@ mod tests {
             texts.iter().rfind(|t| t.0 == text).unwrap_or_else(|| panic!("no {text:?} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center()
         }
 
+        /// The middle of the first text that says this: a button comes before the label of its row.
+        fn first(&self, text: &str) -> Pos2 {
+            window::texts(&self.shapes).into_iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text:?}")).1.center()
+        }
+
         fn has(&self, text: &str) -> bool {
             window::texts(&self.shapes).iter().any(|t| t.0 == text)
         }
+
+        fn layout(&self) -> Compiled {
+            Compiled::read(self.open.document().expect("a layout"))
+        }
+
+        /// Let the window hear what came from the client.
+        fn hear(&mut self, event: client::Event) {
+            let mut state = State { open: Some(std::mem::replace(&mut self.open, Open::new(0))), ..Default::default() };
+            state.on_event(&event);
+            self.open = state.open.unwrap();
+        }
+    }
+
+    /// A window with a layout of the player's own, on a page of the editor.
+    fn editor(app: AppId, part: Part, doc: &LayoutDocument) -> Bench {
+        let mut bench = Bench::new(app, View::Edit(part));
+        client::set_app_binding(app, client::save_custom_layout(0, app, doc).unwrap());
+        bench.settle();
+        bench
+    }
+
+    /// A layout with one group on one source.
+    fn single(source: &str, mode: &str, inputs: &str) -> LayoutDocument {
+        LayoutDocument::parse(&format!(r#""controller_mappings" {{ "version" "3" "title" "T" "group" {{ "id" "0" "mode" "{mode}" "inputs" {{ {inputs} }} }}
+            "preset" {{ "id" "0" "name" "Default" "group_source_bindings" {{ "0" "{source} active" }} }} }}"#)).unwrap()
+    }
+
+    const KEYBOARD: BindingChoice = BindingChoice::Template(TemplateChoice::BuiltIn(BuiltInTemplate::Keyboard));
+
+    #[test]
+    fn a_new_set_after_a_layer_is_a_copy_of_the_set_under_it() {
+        let mut bench = Bench::new(4_000_000_109, View::Edit(Part::Sets));
+        bench.click("Add Layer");
+        bench.click("OK");
+        bench.click("Add Action Set");
+        // The name in the field is selected: what is typed takes its place.
+        bench.frame(vec![Event::Text("Car".into())]);
+        bench.click("OK");
+        let sets = bench.layout().sets;
+        assert_eq!(sets.iter().map(|s| (s.title.as_str(), s.layer)).collect::<Vec<_>>(), [("Default", false), ("Car", false), ("New Default layer", true)]);
+        assert_eq!(sets[1].active.len(), sets[0].active.len());
+        assert!(!sets[1].active.is_empty() && sets[2].active.is_empty());
+    }
+
+    #[test]
+    fn a_set_goes_only_after_a_question() {
+        let mut bench = Bench::new(4_000_000_110, View::Edit(Part::Sets));
+        bench.click("Add Action Set");
+        bench.click("OK");
+        bench.click("Remove Set");
+        assert!(bench.has("Remove Set: New set") && bench.has("Are you sure you want to remove set New set?"));
+        bench.click("Cancel");
+        assert_eq!(bench.layout().sets.len(), 2);
+        bench.click("Remove Set");
+        bench.click("Remove");
+        assert_eq!(bench.layout().sets.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Default"]);
+        assert!(!bench.open.asks());
+    }
+
+    #[test]
+    fn a_stick_that_works_in_another_way_keeps_the_players_click() {
+        let mut bench = Bench::new(4_000_000_111, View::Edit(Part::Sticks));
+        bench.click("Left Stick Click");
+        bench.click("Keyboard");
+        bench.click("C Key");
+        // The list that says this, of the upper stick when both do.
+        let change = |bench: &mut Bench, from: &str, to: &str| {
+            bench.click_at(bench.first(from));
+            bench.click(to);
+        };
+        change(&mut bench, "Joystick", "Joystick Mouse");
+        assert_eq!(bench.open.document().unwrap().simple()[&Control::L3], [Output::Key(0x43)]);
+        // A stick without a click of its own gets the usual one, also beside new directions.
+        change(&mut bench, "Joystick", "Directional Pad");
+        let simple = bench.open.document().unwrap().simple();
+        assert_eq!((&simple[&Control::R3][..], &simple[&Control::RightStickUp][..]), (&[Output::Pad(Control::R3)][..], &[Output::Pad(Control::Up)][..]));
+
+        // A layer that gives the stick something else asks the set under it.
+        bench.open.view = View::Edit(Part::Sets);
+        bench.settle();
+        bench.click("Add Layer");
+        bench.click("OK");
+        bench.open.view = View::Edit(Part::Sticks);
+        bench.settle();
+        change(&mut bench, "From the action set", "Flick Stick");
+        let layout = bench.layout();
+        let click = &layout.groups[layout.sets[1].active[0].1].inputs[0];
+        assert_eq!((click.name.as_str(), &click.activators[0].bindings[0].output), ("click", &Output::Key(0x43)));
+    }
+
+    #[test]
+    fn another_name_leaves_the_command_as_it_is_written() {
+        let doc = single("button_diamond", "four_buttons", r#""button_a" { "activators" { "Full_Press" { "bindings" { "binding" "key_press KEYPAD_ENTER, Go, ico.png #fff #000, " } } } }"#);
+        let mut bench = editor(4_000_000_112, Part::Buttons, &doc);
+        let command = |bench: &Bench| bench.layout().groups[0].inputs[0].activators[0].bindings[0].text.clone();
+        for (old, typed, shown) in [("Go", None, "Go"), ("Go", Some("#1 weapon"), "1 weapon")] {
+            bench.cog(old);
+            bench.click("Rename command");
+            bench.frame(typed.map(|name| Event::Text(name.into())).into_iter().collect());
+            bench.click("OK");
+            assert_eq!(command(&bench), format!("key_press KEYPAD_ENTER, {shown}, ico.png #fff #000, "));
+            assert!(bench.has(shown));
+        }
+    }
+
+    #[test]
+    fn a_workshop_layout_that_is_not_here_shows_no_other_one() {
+        let app = 4_000_000_113;
+        let mut bench = Bench::new(app, View::Current);
+        bench.open.dir = client::managed_bindings_dir(0, app).join("game");
+        std::fs::create_dir_all(&bench.open.dir).unwrap();
+        let doc = single("button_diamond", "four_buttons", r#""button_a" { "activators" { "Full_Press" { "bindings" { "binding" "key_press Z" } } } }"#);
+        std::fs::write(bench.open.dir.join("controller_xboxone.vdf"), doc.write()).unwrap();
+        bench.open.apply(BindingChoice::Auto);
+        bench.settle();
+        assert!(bench.has("Z Key"), "the file of the game");
+        bench.open.apply(BindingChoice::Workshop(5));
+        bench.settle();
+        assert!(bench.has("Workshop #5") && bench.has("What it does is shown once it is on this computer.") && !bench.has("Z Key"));
+        bench.click("Edit Layout");
+        assert_eq!((bench.open.view, client::app_binding(app)), (View::Current, BindingChoice::Workshop(5)));
+        // The answer brings it.
+        let key = LayoutRequest { account: 0, app_id: app, request_id: 1 };
+        bench.open.request = Some(key);
+        let report = InputConfigReport { app_id: app, active_choice: BindingChoice::Workshop(5), active_workshop_id: Some(5), document: Some(doc), ..Default::default() };
+        bench.hear(client::Event::InputConfigInspected { key, report });
+        bench.settle();
+        assert!(bench.has("Z Key"));
+        bench.click("Edit Layout");
+        assert_eq!(bench.open.view, View::Edit(Part::Buttons));
+    }
+
+    #[test]
+    fn the_editor_leaves_out_what_no_connected_controller_has() {
+        let mut bench = Bench::new(4_000_000_114, View::Edit(Part::Pads));
+        let rows = ["Trackpads", "Gyro", "Left Grip", "Upper Right Grip", "Capture Button"];
+        let seen = |bench: &mut Bench| {
+            bench.open.view = View::Edit(Part::Buttons);
+            bench.settle();
+            rows.map(|row| bench.has(row))
+        };
+        assert!(bench.has("Left Trackpad Behavior") && seen(&mut bench) == [true; 5], "no controller: everything");
+        CONNECTED.set(Some(PadParts { gyro: true, grips: 0b1000, ..Default::default() }));
+        assert_eq!(seen(&mut bench), [false, true, true, false, false]);
+        CONNECTED.set(Some(PadParts::default()));
+        bench.open.view = View::Edit(Part::Gyro);
+        bench.settle();
+        assert_eq!(bench.open.view, View::Edit(Part::Buttons), "the page of a controller that was taken away");
+        assert!(!bench.has("Back Buttons") && bench.has("Menu Buttons"));
+        bench.open.apply(BindingChoice::Template(TemplateChoice::BuiltIn(BuiltInTemplate::Precision)));
+        bench.settle();
+        assert!(bench.has("Right Joystick Sensitivity") && !bench.has("Gyro ° Sensitivity"));
+        CONNECTED.set(None);
+        bench.settle();
+        assert!(bench.has("Gyro ° Sensitivity"));
+    }
+
+    #[test]
+    fn an_analog_press_moves_what_it_says() {
+        use client::controller::engine::{Engine, Pad, Rest};
+        let doc = single("right_trigger", "trigger", r#""edge" { "activators" { "Full_Press" { "bindings" { "binding" "xinput_button A" } } } }"#);
+        let mut bench = editor(4_000_000_115, Part::Triggers, &doc);
+        bench.cog("A Button");
+        bench.click("Settings");
+        bench.click("Regular Press");
+        bench.click("Analog");
+        assert!(bench.has("Output Axis"));
+        bench.click("Close");
+        assert_eq!(window::texts(&bench.shapes).iter().filter(|t| t.0 == "Left Trigger").count(), 2, "the title and the button of the command");
+        let mut engine = Engine::new(Arc::new(bench.layout()), Rest::default());
+        let pad = engine.step(Default::default(), &Pad { triggers: [0.0, 0.6], ..Default::default() }).pad;
+        assert_eq!((pad.buttons, pad.triggers), (0, [0.6, 0.0]));
+        bench.escape();
+        assert!(bench.has("Analog: Left Trigger"), "the page of the layout in use says the same");
+    }
+
+    #[test]
+    fn a_mode_shift_leaves_the_page_with_its_button() {
+        let mut bench = Bench::new(4_000_000_116, View::Edit(Part::Buttons));
+        bench.click_at(bench.first("Left Bumper"));
+        bench.click("Action Sets");
+        // Only what there is to choose from: no row for layers, and a word in every list.
+        assert!(bench.has("Change Action Set: Default"));
+        assert_eq!(window::texts(&bench.shapes).iter().filter(|t| t.0 == "Choose…").count(), 7);
+        // The first of them is that of the right joystick.
+        bench.click_at(bench.first("Choose…"));
+        bench.click("Joystick Mouse");
+        let command = window::texts(&bench.shapes).into_iter().map(|t| t.0).find(|t| t.starts_with("Mode Shift: Right Joystick (")).expect("the command");
+        bench.click("Joysticks");
+        assert!(bench.has("MODE SHIFT - RIGHT JOYSTICK") || bench.has("Mode Shift - Right Joystick"));
+        let groups = bench.layout().groups.len();
+        bench.click("Buttons");
+        bench.cog(&command);
+        bench.click("Remove this command");
+        bench.click("Joysticks");
+        assert!(!window::texts(&bench.shapes).iter().any(|t| t.0.to_lowercase().contains("mode shift")));
+        assert_eq!(bench.layout().groups.len(), groups - 1);
+    }
+
+    #[test]
+    fn a_download_that_comes_late_does_not_take_the_place_of_a_later_choice() {
+        let mut bench = Bench::new(4_000_000_117, View::Current);
+        let key = LayoutRequest { account: 0, app_id: bench.open.app, request_id: 9 };
+        let late = |bench: &mut Bench| {
+            bench.hear(client::Event::ControllerLayoutDownloaded { key, result: Ok(BindingChoice::Community(77)) });
+            client::app_binding(bench.open.app)
+        };
+        bench.open.online.fetching = Some((key, 77));
+        bench.open.apply(KEYBOARD);
+        assert_eq!(late(&mut bench), KEYBOARD);
+        bench.open.online.fetching = Some((key, 77));
+        bench.open.view = View::Edit(Part::Buttons);
+        bench.settle();
+        bench.click("Space Key");
+        bench.click("Tab Key");
+        assert!(matches!(late(&mut bench), BindingChoice::Custom(_)));
+        bench.open.online.fetching = Some((key, 77));
+        assert_eq!(late(&mut bench), BindingChoice::Community(77));
+    }
+
+    #[test]
+    fn a_new_behavior_leaves_the_page_where_it_is() {
+        let mut bench = Bench::new(4_000_000_118, View::Edit(Part::Sticks));
+        bench.open.apply(BindingChoice::Template(TemplateChoice::BuiltIn(BuiltInTemplate::Gamepad)));
+        bench.open.view = View::Edit(Part::Sticks);
+        bench.height = 500.0;
+        bench.settle();
+        let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -5000.0), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad };
+        bench.frame(vec![Event::PointerMoved(pos2(500.0, 400.0)), wheel]);
+        (0..5).for_each(|_| bench.settle());
+        let title = |bench: &Bench| bench.at("Right Joystick Behavior").y;
+        let before = title(&bench);
+        assert!(before < 350.0, "scrolled down: {before}");
+        // The list of the right stick scrolls, that of the left one has room for all.
+        for list in [bench.at("Joystick"), bench.first("Joystick")] {
+            bench.click_at(list);
+            assert_eq!(title(&bench), before, "the list opens");
+            bench.click("Joystick Mouse");
+            assert_eq!(title(&bench), before, "and the stick is a mouse");
+        }
+        let simple = bench.open.document().unwrap().simple();
+        assert_eq!([&simple[&Control::LeftStick], &simple[&Control::RightStick]], [&[Output::MouseMove]; 2]);
+    }
+
+    #[test]
+    fn a_new_entry_of_a_menu_has_a_name_to_show_over_the_game() {
+        let mut bench = editor(4_000_000_119, Part::Sticks, &single("joystick", "radial_menu", ""));
+        bench.click("Add Virtual Menu Entry");
+        bench.click("System");
+        bench.click("Take Screenshot");
+        let binding = bench.layout().groups[0].inputs[0].activators[0].bindings[0].clone();
+        assert_eq!((binding.output, binding.label.as_str()), (Output::Screenshot, "Take Screenshot"));
+    }
+
+    #[test]
+    fn the_details_name_the_origin_and_no_author_who_is_none() {
+        let mut bench = Bench::new(4_000_000_120, View::Current);
+        bench.open.apply(KEYBOARD);
+        bench.open.details = true;
+        bench.settle();
+        let below = |bench: &Bench, title: &str| {
+            let texts = window::texts(&bench.shapes);
+            let at = texts.iter().rposition(|t| t.0.eq_ignore_ascii_case(title))?;
+            Some(texts[at + 1].0.clone())
+        };
+        assert_eq!((below(&bench, "Origin"), below(&bench, "Author")), (Some("Template".into()), None));
     }
 
     #[test]
