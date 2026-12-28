@@ -1500,6 +1500,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_answer_leaves_the_subscriptions_that_are_known() {
+        let mut state = crate::State::default();
+        let mut answer = |result| {
+            state.apply(&Event::Subscriptions { app_id: 620, result });
+            (state.subscriptions.get(&620).map(Vec::len), state.subscription_errors.get(&620).cloned())
+        };
+        assert_eq!(answer(Err("busy".into())), (None, Some("busy".into())));
+        assert_eq!(answer(Ok(vec![Default::default()])), (Some(1), None));
+        assert_eq!(answer(Err("busy".into())), (Some(1), Some("busy".into())));
+    }
+
+    #[test]
     fn reads_the_game_menu_of_someones_files() {
         // As on steamcommunity.com/profiles/<id>/screenshots/.
         let html = r#"<div role="button" class="option ellipsis" id="sharedfiles_filterselect_app_option_0" onclick="javascript:SelectSharedFilesContentFilter({ 'appid': '0' });">All games</div>

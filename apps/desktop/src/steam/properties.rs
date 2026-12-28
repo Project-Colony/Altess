@@ -438,7 +438,7 @@ impl Library {
         let Some(props) = &mut self.props else { return true };
         let since = *props.steam.since.get_or_insert_with(|| ui.input(|i| i.time).to_bits());
         let ui = &mut ui.new_child(UiBuilder::new().id_salt(since).max_rect(ui.max_rect()));
-        let asking = props.storage_dialog.is_some() || props.ws_confirm || props.steam.delete_saves.is_some() || props.steam.workshop.held.is_some();
+        let asking = props.storage_dialog.is_some() || props.steam.delete_saves.is_some() || props.steam.workshop.busy();
         let leave = !asking && !props.steam.typing && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         // A page that was asked for may not be there: a game without DLC, for example.

@@ -26,10 +26,18 @@ pub(super) struct State {
     /// How many changes there had been when Steam was asked for the list.
     asked: Option<u32>,
     /// The item that the pointer carries, and how far under the top of its row it was taken.
-    pub(super) held: Option<(u64, f32)>,
-    /// The item that the keyboard moved last. Its row is drawn out of sight
-    /// too, or it would lose the keyboard.
-    moved: Option<u64>,
+    held: Option<(u64, f32)>,
+    /// Where the keyboard is: the item, which of its [`parts`], and its line in the list.
+    focus: Option<(u64, usize, usize)>,
+    /// The question whether the account leaves these items is open.
+    leaving: Option<BTreeSet<u64>>,
+}
+
+impl State {
+    /// Escape is for the list or its question, and not for the window.
+    pub(super) fn busy(&self) -> bool {
+        self.held.is_some() || self.leaving.is_some()
+    }
 }
 
 /// Steam's list, which sorts and filters.
@@ -87,13 +95,11 @@ impl<'a> Item<'a> {
 /// The list as the game loads it: what Steam says the account has, as it was
 /// ordered and turned off here. Without an answer of Steam it is what this
 /// computer knew last, and what is installed.
-fn merged(mut list: Vec<Subscription>, known: Option<&[Subscribed]>, here: &[WorkshopItem]) -> Vec<Subscription> {
-    if let Some(known) = known {
-        return subscriptions::follow(list, &known.iter().map(|s| (s.entry.id, s.since)).collect::<Vec<_>>());
+fn merged(list: Vec<Subscription>, known: Option<&[Subscribed]>, here: &[WorkshopItem]) -> Vec<Subscription> {
+    match known {
+        Some(known) => subscriptions::follow(list, &known.iter().map(|s| (s.entry.id, s.since)).collect::<Vec<_>>()),
+        None => subscriptions::with_installed(list, here.iter().map(|i| i.id)),
     }
-    let ids: HashSet<u64> = list.iter().map(|s| s.id).collect();
-    list.extend(here.iter().filter(|i| !ids.contains(&i.id)).map(|i| Subscription { id: i.id, ..Default::default() }));
-    list
 }
 
 /// Takes `id` to the place of `other`: before it on the way up, after it on the way down.
@@ -175,11 +181,17 @@ fn unfolds(ui: &mut Ui, label: &str, open: bool) -> bool {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// Buttons of a setting that stand one under the other. Returns the one that was clicked.
-fn stacked(ui: &mut Ui, buttons: &[(&str, bool)]) -> Option<usize> {
+/// The buttons of a setting side by side, as in Steam. Where they don't fit into
+/// the half of the card that is theirs, they stand one under the other. Returns
+/// the one that was clicked.
+fn several(ui: &mut Ui, buttons: &[(&str, bool)]) -> Option<usize> {
+    const GAP: f32 = 4.0;
+    let wide = |label: &str| (ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), LABEL).size().x + 28.0).ceil();
+    let row = buttons.iter().map(|b| wide(b.0) + GAP).sum::<f32>() - GAP;
+    let (width, layout) = if row <= ui.available_width() { (row, Layout::left_to_right(Align::Min)) } else { (ui.available_width(), Layout::top_down(Align::Max)) };
     let mut clicked = None;
-    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
+    ui.allocate_ui_with_layout(vec2(width, 0.0), layout, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
         for (i, (label, enabled)) in buttons.iter().enumerate() {
             if ui.add_enabled_ui(*enabled, |ui| s::card_button(ui, label)).inner.clicked() {
                 clicked = Some(i);
@@ -199,9 +211,11 @@ impl Library {
         }
         let (root, account) = (&ctx.local.steam_root, model::account_id(state.steam_id));
         let here = game.installed.as_ref().map(local::manage::workshop_items).unwrap_or_default();
-        let answer = state.subscriptions.get(&app);
-        let known = answer.and_then(|a| a.as_deref().ok());
-        let list = merged(subscriptions::load(root, account, app), known, &here);
+        let (known, error) = (state.subscriptions.get(&app).map(Vec::as_slice), state.subscription_errors.get(&app));
+        // Steam's answer has the order and the names. While it is on its way
+        // there is nothing to show, and nothing that could be changed.
+        let waiting = known.is_none() && error.is_none() && state.online();
+        let list = if waiting { Vec::new() } else { merged(subscriptions::load(root, account, app), known, &here) };
         let abouts: HashMap<u64, &Subscribed> = known.unwrap_or_default().iter().map(|s| (s.entry.id, s)).collect();
         let files: HashMap<u64, &WorkshopItem> = here.iter().map(|i| (i.id, i)).collect();
         let all: Vec<Item> = list.iter().enumerate().map(|(place, sub)| Item { sub: *sub, place, about: abouts.get(&sub.id).copied(), here: files.get(&sub.id).copied() }).filter(|i| !i.about.is_some_and(|a| a.by_game)).collect();
@@ -249,9 +263,9 @@ impl Library {
         if let Some(why) = why {
             notes.push(i18n::tr_dyn(why));
         }
-        match answer {
-            Some(Err(e)) => notes.push(t!("Steam did not send your subscriptions: {error}. This is the list as this computer last had it.", error = e)),
-            None if !state.online() => notes.push(t!("You are offline. This is the list as this computer last had it.").to_owned()),
+        match error {
+            Some(e) => notes.push(t!("Steam did not send your subscriptions: {error}. This is the list as this computer last had it.", error = e)),
+            None if known.is_none() && !waiting => notes.push(t!("You are offline. This is the list as this computer last had it.").to_owned()),
             _ => {}
         }
         if !notes.is_empty() {
@@ -266,26 +280,28 @@ impl Library {
             egui::ScrollArea::vertical().id_salt("advanced").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let help = t!("You can drag the items into another order. \"Find Best Load Order\" puts each item after those that it depends on. The others go in the order in which you subscribed to them.");
-                if s::setting(ui, t!("Load Order"), help, |ui| ui.add_enabled_ui(can.change && list.len() > 1, |ui| s::card_button(ui, t!("Find Best Load Order"))).inner.clicked()) {
+                // Only Steam knows what an item depends on.
+                let some = can.change && known.is_some() && list.len() > 1;
+                if s::setting(ui, t!("Load Order"), help, |ui| ui.add_enabled_ui(some, |ui| s::card_button(ui, t!("Find Best Load Order"))).inner.clicked()) {
                     acts.push(Act::BestOrder);
                 }
                 let help = t!("Your game only loads items that are enabled. The two buttons enable or disable the items of the list below, as it is filtered now.");
                 let some = can.change && !shown.is_empty();
-                if let Some(i) = s::setting(ui, t!("Locally Enabled Items"), help, |ui| stacked(ui, &[(t!("Enable Filtered"), some), (t!("Disable Filtered"), some)])) {
+                if let Some(i) = s::setting(ui, t!("Locally Enabled Items"), help, |ui| several(ui, &[(t!("Enable Filtered"), some), (t!("Disable Filtered"), some)])) {
                     acts.push(Act::Turn(shown.iter().map(|i| i.id()).collect(), i == 0));
                 }
                 let help = t!("With collections you can change quickly between sets of items. A new collection is made on Steam's page.");
-                match s::setting(ui, t!("Collections|workshop"), help, |ui| stacked(ui, &[(t!("View Collections"), state.steam_id != 0), (t!("New Collection|workshop"), true)])) {
+                match s::setting(ui, t!("Collections|workshop"), help, |ui| several(ui, &[(t!("View Collections"), state.steam_id != 0), (t!("New Collection|workshop"), true)])) {
                     Some(0) => go = Some(("user_files", format!("{}/collections/{app}", state.steam_id))),
                     Some(_) => _ = crate::links::open_http(&format!("https://steamcommunity.com/workshop/editcollection/?appid={app}")),
                     None => {}
                 }
                 let help = t!("Downloads every item you subscribe to that's missing or out of date. This also happens before the game starts.|steam");
                 let buttons = [(t!("Download subscribed items|steam"), game.installed.is_some()), (t!("Select"), !shown.is_empty()), (t!("Unsubscribe from all"), !shown.is_empty())];
-                match s::setting(ui, t!("My subscriptions|workshop"), help, |ui| stacked(ui, &buttons)) {
+                match s::setting(ui, t!("My subscriptions|workshop"), help, |ui| several(ui, &buttons)) {
                     Some(0) => ctx.send(Command::SyncWorkshop { app_id: app }),
                     Some(1) => (props.ws_selecting, props.ws_selected) = (true, Default::default()),
-                    Some(_) => (props.ws_confirm, props.ws_selected) = (true, shown.iter().map(|i| i.id()).collect()),
+                    Some(_) => props.steam.workshop.leaving = Some(shown.iter().map(|i| i.id()).collect()),
                     None => {}
                 }
             });
@@ -320,7 +336,9 @@ impl Library {
                     props.ws_selected = if every { shown.iter().map(|i| i.id()).collect() } else { Default::default() };
                 }
                 let n = props.ws_selected.len();
-                ui.add_enabled_ui(n > 0, |ui| props.ws_confirm |= s::card_button(ui, &t!("Unsubscribe selected ({n})", n = n)).clicked());
+                if ui.add_enabled_ui(n > 0, |ui| s::card_button(ui, &t!("Unsubscribe selected ({n})", n = n))).inner.clicked() {
+                    props.steam.workshop.leaving = Some(props.ws_selected.clone());
+                }
                 if s::card_button(ui, t!("Done")).clicked() {
                     (props.ws_selecting, props.ws_selected) = (false, Default::default());
                 }
@@ -328,7 +346,9 @@ impl Library {
         }
         ui.add_space(20.0);
 
-        if shown.is_empty() {
+        if waiting {
+            w::loading(ui, ctx.theme, t!("Loading…"));
+        } else if shown.is_empty() {
             let text = if names.is_empty() { t!("You're not subscribed to any Workshop items for this game.") } else { t!("No items match your search.") };
             s::text(ui, text, 13.0, 18.0, s::TEXT_DIM);
         } else {
@@ -341,15 +361,15 @@ impl Library {
         }
 
         let mut leave = Vec::new();
-        if props.ws_confirm {
-            let n = props.ws_selected.len();
-            let size = props.ws_selected.iter().filter_map(|id| sizes.get(id)).sum();
-            let modal = w::modal(ui.ctx(), Id::unique("steam-unsubscribe")).show(ui.ctx(), |ui| web_parts::leave_question(ui, n, size));
+        if let Some(ids) = props.steam.workshop.leaving.take() {
+            let size = ids.iter().filter_map(|id| sizes.get(id)).sum();
+            let modal = w::modal(ui.ctx(), Id::unique("steam-unsubscribe")).show(ui.ctx(), |ui| web_parts::leave_question(ui, ids.len(), size));
             if modal.inner == Some(0) {
-                leave.extend(std::mem::take(&mut props.ws_selected));
-                props.ws_selecting = false;
+                leave.extend(ids);
+                (props.ws_selecting, props.ws_selected) = (false, Default::default());
+            } else if modal.inner.is_none() && !modal.should_close() {
+                props.steam.workshop.leaving = Some(ids);
             }
-            props.ws_confirm = modal.inner.is_none() && !modal.should_close();
         }
         let change = |ctx: &mut Ctx, edit: &dyn Fn(&mut Vec<Subscription>)| {
             if steam_runs() {
@@ -365,6 +385,12 @@ impl Library {
             }
             ui.ctx().request_repaint();
         };
+        let order = |ctx: &mut Ctx, edit: &dyn Fn(&mut Vec<Subscription>)| {
+            change(ctx, &|list| {
+                edit(list);
+                subscriptions::placed(list);
+            });
+        };
         for act in acts {
             match act {
                 Act::Open(id) => go = Some(("workshop_item", id.to_string())),
@@ -378,14 +404,14 @@ impl Library {
                     let ids: HashSet<u64> = ids.into_iter().collect();
                     change(ctx, &|list| list.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.disabled = !on));
                 }
-                Act::Move(id, to) => change(ctx, &|list| move_to(list, id, to)),
-                Act::End(id, end) => change(ctx, &|list| {
+                Act::Move(id, to) => order(ctx, &|list| move_to(list, id, to)),
+                Act::End(id, end) => order(ctx, &|list| {
                     if let Some(at) = list.iter().position(|s| s.id == id) {
                         let item = list.remove(at);
                         list.insert(end.min(list.len()), item);
                     }
                 }),
-                Act::BestOrder => change(ctx, &|list| subscriptions::put_in_best_order(list, |id| abouts.get(&id).map(|a| &a.needs[..]).unwrap_or_default())),
+                Act::BestOrder => order(ctx, &|list| subscriptions::put_in_best_order(list, |id| abouts.get(&id).map(|a| &a.needs[..]).unwrap_or_default())),
             }
         }
         if !leave.is_empty() {
@@ -398,10 +424,17 @@ impl Library {
     }
 }
 
-/// The list. Only the rows in sight are drawn.
+/// The parts of a row that the keyboard reaches: the row itself, its tick, its cross and its grip.
+fn parts(ui: &Ui, item: u64) -> [Id; 4] {
+    let (page, row) = (ui.scope_id(), ui.scope_id().with(("item", item)));
+    [row, page.with(("tick", item)), row.with("off"), page.with(("grip", item))]
+}
+
+/// The list. Only the rows in sight are drawn, and the one that has the
+/// keyboard, or it would lose it.
 fn rows(ui: &mut Ui, items: &[Item], names: &HashMap<u64, Cow<str>>, st: &mut State, can: Can, picked: Option<&BTreeSet<u64>>, acts: &mut Vec<Act>) {
     if !can.drag {
-        (st.held, st.moved) = (None, None);
+        st.held = None;
     }
     egui::ScrollArea::vertical().auto_shrink(false).show_viewport(ui, |ui, view| {
         let origin = ui.max_rect().min;
@@ -415,16 +448,27 @@ fn rows(ui: &mut Ui, items: &[Item], names: &HashMap<u64, Cow<str>>, st: &mut St
         let pointer = ui.input(|i| i.pointer.latest_pos().filter(|_| i.pointer.any_down() || i.pointer.any_released()));
         let held = st.held.and_then(|(id, y)| Some((index(id)?, y))).zip(pointer).map(|((from, y), at)| {
             let slot = ((at.y - y - origin.y) / PITCH).clamp(0.0, last as f32);
-            (from, slot, slot.round() as usize)
+            // As in Steam, a row that is let go beside the list goes back.
+            (from, slot, if ui.clip_rect().x_range().contains(at.x) { slot.round() as usize } else { from })
         });
         if held.is_none() || ui.input(|i| i.key_pressed(Key::Escape)) {
             st.held = None;
         }
 
+        // A row that had the keyboard has left the list: it goes to the row in its place.
+        let focused = ui.memory(|m| m.focused());
+        if let Some((id, part, at)) = st.focus.filter(|f| index(f.0).is_none() && focused.is_none_or(|id| id == parts(ui, f.0)[f.1])) {
+            st.focus = Some((id, part, at.min(last)));
+            ui.memory_mut(|m| m.request_focus(parts(ui, items[at.min(last)].id())[part]));
+        }
+
         let first = (view.top() / PITCH - 1.0).max(0.0) as usize;
         let end = ((view.bottom() / PITCH).ceil() as usize + 1).min(items.len());
-        let kept = st.moved.and_then(index).filter(|i| !(first..end).contains(i));
-        for i in (first..end).chain(kept) {
+        let mut drawn: Vec<usize> = (first..end).collect();
+        if let Some(i) = st.focus.and_then(|f| index(f.0)).filter(|i| !drawn.contains(i)) {
+            drawn.insert(if i < first { 0 } else { drawn.len() }, i);
+        }
+        for &i in &drawn {
             let slot = match held {
                 Some((from, ..)) if from == i => continue,
                 Some((from, _, to)) if (from..=to).contains(&i) => i - 1,
@@ -434,6 +478,13 @@ fn rows(ui: &mut Ui, items: &[Item], names: &HashMap<u64, Cow<str>>, st: &mut St
             let slot = ui.ctx().animate_value_with_time(ui.scope_id().with(("slot", items[i].id())), slot as f32, if held.is_some() { 0.15 } else { 0.0 });
             row(ui, place(slot), items, i, names, st, can, picked.map(|p| p.contains(&items[i].id())), false, acts);
         }
+        // Where the keyboard goes, the list follows.
+        let focused = ui.memory(|m| m.focused());
+        let focus = focused.and_then(|f| drawn.iter().find_map(|&i| Some((items[i].id(), parts(ui, items[i].id()).iter().position(|p| *p == f)?, i))));
+        if let Some((.., i)) = focus.filter(|_| focus != st.focus) {
+            ui.scroll_to_rect_animation(place(i as f32), None, egui::style::ScrollAnimation::none());
+        }
+        st.focus = focus;
         let Some((from, slot, to)) = held.filter(|_| st.held.is_some()) else { return };
         row(ui, place(slot), items, from, names, st, can, None, true, acts);
         if ui.input(|i| i.pointer.any_released()) {
@@ -519,7 +570,7 @@ fn row(ui: &mut Ui, rect: Rect, items: &[Item], index: usize, names: &HashMap<u6
         }
         right = spot.left() - 28.0;
     }
-    let time = |t: u64| if t > 0 { web_parts::exact(t) } else { String::new() };
+    let time = |t: u64| if t > subscriptions::PLACED.into() { web_parts::exact(t) } else { String::new() };
     let value = match st.sort {
         Sort::Subscribed => time(item.sub.since.into()),
         Sort::Updated => time(item.updated()),
@@ -561,13 +612,16 @@ fn row(ui: &mut Ui, rect: Rect, items: &[Item], index: usize, names: &HashMap<u6
         let faint = if lifted { 1.0 } else if hover { 0.5 } else { 0.1 };
         if let Some(to) = carry(ui, grip, id, index, items.len(), faint) {
             acts.push(Act::Move(id, items[to].id()));
-            ui.scroll_to_rect(rect.translate(vec2(0.0, PITCH * (to as f32 - index as f32))), None);
-            st.moved = Some(id);
         }
     }
     s::focus(ui, &resp, rect.shrink(2.0), 2.0);
-    resp.on_hover_cursor(if can.drag { egui::CursorIcon::Grab } else { egui::CursorIcon::PointingHand }).context_menu(|ui| {
-        if can.change && picked.is_none() && items.len() > 1 {
+    let resp = resp.on_hover_cursor(if can.drag { egui::CursorIcon::Grab } else { egui::CursorIcon::PointingHand });
+    let moves = can.change && picked.is_none() && items.len() > 1;
+    if !moves && item.here.is_none() {
+        return;
+    }
+    resp.context_menu(|ui| {
+        if moves {
             // Of the whole list, which a filter may not show.
             for (label, end) in [(t!("Move to Top of Load Order"), 0), (t!("Move to Bottom of Load Order"), usize::MAX)] {
                 if s::menu_item(ui, label).clicked() {
@@ -639,7 +693,7 @@ mod tests {
         let mut bench = Bench::new(PropTab::Workshop);
         bench.game().categories = vec![30];
         bench.state.steam_id = 76_561_197_960_265_728 + u64::from(ME);
-        bench.state.subscriptions.insert(APP, Ok(items));
+        bench.state.subscriptions.insert(APP, items);
         let record = r#""AppWorkshop" { "WorkshopItemsInstalled" { "1" { "size" "3145728" "timeupdated" "99" } "2" { "size" "1048576" "timeupdated" "98" } } }"#;
         let mut bench = bench.with_file("subscriptions", "workshop/appworkshop_7.acf", record);
         bench.local.steam_root = bench.local.games[0].library.clone();
@@ -661,7 +715,7 @@ mod tests {
 
         /// The names in the list from top to bottom.
         fn names(&self) -> Vec<String> {
-            let known = self.state.subscriptions[&APP].as_ref().unwrap();
+            let known = &self.state.subscriptions[&APP];
             let mut names: Vec<(f32, String)> = window::texts(&self.shapes).into_iter().filter(|t| known.iter().any(|k| k.entry.title == t.0)).map(|t| (t.1.top(), t.0)).collect();
             names.sort_by(|a, b| a.0.total_cmp(&b.0));
             names.into_iter().map(|n| n.1).collect()
@@ -683,19 +737,8 @@ mod tests {
 
         fn row_of(&self, name: &str) -> f32 {
             // One line under the name, or two.
-            let known = self.state.subscriptions[&APP].as_ref().unwrap().iter().find(|k| k.entry.title == name).unwrap();
+            let known = self.state.subscriptions[&APP].iter().find(|k| k.entry.title == name).unwrap();
             self.text(name).center().y + if known.needs.is_empty() { 10.0 } else { 20.0 }
-        }
-
-        /// Tab until the grip of a row has the keyboard.
-        fn to_a_grip(&mut self) -> Rect {
-            for _ in 0..60 {
-                self.key(Key::Tab, Default::default());
-                if let Some(rect) = self.focus().filter(|r| r.size() == vec2(24.0, 24.0)) {
-                    return rect;
-                }
-            }
-            panic!("no grip gets the keyboard");
         }
 
         fn focus(&self) -> Option<Rect> {
@@ -710,13 +753,40 @@ mod tests {
         /// Takes a row at its picture and lets it go over there.
         fn pull(&mut self, name: &str, to: f32) {
             let from = pos2(self.text(name).left() - 30.0, self.row_of(name));
+            self.drag(from, pos2(from.x, to));
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2) {
             self.frame(vec![Event::PointerMoved(from)]);
             self.button(from, true);
             for k in 1..=5 {
-                self.frame(vec![Event::PointerMoved(from + vec2(0.0, (to - from.y) * k as f32 / 5.0))]);
+                self.frame(vec![Event::PointerMoved(from + (to - from) * k as f32 / 5.0)]);
             }
-            self.button(pos2(from.x, to), false);
+            self.button(to, false);
             self.settle();
+        }
+
+        /// Steam's answer is not there yet, and what the page knew is gone.
+        fn without_answer(&mut self) {
+            self.state.subscriptions.clear();
+            self.settle();
+            self.sent.clear();
+        }
+
+        /// The items that stand there by their number, because their name isn't known.
+        fn numbers(&self) -> Vec<String> {
+            window::texts(&self.shapes).into_iter().map(|t| t.0).filter(|t| t.starts_with('#')).collect()
+        }
+
+        /// Tab until something of this size has the keyboard.
+        fn tab_to(&mut self, size: f32) -> Rect {
+            for _ in 0..60 {
+                self.key(Key::Tab, Default::default());
+                if let Some(rect) = self.focus().filter(|r| r.size() == Vec2::splat(size)) {
+                    return rect;
+                }
+            }
+            panic!("nothing of {size} gets the keyboard");
         }
     }
 
@@ -760,6 +830,9 @@ mod tests {
         assert_eq!(bench.names(), ["delta", "Charlie", "Echo", "Bravo", "Alpha"]);
         bench.pull("Bravo", top - 200.0);
         assert_eq!(bench.kept(), [2, 4, 3, 5, 1], "over the edge is the end of the list");
+        // Beside the list it goes back, as in Steam.
+        bench.drag(pos2(bench.text("Bravo").left() - 30.0, bench.row_of("Bravo")), pos2(60.0, third));
+        assert_eq!(bench.kept(), [2, 4, 3, 5, 1]);
         bench.pull("Bravo", top + 15.0);
         assert_eq!((bench.kept(), bench.went.len()), (vec![2, 4, 3, 5, 1], 0), "back in its place nothing happens");
         // Escape puts it back, and the window stays.
@@ -784,7 +857,7 @@ mod tests {
     #[test]
     fn the_keyboard_moves_a_row_and_stays_on_it() {
         let mut bench = page((1..=60).rev().map(|id| item(id, &format!("Item {id}"), &[])).collect());
-        let first = bench.to_a_grip();
+        let first = bench.tab_to(24.0);
         for _ in 0..30 {
             bench.key(Key::ArrowDown, Default::default());
         }
@@ -859,6 +932,17 @@ mod tests {
         assert!(bench.sent.is_empty());
         bench.click(bench.text("Cancel").center());
         assert!(bench.sent.is_empty() && !bench.has("Unsubscribe from 5 items?"));
+        // Buttons of a setting are side by side, or one over the other where there is no room.
+        let places = |bench: &Bench| ["Enable Filtered", "Disable Filtered", "Download subscribed items", "Unsubscribe from all"].map(|b| bench.text(b));
+        let [on, off, first, last] = places(&bench);
+        assert!(on.right() + 30.0 < off.left() && on.center().y == off.center().y, "{on:?} {off:?}");
+        assert!(first.bottom() < last.top(), "{first:?} {last:?}");
+        bench.size.x = 1268.0;
+        bench.settle();
+        let [.., first, last] = places(&bench);
+        assert!(first.right() + 30.0 < last.left() && first.center().y == last.center().y, "{first:?} {last:?}");
+        bench.click(bench.text("View Collections").center());
+        assert_eq!(bench.went, [format!("user_files {}/collections/{APP}", bench.state.steam_id)]);
         bench.click(bench.text("Unsubscribe from all").center());
         bench.click(bench.text("Unsubscribe").center());
         let [Command::WorkshopChange { change, .. }] = &bench.sent[..] else { panic!("{:?}", bench.sent) };
@@ -876,6 +960,10 @@ mod tests {
         for name in ["Echo", "Alpha"] {
             bench.click(bench.text(name).center());
         }
+        // A question about all of them that is answered with no changes nothing.
+        bench.click(bench.text("Unsubscribe from all").center());
+        assert!(bench.has("Unsubscribe from 5 items?"));
+        bench.click(bench.text("Cancel").center());
         bench.click(bench.text("Unsubscribe selected (2)").center());
         bench.click(bench.text("Unsubscribe").center());
         let [Command::WorkshopChange { change, .. }] = &bench.sent[..] else { panic!("{:?}", bench.sent) };
@@ -896,18 +984,129 @@ mod tests {
     }
 
     #[test]
+    fn a_right_click_opens_a_menu_only_where_it_has_an_entry() {
+        let mut bench = page(five());
+        bench.size.y = 1200.0;
+        bench.settle();
+        let open = |bench: &mut Bench, name: &str| {
+            let at = pos2(bench.text(name).left() + 5.0, bench.row_of(name) + 25.0);
+            bench.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                bench.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Default::default() }]);
+            }
+            bench.settle();
+            let open = egui::Popup::is_any_open(&bench.egui);
+            bench.escape();
+            open
+        };
+        assert!(open(&mut bench, "Echo"));
+        // Then only the folder is left, and only Alpha and Bravo have one.
+        LOCKED.set(true);
+        bench.settle();
+        assert_eq!((open(&mut bench, "Echo"), open(&mut bench, "Alpha")), (false, true));
+        LOCKED.set(false);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_every_row_and_the_list_follows() {
+        let mut bench = page((1..=30).rev().map(|id| item(id, &format!("Item {id}"), &[])).collect());
+        bench.tab_to(22.0);
+        // From the tick of the first row to that of the last one, and back.
+        for (way, off) in [(egui::Modifiers::NONE, vec![-1]), (egui::Modifiers::SHIFT, vec![-30, -1])] {
+            for _ in 0..4 * 29 {
+                bench.key(Key::Tab, way);
+                // The list moves in the next frame, and `focus` knows of it one later.
+                bench.frame(vec![]);
+                bench.frame(vec![]);
+                let at = bench.focus().expect("something has the keyboard");
+                assert!(at.top() > 150.0 && at.bottom() < bench.size.y, "in sight: {at:?}");
+            }
+            assert_eq!(bench.focus().map(|r| r.size()), Some(Vec2::splat(22.0)));
+            bench.key(Key::Space, Default::default());
+            assert_eq!(bench.kept().into_iter().filter(|id| *id < 0).collect::<Vec<_>>(), off);
+        }
+    }
+
+    #[test]
+    fn the_keyboard_goes_to_the_row_that_takes_the_place() {
+        let mut bench = page(five());
+        bench.state().sort = Sort::Enabled;
+        bench.settle();
+        let at = bench.tab_to(22.0);
+        for (left, names) in [(vec![-5], &["delta", "Charlie", "Bravo", "Alpha"][..]), (vec![-5, -4], &["Charlie", "Bravo", "Alpha"])] {
+            bench.key(Key::Space, Default::default());
+            bench.settle();
+            assert_eq!(bench.kept().into_iter().filter(|id| *id < 0).collect::<Vec<_>>(), left);
+            assert_eq!((bench.names(), bench.focus()), (names.iter().map(|n| n.to_string()).collect(), Some(at)));
+        }
+    }
+
+    #[test]
+    fn nothing_is_said_and_nothing_can_be_changed_before_steam_answers() {
+        let mut bench = page(five());
+        bench.size = vec2(842.0, 1200.0);
+        bench.without_answer();
+        bench.click(bench.text("Show Advanced Options").center());
+        let none = "You're not subscribed to any Workshop items for this game.";
+        assert!(bench.has("Loading…") && bench.numbers().is_empty() && !bench.has(none));
+        for button in ["Find Best Load Order", "Disable Filtered", "Unsubscribe from all"] {
+            bench.click(bench.text(button).center());
+        }
+        assert!(bench.sent.is_empty() && bench.kept().is_empty());
+        bench.state.subscriptions.insert(APP, vec![]);
+        bench.settle();
+        assert!(bench.has(none) && !bench.has("Loading…"));
+    }
+
+    #[test]
+    fn a_tick_without_an_answer_leaves_the_order_to_steam() {
+        let mut bench = page(five());
+        bench.state.subscription_errors.insert(APP, "busy".into());
+        bench.without_answer();
+        assert_eq!(bench.numbers(), ["#1", "#2"]);
+        bench.click(pos2(240.0, bench.text("#1").center().y));
+        assert_eq!(bench.kept(), [-1, 2]);
+        // What an item depends on is not known either, so nothing is put in order for it.
+        bench.size = vec2(842.0, 1200.0);
+        bench.settle();
+        bench.click(bench.text("Show Advanced Options").center());
+        bench.click(bench.text("Find Best Load Order").center());
+        assert_eq!(bench.kept(), [-1, 2]);
+        bench.state.apply(&client::Event::Subscriptions { app_id: APP, result: Ok(five()) });
+        bench.settle();
+        assert_eq!(bench.names(), ["Echo", "delta", "Charlie", "Bravo", "Alpha"]);
+        bench.click(bench.tick_of("Echo"));
+        assert_eq!(bench.kept(), [-5, 4, 3, 2, -1]);
+        // An order that was made by hand without an answer stays, for an item
+        // too that only the folder has.
+        std::fs::remove_dir_all(bench.local.steam_root.join("userdata")).unwrap();
+        bench.state.subscription_errors.insert(APP, "busy".into());
+        bench.without_answer();
+        let from = bench.text("#2").left_center() - vec2(30.0, 0.0);
+        bench.drag(from, pos2(from.x, bench.text("#1").center().y));
+        assert_eq!(bench.kept(), [2, 1]);
+        bench.drag(from, pos2(from.x, bench.text("#2").center().y));
+        assert_eq!(bench.kept(), [1, 2]);
+        bench.state.apply(&client::Event::Subscriptions { app_id: APP, result: Ok(five()) });
+        bench.settle();
+        assert_eq!(bench.names(), ["Alpha", "Bravo", "Charlie", "delta", "Echo"]);
+    }
+
+    #[test]
     fn without_an_answer_the_last_list_and_the_installed_items_are_there() {
         let mut bench = page(five());
         bench.click(bench.tick_of("Echo"));
-        bench.state.subscriptions.insert(APP, Err("busy".into()));
+        bench.state.apply(&client::Event::Subscriptions { app_id: APP, result: Err("busy".into()) });
         bench.settle();
         assert!(bench.says("Steam did not send your subscriptions: busy. This is the list as this computer last had it."));
+        assert_eq!(bench.names(), ["Echo", "delta", "Charlie", "Bravo", "Alpha"], "a failure takes nothing away");
         // No names now, but the order and what is off.
-        assert!(["#5", "#4", "#3", "#2", "#1"].iter().all(|n| bench.has(n)));
+        bench.without_answer();
+        assert_eq!(bench.numbers(), ["#5", "#4", "#3", "#2", "#1"]);
         assert_eq!(bench.kept(), [-5, 4, 3, 2, 1]);
         // Another account has made no choice here: what is installed stands there.
         bench.state.steam_id += 1;
-        bench.state.subscriptions.clear();
+        bench.state.subscription_errors.clear();
         bench.state.link = client::Link::Offline;
         bench.settle();
         assert!(bench.says("You are offline. This is the list as this computer last had it."));
