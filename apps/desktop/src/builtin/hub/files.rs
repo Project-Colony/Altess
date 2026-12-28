@@ -4,6 +4,7 @@
 use super::{FILM, HubTab, HubView, IMAGES, Io, ListState, NEWSPAPER, THUMBS_DOWN, View, author, columns, error, file_query, pager, rich, stars};
 use client::Command;
 use client::hub::{self, FileEntry, FileKind, Request};
+use client::workshop::Change;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Stroke, Ui, vec2};
 use i18n::t;
 use model::AppId;
@@ -706,17 +707,13 @@ fn item_side(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &hub::It
         ui.set_width(ui.available_width());
         if workshop {
             let installed = io.local.games.iter().find(|g| g.app_id == e.app_id).map(|g| local::manage::workshop_items(g)).unwrap_or_default();
-            let local_item = installed.iter().find(|i| i.id == e.id).cloned();
-            let on = super::subscribed(io.state, e.id).unwrap_or(it.subscribed || local_item.is_some());
+            let on = super::subscribed(io.state, e.id).unwrap_or(it.subscribed || installed.iter().any(|i| i.id == e.id));
             if on {
                 ui.horizontal(|ui| {
                     w::pill(ui, &t!("Subscribed"), t.play, t.play.gamma_multiply(0.15));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if w::button(ui, t, Some(icons::TRASH), t!("Unsubscribe"), w::Kind::Danger, w::Size::Sm).on_hover_text(t!("Remove it from this game and delete its files")).clicked() {
-                            io.send(Command::UnsubscribeWorkshop { app_id: e.app_id, file_id: e.id });
-                            if let Some(li) = &local_item {
-                                let _ = local::manage::delete_workshop_files(li);
-                            }
+                            io.send(Command::WorkshopChange { app_id: e.app_id, change: Change::Leave(vec![e.id]) });
                         }
                     });
                 });

@@ -5,6 +5,7 @@ use super::*;
 use crate::builtin::hub::{HubView, Io, View, error, files, rich, subscribed, want_marks};
 use crate::steam::glyphs;
 use client::hub::{COLLECTION, FileEntry, FileKind, Item};
+use client::workshop::Change;
 use egui::{Id, Margin, Stroke, pos2};
 use parts::{HEAD, STARS};
 
@@ -448,7 +449,7 @@ fn toggle_subscription(io: &mut Io, e: &FileEntry, on: bool) {
         return io.send(Command::WorkshopSubscribe { app_id: e.app_id, file_id: e.id });
     }
     // Deletes its files too.
-    io.send(Command::WorkshopChange { app_id: e.app_id, add: Vec::new(), remove: vec![e.id], only: false });
+    io.send(Command::WorkshopChange { app_id: e.app_id, change: Change::Leave(vec![e.id]) });
 }
 
 /// The box with the green button, 92 high.
@@ -751,14 +752,14 @@ fn subscribe_all(ui: &mut Ui, io: &mut Io, here: &HashMap<u64, u64>, it: &Item) 
             Next::Ask(question) => drop(d.insert_temp(id, question)),
             Next::Close | Next::Add | Next::Replace | Next::Leave => drop(d.remove::<Question>(id)),
         });
-        let add = of(io, false);
-        match next {
-            Next::Add if !add.is_empty() => io.send(Command::WorkshopChange { app_id, add, remove: Vec::new(), only: false }),
-            // All of them: what is here already must not be taken for one of the others.
-            Next::Replace => io.send(Command::WorkshopChange { app_id, add: it.required.iter().map(|i| i.id).collect(), remove: Vec::new(), only: true }),
-            Next::Leave => io.send(Command::WorkshopChange { app_id, add: Vec::new(), remove: of(io, true), only: false }),
-            _ => {}
-        }
+        let whole = |only| Change::Collection { id: it.entry.id, count: it.required.len(), only };
+        let change = match next {
+            Next::Add if !of(io, false).is_empty() => whole(false),
+            Next::Replace => whole(true),
+            Next::Leave => Change::Leave(of(io, true)),
+            _ => return,
+        };
+        io.send(Command::WorkshopChange { app_id, change });
     }
 }
 

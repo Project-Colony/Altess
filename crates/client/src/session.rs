@@ -2,6 +2,7 @@
 
 use crate::community_actions::{ClanRelationship, is_clan};
 use crate::ipc::protocol::GameEvent;
+use crate::workshop::Change;
 use crate::{Command, Error, Event, Link, Sink, launch, offline, pics, store};
 use auth::{Device, Guard, PendingAuth};
 use model::{AppId, OwnedApp, Persona, PersonaState, Relationship, SteamId};
@@ -2479,12 +2480,11 @@ async fn online(
                         p.limit_kbps.store(limit_kbps, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
-                Some(Command::UnsubscribeWorkshop { app_id, file_id }) => st.workshop_change(app_id, Vec::new(), vec![file_id], false, sink),
                 Some(Command::WorkshopQuery { request_id, app_id, query_type, page, search, days, tags }) => {
                     st.workshop_query(request_id, app_id, query_type, page, search, days, tags, sink)
                 }
                 Some(Command::WorkshopSubscribe { app_id, file_id }) => st.workshop_subscribe(app_id, file_id, sink),
-                Some(Command::WorkshopChange { app_id, add, remove, only }) => st.workshop_change(app_id, add, remove, only, sink),
+                Some(Command::WorkshopChange { app_id, change }) => st.workshop_change(app_id, change, sink),
                 Some(Command::LoadSubscriptions { app_id, language }) => {
                     let (conn, me, sink, root) = (st.conn.clone(), st.me, sink.clone(), list_root(&st.steam_root));
                     tokio::spawn(async move {
@@ -4011,7 +4011,7 @@ impl Online {
     }
 
     /// Change many subscriptions at once: [`Command::WorkshopChange`].
-    fn workshop_change(&self, app_id: AppId, add: Vec<u64>, mut remove: Vec<u64>, only: bool, sink: &Sink) {
+    fn workshop_change(&self, app_id: AppId, change: Change, sink: &Sink) {
         let (conn, sink, me, cell, root, opts) = (
             self.conn.clone(),
             sink.clone(),
@@ -4022,36 +4022,42 @@ impl Online {
         );
         let push = self.ipc.pusher();
         tokio::spawn(async move {
-            if only {
-                match crate::workshop::subscribed(&conn, me, app_id).await {
-                    Ok(now) => remove.extend(now.iter().map(|n| n.0)),
-                    Err(why) => return sink(Event::WorkshopChangeDone { on: 0, off: 0, failed: add.len(), why }),
+            let (mut on, mut off, mut failed, mut why) = (Vec::new(), Vec::new(), 0, String::new());
+            match change {
+                // One after the other: Steam gets no burst of a thousand questions.
+                Change::Leave(items) => {
+                    for (i, id) in items.into_iter().enumerate() {
+                        match unsubscribe_from(&conn, app_id, id).await {
+                            Ok(()) => off.push(id),
+                            Err(e) => (failed, why) = (failed + 1, e),
+                        }
+                        if i % 10 == 9 {
+                            sink(Event::WorkshopChanged { on: Vec::new(), off: off.clone() });
+                        }
+                    }
                 }
-                remove.retain(|id| !add.contains(id));
-            }
-            let (mut on, mut off, mut failed, mut last) = (Vec::new(), Vec::new(), 0, String::new());
-            // One after the other: Steam gets no burst of a thousand questions.
-            for (i, (file_id, wanted)) in remove.iter().map(|id| (*id, false)).chain(add.iter().map(|id| (*id, true))).enumerate() {
-                let result = if wanted { subscribe_to(&conn, app_id, file_id).await } else { unsubscribe_from(&conn, app_id, file_id).await };
-                match result {
-                    Ok(()) if wanted => on.push(file_id),
-                    Ok(()) => off.push(file_id),
-                    Err(e) => (failed, last) = (failed + 1, e),
-                }
-                if i % 10 == 9 {
-                    sink(Event::WorkshopChanged { on: on.clone(), off: off.clone() });
-                }
+                Change::Collection { id, count, only } => match crate::workshop::take_collection(&conn, me, app_id, id, only).await {
+                    Ok(changed) => (on, off) = changed,
+                    Err(e) => (failed, why) = (count, e),
+                },
             }
             sink(Event::WorkshopChanged { on: on.clone(), off: off.clone() });
+            let done = Event::WorkshopChangeDone { on: on.len(), off: off.len(), failed, why };
+            if !off.is_empty() {
+                // A later start without a connection must not have them any more.
+                let gone = off.clone();
+                crate::game_ugc::change_list(&list_root(&root), app_id, me, move |list| list.retain(|s| !gone.contains(&s.id))).await;
+            }
             if !on.is_empty() || !off.is_empty() {
                 push(app_id, GameEvent::SubscriptionsChanged);
             }
-            sink(Event::WorkshopChangeDone { on: on.len(), off: off.len(), failed, why: last });
             if !off.is_empty()
                 && let Some(library) = library_with(root.clone(), app_id).await
             {
                 crate::workshop::remove(app_id, &library, off).await;
             }
+            // The page of the default theme lists the files.
+            sink(done);
             if !on.is_empty() {
                 sync_installed(conn, me, cell, root, app_id, on, opts, sink).await;
             }

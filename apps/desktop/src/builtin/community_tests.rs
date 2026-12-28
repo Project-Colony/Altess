@@ -4,7 +4,7 @@
 
 use super::*;
 use client::web_pages::{Found, Front, Good, HubHead, Page, Query, Request, Response};
-use client::{Command, Event};
+use client::{Command, Event, workshop::Change};
 use egui::{Pos2, Rect, Shape, vec2};
 use extensions::{Action, Ctx, Extension};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -143,24 +143,25 @@ fn a_whole_collection_is_one_question_and_one_command() {
     let marks = b.commands().into_iter().filter_map(|c| if let Command::Hub(client::hub::Request::Marks { file_ids, .. }) = c { Some(file_ids.len()) } else { None }).collect::<Vec<_>>();
     assert_eq!(marks, [40], "asked for once, all together");
     b.state.hub.subscribe(&[3, 4], true);
-    let changes = |b: &mut Bench<hub::Hub>| b.commands().into_iter().filter_map(|c| if let Command::WorkshopChange { add, remove, only, .. } = c { Some((add.len(), remove, only)) } else { None }).collect::<Vec<_>>();
+    let changes = |b: &mut Bench<hub::Hub>| b.commands().into_iter().filter_map(|c| if let Command::WorkshopChange { change, .. } = c { Some(change) } else { None }).collect::<Vec<_>>();
+    let whole = |only| Change::Collection { id: 99_998, count: 40, only };
     b.press("Subscribe to all");
     assert!(changes(&mut b).is_empty(), "it asks first");
     assert!(b.has("Items to add: 38. Size: 38 MB."), "without the two that are there");
     b.press("Add Only");
-    assert_eq!(changes(&mut b), [(38, vec![], false)]);
+    assert_eq!(changes(&mut b), [whole(false)]);
     b.press("Unsubscribe from all");
     assert!(changes(&mut b).is_empty() && b.has("Unsubscribe from 2 items?") && b.has("Items: 2. Size: 2 MB."), "it asks first");
     b.press("Cancel");
     assert!(changes(&mut b).is_empty() && !b.has("Unsubscribe from 2 items?"));
     b.press("Unsubscribe from all");
     b.press("Unsubscribe");
-    assert_eq!(changes(&mut b), [(0, vec![3, 4], false)]);
+    assert_eq!(changes(&mut b), [Change::Leave(vec![3, 4])]);
     b.press("Subscribe to all");
     b.press("Overwrite My Subscriptions");
     assert!(changes(&mut b).is_empty(), "it asks twice before others go");
     b.press("Yes, Overwrite My Subscriptions");
-    assert_eq!(changes(&mut b), [(40, vec![], true)]);
+    assert_eq!(changes(&mut b), [whole(true)]);
 }
 
 #[test]
@@ -199,7 +200,7 @@ fn a_card_of_a_workshop_has_its_own_button() {
         sent
     };
     assert_eq!(click("Item 70007"), ["WorkshopSubscribe { app_id: 431961, file_id: 70007 }"]);
-    assert_eq!(click("Item 70008"), ["WorkshopChange { app_id: 431961, add: [], remove: [70008], only: false }"]);
+    assert_eq!(click("Item 70008"), ["WorkshopChange { app_id: 431961, change: Leave([70008]) }"]);
 }
 
 fn good(i: u32, app_id: u32) -> Good {

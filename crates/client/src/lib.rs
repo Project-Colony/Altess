@@ -518,16 +518,13 @@ pub enum Command {
     DownloadRegion { cell_id: Option<u32>, host: Option<String> },
     /// Speed limit (KB/s, 0 = none) and parallel chunk downloads.
     DownloadLimits { limit_kbps: u64, concurrency: u32 },
-    /// Unsubscribe from a workshop item, and delete its files.
-    UnsubscribeWorkshop { app_id: AppId, file_id: u64 },
     /// Browse a game's Workshop. `query_type` is Steam's
     /// EPublishedFileQueryType (0 top rated, 1 newest, 3 trending, 9 most subscribed, 12 text search).
     WorkshopQuery { request_id: u64, app_id: AppId, query_type: u32, page: u32, search: String, days: u32, tags: Vec<String> },
     WorkshopSubscribe { app_id: AppId, file_id: u64 },
-    /// Subscribe to the items `add` of a game's Workshop, and unsubscribe from
-    /// `remove`, which also deletes their files. With `only`, every other
-    /// subscription of the game goes too.
-    WorkshopChange { app_id: AppId, add: Vec<u64>, remove: Vec<u64>, only: bool },
+    /// Change many subscriptions of a game at once. The files of items that the
+    /// account leaves are deleted, once Steam has agreed.
+    WorkshopChange { app_id: AppId, change: workshop::Change },
     /// The items of a game's Workshop that the account subscribes to:
     /// [`Event::Subscriptions`].
     LoadSubscriptions { app_id: AppId, language: String },
@@ -821,9 +818,8 @@ impl std::fmt::Debug for Command {
             Command::ProbeRegions => f.write_str("ProbeRegions"),
             Command::DownloadRegion { cell_id, host } => f.debug_struct("DownloadRegion").field("cell_id", cell_id).field("host", host).finish(),
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),
-            Command::UnsubscribeWorkshop { app_id, file_id } => f.debug_struct("UnsubscribeWorkshop").field("app_id", app_id).field("file_id", file_id).finish(),
             Command::WorkshopQuery { request_id, app_id, query_type, page, search, days, tags } => f.debug_struct("WorkshopQuery").field("request_id", request_id).field("app_id", app_id).field("query_type", query_type).field("page", page).field("search", search).field("days", days).field("tags", tags).finish(),
-            Command::WorkshopChange { app_id, add, remove, only } => f.debug_struct("WorkshopChange").field("app_id", app_id).field("add", add).field("remove", remove).field("only", only).finish(),
+            Command::WorkshopChange { app_id, change } => f.debug_struct("WorkshopChange").field("app_id", app_id).field("change", change).finish(),
             Command::WorkshopSubscribe { app_id, file_id } => f.debug_struct("WorkshopSubscribe").field("app_id", app_id).field("file_id", file_id).finish(),
             Command::LoadSubscriptions { app_id, language } => f.debug_struct("LoadSubscriptions").field("app_id", app_id).field("language", language).finish(),
             Command::SubscriptionsSaved { app_id } => f.debug_struct("SubscriptionsSaved").field("app_id", app_id).finish(),

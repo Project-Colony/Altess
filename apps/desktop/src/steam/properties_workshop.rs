@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::steam::web_parts;
-use client::workshop::Subscribed;
+use client::workshop::{Change, Subscribed};
 use egui::{Key, PointerButton};
 use local::subscriptions::{self, Subscription};
 use std::borrow::Cow;
@@ -390,7 +390,7 @@ impl Library {
         }
         if !leave.is_empty() {
             // Its files go with it, once Steam has agreed.
-            ctx.send(Command::WorkshopChange { app_id: app, add: Vec::new(), remove: leave, only: false });
+            ctx.send(Command::WorkshopChange { app_id: app, change: Change::Leave(leave) });
         }
         if let Some((page, arg)) = go {
             self.steam_go(ctx, page, arg);
@@ -861,8 +861,8 @@ mod tests {
         assert!(bench.sent.is_empty() && !bench.has("Unsubscribe from 5 items?"));
         bench.click(bench.text("Unsubscribe from all").center());
         bench.click(bench.text("Unsubscribe").center());
-        let [Command::WorkshopChange { add, remove, only: false, .. }] = &bench.sent[..] else { panic!("{:?}", bench.sent) };
-        assert!(add.is_empty() && *remove == [1, 2, 3, 4, 5]);
+        let [Command::WorkshopChange { change, .. }] = &bench.sent[..] else { panic!("{:?}", bench.sent) };
+        assert_eq!(*change, Change::Leave(vec![1, 2, 3, 4, 5]));
     }
 
     #[test]
@@ -878,8 +878,8 @@ mod tests {
         }
         bench.click(bench.text("Unsubscribe selected (2)").center());
         bench.click(bench.text("Unsubscribe").center());
-        let [Command::WorkshopChange { remove, .. }] = &bench.sent[..] else { panic!("{:?}", bench.sent) };
-        assert_eq!(*remove, [1, 5]);
+        let [Command::WorkshopChange { change, .. }] = &bench.sent[..] else { panic!("{:?}", bench.sent) };
+        assert_eq!(*change, Change::Leave(vec![1, 5]));
         assert!(!bench.has("Select all"));
     }
 

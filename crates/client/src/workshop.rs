@@ -15,7 +15,7 @@ use model::{AppId, SteamId};
 use net::Connection;
 use proto::*;
 use sha1::{Digest, Sha1};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,6 +73,17 @@ pub struct Subscribed {
     pub by_game: bool,
 }
 
+/// What [`crate::Command::WorkshopChange`] does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Unsubscribe from these items.
+    Leave(Vec<u64>),
+    /// Subscribe to all items of a collection. `only`: every other subscription
+    /// of the game goes. `count`: how many items it has, for the message when
+    /// Steam refuses.
+    Collection { id: u64, count: usize, only: bool },
+}
+
 /// Every item this account subscribes to for `app` with the time it did (0 when
 /// Steam doesn't say), the newest first.
 pub async fn subscribed(conn: &Connection, me: SteamId, app: AppId) -> Result<Vec<(u64, u32)>, String> {
@@ -98,6 +109,22 @@ pub async fn subscribed(conn: &Connection, me: SteamId, app: AppId) -> Result<Ve
         }
     }
     Ok(ids)
+}
+
+/// Subscribe to a collection: [`Change::Collection`]. Steam does it in one step,
+/// so a connection that breaks can't leave half of it. Returns the items that
+/// came and those that went.
+pub async fn take_collection(conn: &Connection, me: SteamId, app: AppId, id: u64, only: bool) -> Result<(Vec<u64>, Vec<u64>), String> {
+    let before = subscribed(conn, me, app).await?;
+    let req = CPublishedFileSetSubscriptionListFromCollectionRequest { appid: Some(app), list_type: Some(1), publishedfileid: Some(id), add_only: Some(!only) };
+    let _: CPublishedFileSetSubscriptionListFromCollectionResponse = conn.call("PublishedFile.SetSubscriptionListFromCollection#1", &req).await.map_err(|e| e.to_string())?;
+    // It is done. Without this answer nobody knows what changed, and no files are deleted.
+    let after = subscribed(conn, me, app).await.unwrap_or_else(|_| before.clone());
+    let new = |from: &[(u64, u32)], to: &[(u64, u32)]| {
+        let from: HashSet<u64> = from.iter().map(|n| n.0).collect();
+        to.iter().map(|n| n.0).filter(|id| !from.contains(id)).collect()
+    };
+    Ok((new(&before, &after), new(&after, &before)))
 }
 
 /// What Steam says of these items, a hundred in each question.
@@ -652,6 +679,141 @@ mod tests {
         let gone = listed(8, 5, &PublishedFileDetails { result: Some(9), title: Some("?".into()), ..Default::default() });
         assert_eq!((gone.entry.id, gone.entry.title.as_str(), gone.since), (8, "", 5));
         assert!(listed(7, 0, &PublishedFileDetails { file_type: Some(15), ..d }).by_game);
+    }
+
+    /// What Steam's servers hold, and the changes they were asked for.
+    #[cfg(target_os = "linux")]
+    #[derive(Default)]
+    struct Servers {
+        list: Vec<(u64, u32)>,
+        refuse: bool,
+        asked: Vec<String>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Servers {
+        const COLLECTION: [u64; 2] = [1, 4];
+
+        fn answer(&mut self, method: &str, body: &[u8]) -> (i32, Vec<u8>) {
+            use prost::Message;
+            match method {
+                "PublishedFile.GetUserFiles#1" => {
+                    let item = |n: &(u64, u32)| PublishedFileDetails { publishedfileid: Some(n.0), time_subscribed: Some(n.1), ..Default::default() };
+                    return (1, CPublishedFileGetUserFilesResponse { total: Some(self.list.len() as u32), publishedfiledetails: self.list.iter().map(item).collect(), ..Default::default() }.encode_to_vec());
+                }
+                "PublishedFile.GetDetails#1" => return (1, Vec::new()),
+                "PublishedFile.Unsubscribe#1" => {
+                    let id = CPublishedFileUnsubscribeRequest::decode(body).unwrap().publishedfileid();
+                    self.asked.push(format!("leave {id}"));
+                    // Nobody knows item 9.
+                    if id == 9 {
+                        return (9, Vec::new());
+                    }
+                    self.list.retain(|n| n.0 != id);
+                }
+                "PublishedFile.SetSubscriptionListFromCollection#1" => {
+                    let ask = CPublishedFileSetSubscriptionListFromCollectionRequest::decode(body).unwrap();
+                    self.asked.push(format!("{} of {} in list {}, add only: {}", ask.publishedfileid(), ask.appid(), ask.list_type(), ask.add_only()));
+                    if self.refuse {
+                        return (2, Vec::new());
+                    }
+                    self.list.retain(|n| ask.add_only() || Self::COLLECTION.contains(&n.0));
+                    let new: Vec<u64> = Self::COLLECTION.into_iter().filter(|id| self.list.iter().all(|n| n.0 != *id)).collect();
+                    new.into_iter().for_each(|id| self.list.insert(0, (id, 100)));
+                }
+                m if m.starts_with("PublishedFile.") => self.asked.push(m.into()),
+                _ => {}
+            }
+            (1, Vec::new())
+        }
+    }
+
+    /// The commands of a page, up to Steam and to what is on the disk.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn subscriptions_change_at_steam_and_on_this_computer() {
+        use crate::{Command, Event};
+        use local::subscriptions::{Subscription, change, load};
+        use std::sync::Mutex;
+        use tokio::sync::mpsc;
+        const APP: AppId = 4_000_700_001;
+        const ME: SteamId = 76561197960265728 + 700_001;
+        let root = tempfile::tempdir().unwrap();
+        let (steam, ws) = (root.path().to_path_buf(), root.path().join("steamapps/workshop"));
+        std::fs::create_dir_all(steam.join("steamapps/common/Invented")).unwrap();
+        std::fs::write(steam.join(format!("steamapps/appmanifest_{APP}.acf")), format!("\"AppState\" {{ \"appid\" \"{APP}\" \"name\" \"Invented\" \"installdir\" \"Invented\" \"StateFlags\" \"4\" }}")).unwrap();
+        let mut record = Record { installed: BTreeMap::new() };
+        for id in 1..=3 {
+            record.installed.insert(id, Installed { size: 1, updated: 5, manifest: 7, subscribed_by: ME, legacy: false });
+            std::fs::create_dir_all(ws.join(format!("content/{APP}/{id}"))).unwrap();
+        }
+        record.save(&ws, APP).unwrap();
+        let sub = |id, since, disabled| Subscription { id, since, disabled };
+        change(&steam, 700_001, APP, |list| *list = vec![sub(2, 20, true), sub(1, 10, false)]).unwrap();
+        // While Steam runs on the computer of this test, the list stays as it is.
+        let free = !crate::launch::steam_or_host_running();
+        let listed = || load(&steam, 700_001, APP);
+        let files = || (1..=3).filter(|id| ws.join(format!("content/{APP}/{id}")).exists()).collect::<Vec<_>>();
+
+        let servers = Arc::new(Mutex::new(Servers { list: vec![(3, 30), (2, 20), (1, 10)], ..Default::default() }));
+        let (conn, mut sent) = Connection::loopback();
+        conn.set_session(1, 1);
+        let (_notes, notes) = mpsc::unbounded_channel();
+        let (server, answers) = (conn.clone(), servers.clone());
+        tokio::spawn(async move {
+            while let Some(bytes) = sent.recv().await {
+                let p = net::Packet::decode(&bytes).unwrap().unwrap();
+                let (code, body) = answers.lock().unwrap().answer(p.header.target_job_name(), &p.body);
+                if p.header.jobid_source.is_some() {
+                    let header = CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+                    server.receive(net::Packet { header, body, ..p });
+                }
+            }
+        });
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let (out, mut events) = mpsc::unbounded_channel();
+        let session = tokio::spawn(async move {
+            let sink: crate::Sink = Arc::new(move |e| _ = out.send(e));
+            let _ = crate::session::signed_in(Some((conn, notes)), inbox, sink, ME).await;
+        });
+        let mut ask = async |command| {
+            commands.send(command).unwrap();
+            let answer = async {
+                loop {
+                    match events.recv().await.expect("the session goes on") {
+                        Event::Subscriptions { result, .. } => return (result.unwrap().len(), 0, 0),
+                        Event::WorkshopChangeDone { on, off, failed, .. } => return (on, off, failed),
+                        _ => {}
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), answer).await.expect("an answer")
+        };
+        let asked = || std::mem::take(&mut servers.lock().unwrap().asked);
+
+        commands.send(Command::CloudSettings { steam_root: Some(steam.clone()), disabled: Vec::new() }).unwrap();
+        assert_eq!(ask(Command::LoadSubscriptions { app_id: APP, language: "english".into() }).await, (3, 0, 0));
+        if free {
+            assert_eq!(listed(), [sub(3, 30, false), sub(2, 20, true), sub(1, 10, false)], "a start without a connection has the new item too");
+        }
+
+        assert_eq!(ask(Command::WorkshopChange { app_id: APP, change: Change::Leave(vec![2, 9]) }).await, (0, 1, 1));
+        assert_eq!((asked(), files()), (vec!["leave 2".to_owned(), "leave 9".into()], vec![1, 3]));
+        if free {
+            assert_eq!(listed(), [sub(3, 30, false), sub(1, 10, false)]);
+        }
+
+        // A collection is one question, whatever it changes, and nothing goes when Steam refuses.
+        let collection = |only| Command::WorkshopChange { app_id: APP, change: Change::Collection { id: 77, count: 2, only } };
+        servers.lock().unwrap().refuse = true;
+        assert_eq!(ask(collection(true)).await, (0, 0, 2));
+        assert_eq!((asked(), files()), (vec![format!("77 of {APP} in list 1, add only: false")], vec![1, 3]));
+        servers.lock().unwrap().refuse = false;
+        assert_eq!(ask(collection(false)).await, (1, 0, 0));
+        assert_eq!((asked(), files()), (vec![format!("77 of {APP} in list 1, add only: true")], vec![1, 3]));
+        assert_eq!(ask(collection(true)).await, (0, 1, 0));
+        assert_eq!((asked().len(), files()), (1, vec![1]));
+        session.abort();
     }
 
     #[test]
