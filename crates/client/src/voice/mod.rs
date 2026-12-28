@@ -5,7 +5,8 @@
 //! none yet: until then no call can be made, and a friend's call doesn't ring.
 
 mod machine;
-#[cfg(test)]
+// See the tests of the crate voice: they need libopus.
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
 pub use ::voice::ptt;

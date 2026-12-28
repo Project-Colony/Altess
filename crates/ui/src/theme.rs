@@ -16,6 +16,7 @@ pub enum WeightPreset {
 #[serde(rename_all = "snake_case")]
 pub enum WidgetStyle {
     #[default]
+    #[serde(alias = "aurora")]
     Altess,
     Adwaita,
     /// The controls of the Steam desktop client, see [`crate::steam_style`].

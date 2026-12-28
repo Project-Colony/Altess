@@ -1797,7 +1797,7 @@ mod tests {
     #[test]
     fn a_frame_is_drawn_when_the_next_update_begins() {
         let (top, local) = library("wake", &[(2, r#""StateFlags" "6""#)]);
-        let plan = |at: u64| std::fs::write(top.join("steamapps/appmanifest_2.acf"), format!(r#""AppState" {{ "appid" "2" "name" "App 2" "installdir" "2" "StateFlags" "6" "ScheduledAutoUpdate" "{at}" }}"#)).unwrap();
+        let plan = |at: u64| std::fs::write(top.join("steamapps/appmanifest_2.acf"), format!(r#""AppState" {{ "appid" "2" "name" "App 2" "installdir" "2" "StateFlags" "6" "ScheduledAutoUpdate" "{at}" }}{}"#, if at > now() { "" } else { " " })).unwrap(); // of another length: two files written at once can have the same time
         let mut bench = Bench::new(client::State { apps: Some(Default::default()), ..Default::default() }, local);
         let rt = tokio::runtime::Runtime::new().unwrap();
         let start = |bench: &mut Bench| {

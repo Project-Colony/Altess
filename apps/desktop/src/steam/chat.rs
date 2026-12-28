@@ -2091,11 +2091,12 @@ mod tests {
         let mut b = Bench::new();
         let at = now();
         b.state.chats.insert(2, (0..100).map(|n| message(2, &format!("https://store.steampowered.com/app/{}/", 700_000 + n), at - 1000 + n)).collect());
-        for _ in 0..6 {
+        // Cards of other tests may be among them, and end between two frames.
+        let full = (0..100).any(|n| {
             b.chat(vec2(740.0, 600.0), vec![]);
-        }
-        // Cards of other tests may be among them.
-        assert_eq!(asked().len(), 4);
+            n > 4 && asked().len() == 4
+        });
+        assert!(full, "{:?}", asked());
         let far = asked().into_iter().find(|app| (700_000..700_094).contains(app));
         assert_eq!(far, None, "the chat is at its end");
     }

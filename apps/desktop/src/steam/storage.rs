@@ -73,7 +73,7 @@ impl Folders {
 
 /// The name of a folder: the player's own, the drive, or the whole path where
 /// two folders are on the same drive.
-fn folder_name(root: &Path, path: &Path, all: &[PathBuf]) -> String {
+pub(crate) fn folder_name(root: &Path, path: &Path, all: &[PathBuf]) -> String {
     let own = local::libraries::label(root, path);
     if !own.is_empty() {
         return own;

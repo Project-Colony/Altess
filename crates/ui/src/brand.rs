@@ -1,16 +1,23 @@
-//! Altess's logo and app icon, from one greyscale SVG (`assets/altess.svg`):
-//! the logo is that mark tinted with the theme's text color, the icon is the
-//! mark on a dark rounded tile.
+//! Altess's logo and app icon: a tower with a line of light in its door. The
+//! logo is that mark tinted with the theme's text color, the icon is the mark
+//! on a dark rounded tile. Small sizes have a drawing with a wider door.
 
-/// The altess mark: greys on transparent, drawn tinted by [`crate::widgets::logo`].
+/// The mark: white and a light blue on transparent, drawn tinted by [`crate::widgets::logo`].
 pub const LOGO_SVG: &[u8] = include_bytes!("../assets/altess.svg");
 
 /// Image URI egui caches the logo under (`.svg`, so it's rendered sharp at
 /// every size it's shown at).
 pub const LOGO_URI: &str = "bytes://altess-logo.svg";
 
-/// RGBA pixels of the app icon at `size` × `size`: the mark in light grey on
-/// a dark slate rounded tile.
+const SMALL_SVG: &[u8] = include_bytes!("../assets/altess-small.svg");
+
+/// The drawing for a logo of this height in points, as its URI and bytes.
+pub fn logo(height: f32) -> (&'static str, &'static [u8]) {
+    if height <= 48.0 { ("bytes://altess-logo-small.svg", SMALL_SVG) } else { (LOGO_URI, LOGO_SVG) }
+}
+
+/// RGBA pixels of the app icon at `size` × `size`: the mark on a dark slate
+/// rounded tile.
 pub fn icon_rgba(size: u32) -> Vec<u8> {
     use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
     let n = size as f32;
@@ -33,19 +40,19 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
     pb.close();
     if let Some(tile) = pb.finish() {
         let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(0x1A, 0x21, 0x29, 0xFF));
+        paint.set_color(Color::from_rgba8(0x15, 0x1B, 0x22, 0xFF));
         paint.anti_alias = true;
         pixmap.fill_path(&tile, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
     // The mark, inset inside the tile.
-    if let Ok(tree) = resvg::usvg::Tree::from_data(LOGO_SVG, &resvg::usvg::Options::default()) {
+    if let Ok(tree) = resvg::usvg::Tree::from_data(logo(n).1, &resvg::usvg::Options::default()) {
         let inner = (x1 - x0) * 0.78;
         let scale = inner / tree.size().width().max(tree.size().height());
         let offset = (n - inner) / 2.0;
         let mut mark = Pixmap::new(size, size).expect("same size as the icon");
         resvg::render(&tree, Transform::from_scale(scale, scale).post_translate(offset, offset), &mut mark.as_mut());
-        // Light grey, not pure white, like the rest of the interface text.
+        // Not pure white, like the rest of the interface text.
         for px in mark.pixels_mut() {
             let c = px.demultiply();
             let g = |v: u8| (u16::from(v) * 0xDF / 0xFF) as u8;

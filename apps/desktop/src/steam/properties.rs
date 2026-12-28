@@ -1758,7 +1758,10 @@ mod tests {
 
         /// The game in a library folder where `file` of `steamapps` says `text`.
         fn with_file(mut self, name: &str, file: &str, text: &str) -> Self {
-            let folder = std::env::temp_dir().join(format!("sir-props-{name}-{}", std::process::id()));
+            // Two tests may use the same name at the same time, and each removes its folder at the end.
+            static FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let number = FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let folder = std::env::temp_dir().join(format!("altess-props-{name}-{}-{number}", std::process::id()));
             let path = folder.join("steamapps").join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();

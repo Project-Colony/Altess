@@ -270,11 +270,11 @@ pub(super) fn titles(app: &mut SteamApp, ui: &mut Ui, head: Rect, actions: &mut 
     ui.min_rect().right()
 }
 
-/// Altess's own mark, where Steam has its logo. The mark fills 7/9 of the
-/// height of its picture; drawn 8/7 as large it is 16 points high, as Steam's.
+/// Altess's own mark, where Steam has its logo. It fills 9/10 of its picture, so
+/// that it is 16 points high in 18, as Steam's.
 pub(super) fn mark(ui: &Ui, rect: Rect, color: Color32) {
-    let rect = Rect::from_center_size(rect.center(), rect.size() * (8.0 / 7.0));
-    egui::Image::from_bytes(ui::brand::LOGO_URI, ui::brand::LOGO_SVG).tint(color).paint_at(ui, rect);
+    let (uri, svg) = ui::brand::logo(rect.height());
+    egui::Image::from_bytes(uri, svg).tint(color).paint_at(ui, rect);
 }
 
 /// Colors of a button of the account area: at rest and under the pointer.

@@ -835,8 +835,8 @@ pub fn non_steam_compat_data(exe: &str, steam_app_id: Option<u32>) -> Option<Pat
     {
         let exe = PathBuf::from(exe.trim().trim_matches('"'));
         let root = local::find_steam_root()?;
-        let data_dir = directories::ProjectDirs::from("dev", "Altess", "Altess")?.data_dir().to_path_buf();
-        let (_, path) = linux::resolve_non_steam_compat(&exe, &root, &data_dir, steam_app_id);
+        let prefixes = local::data_part("compatdata")?;
+        let (_, path) = linux::resolve_non_steam_compat(&exe, &root, &prefixes, steam_app_id);
         path.is_dir().then_some(path)
     }
     #[cfg(windows)]
@@ -3379,9 +3379,9 @@ mod linux {
     /// if imported from Steam (`steam_app_id`), prefer Steam's prefix
     /// (`<steam_root>/steamapps/compatdata/<steam_app_id>`) unless Altess
     /// already created its own legacy FNV-1a prefix and Steam's does not exist.
-    pub fn resolve_non_steam_compat(exe: &Path, steam_root: &Path, altess_data_dir: &Path, steam_app_id: Option<u32>) -> (u32, PathBuf) {
+    pub fn resolve_non_steam_compat(exe: &Path, steam_root: &Path, prefixes: &Path, steam_app_id: Option<u32>) -> (u32, PathBuf) {
         let fnv_id = exe.to_string_lossy().bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) | 0x8000_0000;
-        let altess_dir = altess_data_dir.join("compatdata").join(fnv_id.to_string());
+        let altess_dir = prefixes.join(fnv_id.to_string());
         if let Some(sid) = steam_app_id.filter(|&id| id != 0) {
             let steam_dir = steam_root.join("steamapps").join("compatdata").join(sid.to_string());
             if steam_dir.is_dir() || !altess_dir.is_dir() {
@@ -3403,9 +3403,9 @@ mod linux {
         use std::os::unix::process::CommandExt;
         let mut cmd = if is_windows_program(exe) {
             let root = local::find_steam_root().ok_or("Windows games need a Steam install for Proton")?;
-            let altess_data = directories::ProjectDirs::from("dev", "Altess", "Altess").ok_or("no data folder")?.data_dir().to_path_buf();
+            let prefixes = local::data_part("compatdata").ok_or("no data folder")?;
             let resolved_id = steam_app_id.filter(|&id| id != 0).or_else(|| local::shortcuts::app_id_for_exe(&root, None, exe));
-            let (id, data) = resolve_non_steam_compat(exe, &root, &altess_data, resolved_id);
+            let (id, data) = resolve_non_steam_compat(exe, &root, &prefixes, resolved_id);
             let tool = non_steam_tool(&root, id, proton)
                 .ok_or(NO_PROTON)?;
             if let Some(why) = crate::tools::with_runtime(&tool, &root).into_iter().find_map(crate::tools::changing) {
@@ -4714,7 +4714,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("sir-nonsteam-compat-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let steam = base.join("steam");
-        let altess = base.join("altess");
+        let altess = base.join("altess/compatdata");
         let exe = Path::new("/games/KH2FM.exe");
         let sid = 3_000_000_123u32;
 
