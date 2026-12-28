@@ -7,8 +7,11 @@
 #    SDL3.dll) so the two workflows never race or clobber each other.
 name: Release Please
 
-# Started by hand until the first release of Altess: before that, the changelog
-# would be one of Aurora's.
+# Started by hand (Actions, Release Please, Run workflow). `release-as` in
+# release-please-config.json names the version: set the next one there first.
+# On the release PR, run `cargo update --workspace` for Cargo.lock, and write
+# what changed for users at the top of the new section of CHANGELOG.md:
+# release.yml copies that section to the release page.
 on:
   workflow_dispatch:
 
