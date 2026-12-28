@@ -734,6 +734,8 @@ struct Online {
     limits: crate::parental::Guard,
     /// Where the answers of Steam about them arrive.
     limits_tx: mpsc::UnboundedSender<Limits>,
+    /// What pages have asked for while it was closed, see [`crate::parental::Guard::again`].
+    again: std::collections::VecDeque<Command>,
     /// Kinds of content that the family keeps out of the community, for the sink.
     kept_out: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
     /// Who in the family plays what, as Steam last said.
@@ -770,6 +772,8 @@ struct Online {
     /// Games that an earlier run of Altess started and didn't see close. Their
     /// saves go up once they have.
     leftover: Vec<(AppId, std::path::PathBuf)>,
+    /// Those that an earlier Altess has started under limits. Their time counts too.
+    limited_open: Vec<(AppId, std::path::PathBuf)>,
     /// A task looks when they close.
     watching: bool,
     /// Starts that wait for Steam Cloud, each with the flag that calls it off.
@@ -945,10 +949,18 @@ fn quiet_events() -> (mpsc::UnboundedSender<Packet>, net::connection::Events) {
 /// What Steam has answered about the limits of the account.
 enum Limits {
     Settings(Result<Vec<u8>, String>),
-    /// The PIN was looked at. `opens`: it was not known here whether it is right.
-    Pin { opens: bool, session_id: String, token: Result<model::Secret, i32> },
+    /// Steam has looked at a PIN that nothing here can tell is right.
+    Pin { session_id: String, token: Result<model::Secret, i32> },
     /// These minutes of this day didn't get to Steam.
     NotSent((u32, u32)),
+}
+
+/// The next command. What was put off goes first.
+async fn next(again: &mut std::collections::VecDeque<Command>, cmds: &mut Cmds) -> Option<Command> {
+    match again.pop_front() {
+        Some(cmd) => Some(cmd),
+        None => cmds.recv().await,
+    }
 }
 
 /// How often the time of the running games is counted.
@@ -1010,6 +1022,8 @@ async fn online(
     let cache = offline::load_account(me);
     let mut limits = crate::parental::Guard::open(me, cache.as_ref().is_some_and(|c| c.limited));
     let ask_limits = !offline_start && limits.signed_in(info.parental.as_deref(), info.flags, info.time);
+    // Until now the limits of the account before this one held for them.
+    limits.tell_others(limits.clock());
     let (limits_tx, mut limits_rx) = mpsc::unbounded_channel::<Limits>();
     *kept_out.lock().unwrap() = limits.now().no_community().to_vec();
     // Before anything that they could close.
@@ -1027,6 +1041,7 @@ async fn online(
         family: family_gate.clone(),
         limits,
         limits_tx,
+        again: Default::default(),
         kept_out,
         family_running: HashMap::new(),
         friend_games: HashMap::new(),
@@ -1045,6 +1060,7 @@ async fn online(
         cloud_off: Default::default(),
         launched_dirs: HashMap::new(),
         leftover: offline::cloud_open(me),
+        limited_open: offline::limited_open(me),
         watching: false,
         starts: HashMap::new(),
         queue: Default::default(),
@@ -1327,12 +1343,12 @@ async fn online(
                 }
                 None => lost!("the server closed the connection"),
             },
-            cmd = cmds.recv() => match cmd {
+            cmd = next(&mut st.again, cmds) => match cmd {
                 None => {
                     st.record_active_unconnected_play();
                     return Ok("Shutting down".into());
                 }
-                Some(ref cmd) if st.refused(cmd, sink) => {}
+                Some(cmd) if st.refused(&cmd, sink) => st.limits.put_off(cmd),
                 Some(Command::UnlockParental(pin)) => st.unlock(pin, sink),
                 Some(Command::LockParental) => {
                     st.limits.lock();
@@ -2093,7 +2109,7 @@ async fn online(
                 }
                 Some(Command::Voice(op)) => st.voice.op(op),
                 Some(Command::OpenWebPage(page)) => {
-                    let (window, waits) = (st.web_window.clone(), sink.clone());
+                    let (window, waits, closed) = (st.web_window.clone(), sink.clone(), st.limits.closed());
                     // A new sign-in can take a while, and nothing shows it until then.
                     let waits = tokio::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -2101,17 +2117,17 @@ async fn online(
                     });
                     st.with_web(sink, move |web, sink| async move {
                         waits.abort();
-                        if let Err(e) = web.and_then(|web| window.open(&web, &page, &sink)) {
+                        if let Err(e) = web.and_then(|web| window.open(&web, closed, &page, &sink)) {
                             tracing::info!("web window: {e}");
                             sink(Event::WebPageFailed(page.url));
                         }
                     });
                 }
                 Some(Command::OpenWebView { door, page }) => {
-                    let views = st.web_views.clone();
+                    let (views, closed) = (st.web_views.clone(), st.limits.closed());
                     st.with_web(sink, move |web, sink| async move {
                         match web {
-                            Ok(web) => views.open(&web, &door, &page, &sink),
+                            Ok(web) => views.open(&web, closed, &door, &page, &sink),
                             Err(e) => door.fail(e),
                         }
                     });
@@ -2739,6 +2755,7 @@ async fn online(
                 st.stop_flags.remove(&app_id);
                 st.launch_layouts.remove(&app_id);
                 st.official.remove(&app_id);
+                offline::note_limited_open(st.me, app_id, None);
                 if st.pad_users.remove(&app_id) {
                     crate::pads::stop();
                 }
@@ -3299,8 +3316,7 @@ impl Online {
                     sink(Event::FamilyRunning(self.family_running.clone()));
                 } else if name.starts_with("ParentalClient.NotifySettingsChange") {
                     let n: proto::webui::CParentalParentalSettingsChangeNotification = p.body()?;
-                    self.limits.set(n.serialized_settings());
-                    self.limits_changed(sink);
+                    self.limits_sent(n.serialized_settings(), sink);
                 } else if name.starts_with("ParentalClient.NotifyPlaytimeUsed") {
                     let n: proto::webui::CParentalPlaytimeUsedNotification = p.body()?;
                     self.limits.told_minutes(n.day_of_week(), n.minutes_used());
@@ -4944,6 +4960,15 @@ impl Online {
         sink(Event::Apps(self.apps.values().filter(|a| !crate::parental::hides(self.limits.now(), a)).cloned().collect()));
     }
 
+    /// Steam has told the settings, maybe the same ones again.
+    fn limits_sent(&mut self, settings: &[u8], sink: &Sink) {
+        let before = self.limits.now().clone();
+        self.limits.set(settings);
+        if *self.limits.now() != before {
+            self.limits_changed(sink);
+        }
+    }
+
     /// Other limits apply now.
     fn limits_changed(&mut self, sink: &Sink) {
         self.limits.tell_others(self.limits.clock());
@@ -4953,8 +4978,11 @@ impl Online {
         if self.limits.now().locked() {
             // What the PIN has opened on Steam's website closes.
             self.web = Default::default();
-            self.web_window = Default::default();
         }
+        // The helpers have the cookies and the limits from before.
+        self.web_window = Default::default();
+        self.web_views.renew();
+        self.again.extend(self.limits.again());
     }
 
     fn read_limits(&self) {
@@ -4968,51 +4996,51 @@ impl Online {
             Ok(known) => known,
             Err(why) => return sink(Event::ParentalUnlocked(Err(why))),
         };
+        let online = self.link == Link::Online;
+        let session_id = crate::market::new_session_id();
+        let (told, token) = tokio::sync::watch::channel(None);
         if known {
+            if online {
+                // The website waits for Steam's answer: a page that opens before it would
+                // still be in Family View.
+                self.web = crate::market::Cache::opened(session_id.clone(), token);
+            }
             self.limits_changed(sink);
             sink(Event::ParentalUnlocked(Ok(())));
+        } else if !online {
+            sink(Event::ParentalUnlocked(Err(BadPin::Offline)));
         }
-        if self.link != Link::Online {
-            if !known {
-                sink(Event::ParentalUnlocked(Err(BadPin::Offline)));
-            }
+        if !online {
             return;
         }
-        let (conn, tx, session_id) = (self.conn.clone(), self.limits_tx.clone(), crate::market::new_session_id());
+        let (conn, tx) = (self.conn.clone(), self.limits_tx.clone());
         tokio::spawn(async move {
-            let token = crate::parental::token(&conn, &pin, &session_id).await;
-            tx.send(Limits::Pin { opens: !known, session_id, token })
+            match crate::parental::token(&conn, &pin, &session_id).await {
+                Ok(token) if known => _ = told.send(Some(token)),
+                Err(code) if known => tracing::warn!("Steam's website stays in Family View ({code})"),
+                token => _ = tx.send(Limits::Pin { session_id, token }),
+            }
         });
     }
 
     fn limits_told(&mut self, limits: Limits, sink: &Sink) {
         match limits {
-            Limits::Settings(Ok(settings)) => {
-                self.limits.set(&settings);
-                self.limits_changed(sink);
-            }
+            Limits::Settings(Ok(settings)) => self.limits_sent(&settings, sink),
             Limits::Settings(Err(e)) => {
                 tracing::warn!("the limits of the account: {e}");
                 sink(Event::Parental(self.limits.now().clone()));
             }
-            Limits::Pin { opens, session_id, token: Ok(token) } => {
-                if opens {
-                    self.limits.opened();
-                    self.limits_changed(sink);
-                    sink(Event::ParentalUnlocked(Ok(())));
-                }
-                // Family View may have come back while Steam was asked.
-                if !self.limits.now().locked() {
-                    self.web = crate::market::Cache::opened(session_id, token);
-                    self.web_window = Default::default();
-                }
+            Limits::Pin { session_id, token: Ok(token) } => {
+                self.limits.opened();
+                self.web = crate::market::Cache::opened(session_id, tokio::sync::watch::channel(Some(token)).1);
+                self.limits_changed(sink);
+                sink(Event::ParentalUnlocked(Ok(())));
             }
-            Limits::Pin { opens: true, token: Err(code), .. } => {
+            Limits::Pin { token: Err(code), .. } => {
                 // 0 is no answer at all, which says nothing about the PIN.
                 let why = if code == 0 { model::parental::BadPin::Offline } else { self.limits.wrong() };
                 sink(Event::ParentalUnlocked(Err(why)));
             }
-            Limits::Pin { token: Err(code), .. } => tracing::warn!("Steam's website stays in Family View ({code})"),
             Limits::NotSent(minutes) => self.limits.not_sent(minutes),
         }
     }
@@ -5035,14 +5063,25 @@ impl Online {
     }
 
     /// Once a minute: the time of the games that run, and what ends with it.
+    /// shortcut: while Altess is closed nothing counts and nothing ends. A game that goes
+    /// on is found again at the next start, without the minutes in between.
     fn count_minute(&mut self, sink: &Sink) {
         if !self.limits.now().enabled() {
             return;
         }
         let clock = self.limits.clock();
-        let others = crate::parental::others(launch::is_alive);
+        let others = crate::parental::others();
+        // This reads `/proc` for about a tenth of a second for each, which are seldom any.
+        self.limited_open.retain(|(app_id, dir)| {
+            let runs = launch::in_use(dir);
+            if !runs {
+                offline::note_limited_open(self.me, *app_id, None);
+            }
+            runs
+        });
         // Valve's own programs count the time of the games that they run.
-        let games: Vec<_> = self.playing.iter().map(|(id, _)| *id).filter(|id| self.limits.now().counts(*id)).collect();
+        let games = self.playing.iter().map(|(id, _)| *id).chain(self.limited_open.iter().map(|(id, _)| *id));
+        let games: Vec<_> = games.filter(|id| self.limits.now().counts(*id)).collect();
         let tick = self.limits.tick(clock, !games.is_empty() || !others.is_empty());
         if tick.changed {
             self.limits_changed(sink);
@@ -5064,6 +5103,9 @@ impl Online {
                 tracing::info!("no time left to play ({why:?}), closing the games");
                 // What isn't Steam's has no number.
                 sink(Event::ParentalBlocked(model::parental::Blocked::Time(games.first().copied().unwrap_or(0), why)));
+            }
+            for (_, dir) in self.limited_open.iter().filter(|(id, _)| games.contains(id)).cloned() {
+                tokio::task::spawn_blocking(move || launch::kill_in_folder(&dir));
             }
             games.into_iter().for_each(|id| self.stop_game(id, sink));
             for pid in others {
@@ -5368,6 +5410,9 @@ impl Online {
         self.stop_flags.insert(app_id, stop_flag.clone());
         self.launched_dirs.insert(app_id, dir.to_path_buf());
         self.add_playing(app_id, pid);
+        if self.limits.now().enabled() {
+            offline::note_limited_open(self.me, app_id, Some(dir));
+        }
         if self.link == Link::Online {
             if !self.playing_blocked {
                 let _ = games_played(&self.conn, self.me, &self.playing);
@@ -7127,6 +7172,7 @@ mod reorder_tests {
             family: Default::default(),
             limits: Default::default(),
             limits_tx: tokio::sync::mpsc::unbounded_channel().0,
+            again: Default::default(),
             kept_out: Default::default(),
             family_running: HashMap::new(),
             apps: HashMap::new(),
@@ -7144,6 +7190,7 @@ mod reorder_tests {
             cloud_off: Default::default(),
             launched_dirs: HashMap::new(),
             leftover: Vec::new(),
+            limited_open: Vec::new(),
             watching: false,
             starts: HashMap::new(),
             queue: Default::default(),

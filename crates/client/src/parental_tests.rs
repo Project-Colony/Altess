@@ -244,6 +244,16 @@ fn the_time_is_steams_and_does_not_go_back() {
 }
 
 #[test]
+fn after_a_sign_in_the_clock_of_the_computer_does_not_count() {
+    // Steam said 100000 when the computer had run for 50 seconds. A minute later:
+    for (set_to, late) in [(100_060, 0), (100_060 + 86_400, -86_400), (100_060 - 36_000, 36_000)] {
+        assert_eq!(behind((100_000, 50), 110, set_to), late);
+    }
+    let up = uptime();
+    assert!(up > 0 && uptime() - up <= 1);
+}
+
+#[test]
 fn what_was_granted_ends_by_itself() {
     let mut g = guard(&ParentalSettings { temporary_enabled_features: Some(2), rtime_temporary_feature_expiration: Some(NOW.now as u32 + 60), ..message() });
     assert_eq!(g.now().blocks(Feature::Store, NOW.now), None);
@@ -294,17 +304,23 @@ fn into(part: Feature) -> Vec<Command> {
     let them = ME + 5;
     let page = |url: &str| Command::OpenWebPage(crate::web_window::WebPage { url: url.into(), language: "english", code: "en", words: String::new() });
     match part {
-        Feature::Store => vec![Command::LoadCart, Command::WishlistAdd { app_id: 620 }, Command::LoadStoreRecommendations { language: String::new() }, page("https://store.steampowered.com/app/620")],
-        Feature::Community => vec![Command::WorkshopSubscribe { app_id: 620, file_id: 1 }, Command::LoadMyListings, Command::Hub(Hub::Vote { file_id: 1, up: true }), page("https://steamcommunity.com/market/")],
+        Feature::Store => vec![
+            Command::LoadCart, Command::WishlistAdd { app_id: 620 }, Command::LoadStoreRecommendations { language: String::new() }, Command::LoadUserWishlist { steam_id: them },
+            page("https://store.steampowered.com/app/620"), page("https://store.steampowered.com/legal/../app/620/"),
+        ],
+        Feature::Community => vec![
+            Command::WorkshopSubscribe { app_id: 620, file_id: 1 }, Command::LoadMyListings, Command::Hub(Hub::Vote { file_id: 1, up: true }), Command::Hub(Hub::News { app_id: 620, count: 1 }),
+            page("https://steamcommunity.com/market/"),
+        ],
         Feature::Profile => vec![Command::SaveProfilePrivacy(Default::default()), Command::LoadBadges { steam_id: ME, language: String::new(), order: Default::default(), page: 1 }, Command::PostComment { steam_id: ME, text: String::new() }],
         Feature::Friends => vec![
             Command::SendMessage { to: them, text: String::new() }, Command::LoadHistory { friend: them }, Command::SetPersonaState(Default::default()),
             Command::Voice(VoiceOp::CallFriend(them)), Command::LoadBadges { steam_id: them, language: String::new(), order: Default::default(), page: 1 }, Command::Hub(Hub::LeaveGroup { group: 1 }),
         ],
-        Feature::News => vec![Command::Hub(Hub::News { app_id: 620, count: 1 }), page("https://store.steampowered.com/news/app/620")],
+        Feature::News => vec![page("https://store.steampowered.com/news/app/620")],
         Feature::Trading => vec![Command::LoadTradeOfferUrl, page("https://steamcommunity.com/tradeoffer/1")],
         Feature::Settings => vec![Command::LoadDevices, Command::SignOutDevice { id: 1 }],
-        Feature::Browser => vec![page("https://example.com/")],
+        Feature::Browser => vec![page("https://example.com/"), page("https://help.steampowered.com:x@example.com/")],
         Feature::Setup => vec![page("https://store.steampowered.com/parental/set")],
         // Altess has no console.
         Feature::Console | Feature::Always => Vec::new(),
@@ -329,6 +345,77 @@ fn every_way_into_a_part_is_closed_with_it() {
     let mut opened = guard(&with_pin(message(), "1234"));
     opened.unlock(&pin("1234")).unwrap();
     assert!(Feature::ALL.into_iter().flat_map(into).all(|cmd| opened.refuses(&cmd, NOW).is_none()));
+}
+
+/// A page whose address is open must get what it asks for: it asks only once, and nobody
+/// is told that it was refused.
+#[test]
+fn a_page_gets_what_it_shows_when_its_own_part_is_open() {
+    use crate::hub::Request as Hub;
+    let (them, language) = (ME + 5, String::new);
+    let profile = |rest: &str| format!("https://steamcommunity.com/profiles/{them}{rest}");
+    let mine = |rest: &str| format!("https://steamcommunity.com/profiles/{ME}{rest}");
+    for (url, asks) in [
+        ("https://store.steampowered.com/wishlist/".into(), vec![Command::LoadWishlist, Command::LoadUserWishlist { steam_id: ME }]),
+        (format!("https://store.steampowered.com/wishlist/profiles/{them}/"), vec![Command::LoadUserWishlist { steam_id: them }]),
+        ("https://store.steampowered.com/points/shop/".into(), vec![Command::LoadPointsBalance, Command::LoadRewardApps, Command::LoadOwnedItems { apps: vec![620] }]),
+        ("https://steamcommunity.com/app/620/allnews/".into(), vec![Command::Hub(Hub::News { app_id: 620, count: 20 })]),
+        ("https://steamcommunity.com/stats/620/achievements/".into(), [ME, them].map(|steam_id| Command::Hub(Hub::Achievements { steam_id, app_id: 620, language: language() })).into()),
+        (profile("/"), vec![Command::LoadProfilePage { steam_id: them, language: language() }, Command::LoadShowcases { steam_id: them, language: language() }]),
+        (mine("/"), vec![Command::LoadProfilePage { steam_id: ME, language: language() }, Command::LoadGroups { steam_id: ME }]),
+        (profile("/games/"), vec![Command::LoadPlayerGames { steam_id: them, language: language() }]),
+        (mine("/games/"), vec![Command::LoadPlayerGames { steam_id: ME, language: language() }]),
+        (profile("/recommended/"), vec![Command::LoadReviews { steam_id: them, page: 1 }]),
+        (mine("/recommended/"), vec![Command::LoadReviews { steam_id: ME, page: 1 }]),
+        (profile("/inventory/"), vec![Command::LoadInventoryApps { steam_id: them }]),
+        (mine("/inventory/"), vec![Command::LoadInventoryApps { steam_id: ME }]),
+        ("https://steamcommunity.com/market/".into(), vec![Command::LoadMyListings]),
+    ] {
+        let part = feature_of_url(&url, ME).unwrap();
+        let open = guard(&ParentalSettings { enabled_features: Some(part.bit()), ..message() });
+        let closed = guard(&message());
+        for cmd in asks {
+            assert_eq!(open.refuses(&cmd, NOW), None, "{url}: {cmd:?} with {part:?} open");
+            assert!(closed.refuses(&cmd, NOW).is_none_or(|(_, tell)| !tell), "{cmd:?}");
+        }
+    }
+}
+
+#[test]
+fn what_a_page_has_asked_for_comes_after_the_pin() {
+    let mut g = guard(&with_pin(message(), "1234"));
+    for cmd in [Command::LoadDevices, Command::LoadAccountSecurity, Command::LoadDevices, Command::SignOutDevice { id: 1 }, Command::Launch { app_id: 440, install_dir: "/none".into(), args: LaunchArgs::default() }] {
+        assert!(g.refuses(&cmd, NOW).is_some());
+        g.put_off(cmd);
+    }
+    use crate::screenshots::Request;
+    for list in [Request::Space, Request::List { game: None, page: 1 }] {
+        g.put_off(Command::Screenshots(list));
+    }
+    let again: Vec<_> = g.again().iter().map(|c| format!("{c:?}")).collect();
+    // Each once, and nothing that somebody has clicked.
+    assert_eq!(again, ["LoadDevices", "LoadAccountSecurity", "Screenshots", "Screenshots"]);
+    assert!(g.again().is_empty());
+}
+
+#[test]
+fn a_family_can_be_looked_at_but_not_changed() {
+    let (family_id, language) = (1, String::new);
+    for (cmd, open) in [
+        (Command::LoadFamily { language: language() }, true),
+        (Command::JoinFamily { family_id, language: language() }, true),
+        (Command::CancelFamilyInvite { family_id, steam_id: ME, language: language() }, true),
+        (Command::CancelFamilyInvite { family_id, steam_id: ME + 1, language: language() }, false),
+        (Command::CreateFamily { name: "x".into(), language: language() }, false),
+        (Command::RenameFamily { family_id, name: "x".into(), language: language() }, false),
+        (Command::InviteToFamily { family_id, steam_id: 5, role: model::FamilyRole::Adult, language: language() }, false),
+        (Command::RemoveFromFamily { family_id, steam_id: ME, language: language() }, false),
+        (Command::DeleteFamily { family_id, language: language() }, false),
+    ] {
+        // Even with every part open, as an adult can have it with a list of games.
+        let g = guard(&ParentalSettings { enabled_features: Some(u32::MAX), ..with_pin(message(), "1234") });
+        assert_eq!(g.refuses(&cmd, NOW), (!open).then_some((Blocked::Part(Feature::Always), true)), "{cmd:?}");
+    }
 }
 
 /// All ways to start a game.
@@ -394,7 +481,7 @@ mod session {
     use crate::{Sink, store};
     use model::{LaunchOption, OwnedApp};
     use net::{Packet, emsg};
-    use proto::{CMsgClientLicenseList, CMsgProtoBufHeader, c_msg_client_license_list};
+    use proto::{CAuthenticationAccessTokenGenerateForAppResponse, CMsgClientLicenseList, CMsgProtoBufHeader, c_msg_client_license_list};
     use std::path::PathBuf;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -410,6 +497,8 @@ mod session {
         minutes: u32,
         /// It answers nothing.
         silent: bool,
+        /// The `sessionid` that the PIN was given for.
+        session: String,
     }
 
     impl Steam {
@@ -422,9 +511,11 @@ mod session {
                 "Parental.GetSignedParentalSettings" => (1, String::new(), CParentalGetSignedParentalSettingsResponse { serialized_settings: Some(self.settings.clone()), ..Default::default() }.encode_to_vec()),
                 "Parental.ValidatePassword" => {
                     let ask = CParentalValidatePasswordRequest::decode(body).unwrap();
+                    self.session = ask.session().into();
                     let right = ask.password() == self.pin && !ask.session().is_empty();
                     (if right { 1 } else { 5 }, String::new(), CParentalValidatePasswordResponse { token: Some("opened".into()) }.encode_to_vec())
                 }
+                "Authentication.GenerateAccessTokenForApp" => (1, String::new(), CAuthenticationAccessTokenGenerateForAppResponse { access_token: Some("access".into()), ..Default::default() }.encode_to_vec()),
                 "Parental.RequestFeatureAccess" => (1, CParentalRequestFeatureAccessRequest::decode(body).unwrap().features().to_string(), Vec::new()),
                 "Parental.RequestPlaytime" => {
                     let ask = CParentalRequestPlaytimeRequest::decode(body).unwrap();
@@ -453,7 +544,7 @@ mod session {
         game: PathBuf,
         apps: [AppId; 2],
         me: SteamId,
-        _session: tokio::task::JoinHandle<()>,
+        session: tokio::task::JoinHandle<()>,
     }
 
     /// Two games on this computer, and an account with these limits.
@@ -487,7 +578,7 @@ mod session {
             let _ = crate::session::signed_in_with(online.then_some(link), inbox, sink, me, flags, parental).await;
         });
         commands.send(Command::CloudSettings { steam_root: Some(store::config_dir().join("steam")), disabled: apps.to_vec() }).unwrap();
-        Pc { steam, commands, events, notes, game, apps, me, _session: session }
+        Pc { steam, commands, events, notes, game, apps, me, session }
     }
 
     fn connect(steam: &Arc<Mutex<Steam>>) -> (mpsc::UnboundedSender<Packet>, (Connection, net::connection::Events)) {
@@ -640,6 +731,116 @@ mod session {
         assert!(matches!(pc.blocked().await, Blocked::Time(0, OutOfTime::Minutes)));
         let ended = tokio::task::spawn_blocking(move || other.wait());
         tokio::time::timeout(Duration::from_secs(10), ended).await.expect("it was closed").unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_next_account_is_not_held_by_the_limits_of_the_last_one() {
+        let mut kid = pc(9, |apps| minutes(apps, 0), true, true).await;
+        kid.library().await;
+        let program = kid.game.join("game.sh").to_string_lossy().into_owned();
+        assert_eq!(crate::spawn_non_steam(&program, "", "", None, None).err(), Some(sentence(OutOfTime::Minutes).into()), "from the start");
+        kid.send(Command::LogOut);
+        kid.session.await.unwrap();
+        let mut adult = pc(10, |_| ParentalSettings { is_enabled: Some(false), ..message() }, true, true).await;
+        adult.library().await;
+        let mut other = crate::spawn_non_steam(&program, "", "", None, None).unwrap().unwrap();
+        crate::launch::kill_tree(other.id());
+        let _ = tokio::task::spawn_blocking(move || other.wait()).await;
+    }
+
+    #[tokio::test]
+    async fn what_goes_on_without_altess_counts_again_with_the_next_one() {
+        let kid = |apps| minutes(apps, 30);
+        let mut first = pc(11, kid, true, true).await;
+        first.library().await;
+        let game = first.apps[0];
+        first.runs(game).await;
+        // It would outlive its father, as a game does.
+        let mut other = crate::spawn_non_steam(&first.game.join("game.sh").to_string_lossy(), "", "", None, None).unwrap().unwrap();
+        assert_eq!(offline::limited_open(first.me), [(game, first.game.clone())]);
+        drop(first.commands);
+        first.session.await.unwrap();
+        with_others(|o| *o = Default::default());
+
+        let mut again = pc(11, kid, true, true).await;
+        again.library().await;
+        assert_eq!(others(), [other.id()]);
+        again.notes.send(notice("NotifySettingsChange", &CParentalParentalSettingsChangeNotification { serialized_settings: Some(minutes(again.apps, 0).encode_to_vec()), ..Default::default() })).unwrap();
+        assert_eq!(again.blocked_after_start().await, Blocked::Time(game, OutOfTime::Minutes));
+        let ended = tokio::task::spawn_blocking(move || other.wait());
+        tokio::time::timeout(Duration::from_secs(10), ended).await.expect("the other one was closed").unwrap().unwrap();
+        let closed = async {
+            while !offline::limited_open(again.me).is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), closed).await.expect("the game was closed");
+        assert!(others().is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_was_put_off_is_asked_again_after_the_pin() {
+        let mut pc = pc(12, |apps| with_pin(child(apps), "1234"), true, true).await;
+        pc.library().await;
+        pc.send(Command::LoadDevices);
+        pc.send(Command::UnlockParental(pin("1234")));
+        pc.until("answer", |e| matches!(e, Event::Devices(_)).then_some(())).await;
+    }
+
+    /// What a helper has heard since its last start, and how many have ended.
+    fn heard(dir: &std::path::Path, args: u32) -> (String, usize) {
+        let log = std::fs::read_to_string(dir.join(args.to_string())).unwrap_or_default();
+        (log.rsplit("start\n").next().unwrap_or_default().into(), log.matches("ended\n").count())
+    }
+
+    #[tokio::test]
+    async fn pages_of_the_website_follow_the_limits() {
+        use crate::web_view::{End, View};
+        use crate::web_window::{STAND_IN, WebPage, tests::stand_in};
+        async fn wait(what: &str, done: impl Fn() -> bool) {
+            let wait = async { while !done() { tokio::time::sleep(Duration::from_millis(10)).await } };
+            tokio::time::timeout(Duration::from_secs(20), wait).await.unwrap_or_else(|_| panic!("no {what}"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        // One file for the window, which has one argument, and one for the page in the main window with three.
+        let says = "echo start >> $#\nwhile read -r line; do echo \"$line\" >> $#; done\necho ended >> $#";
+        STAND_IN.set(Some(stand_in(dir, says)));
+        let mut pc = pc(13, |apps| with_pin(child(apps), "1234"), true, true).await;
+        pc.library().await;
+        let page = |url: &str| WebPage { url: url.into(), language: "english", code: "en", words: String::new() };
+        let open = |pc: &Pc, url: &str| {
+            let view = View::new(|| ()).unwrap();
+            pc.send(Command::OpenWebView { door: view.door(), page: page(url) });
+            view
+        };
+        // What is always open. The helper knows the rest.
+        let help = open(&pc, "https://help.steampowered.com/");
+        wait("help page", || heard(dir, 3).0.contains("LOAD https://help")).await;
+        let lines = heard(dir, 3).0;
+        assert!(lines.contains(&format!("LIMITS {} {}\n", 0b1000_0111_1111_1110, pc.me)) && !lines.contains("steamparental"), "{lines}");
+
+        pc.send(Command::UnlockParental(pin("1234")));
+        pc.until("answer", |e| if let Event::ParentalUnlocked(result) = e { Some(result) } else { None }).await.unwrap();
+        // The click goes on at once. The page waits for Steam's answer to the PIN.
+        pc.send(Command::OpenWebPage(page("https://store.steampowered.com/")));
+        let _store = open(&pc, "https://store.steampowered.com/");
+        assert_eq!(help.seen().end, Some(End::Again));
+        for args in [1, 3] {
+            wait("store", || heard(dir, args).0.contains("LOAD https://store")).await;
+            let lines = heard(dir, args).0;
+            let session = pc.steam.lock().unwrap().session.clone();
+            assert!(lines.contains(&format!("LIMITS 0 {}\n", pc.me)), "{lines}");
+            assert!(lines.contains(&format!("COOKIE store.steampowered.com sessionid {session}\n")) && lines.contains("%7C%7Copened\n"), "the cookies belong together: {lines}");
+        }
+        assert_eq!((heard(dir, 1).1, heard(dir, 3).1), (0, 1), "the window that has just opened stays");
+
+        pc.send(Command::LockParental);
+        wait("end of both", || (heard(dir, 1).1, heard(dir, 3).1) == (1, 2)).await;
+        let _help = open(&pc, "https://help.steampowered.com/");
+        wait("help page", || heard(dir, 3).0.contains("LOAD https://help")).await;
+        assert!(!heard(dir, 3).0.contains("steamparental"));
+        STAND_IN.set(None);
     }
 
     #[tokio::test]
