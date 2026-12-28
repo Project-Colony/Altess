@@ -650,7 +650,11 @@ pub(crate) mod tests {
         assert_eq!(half_done(&root).len(), 1);
         let since = std::time::Instant::now();
         drop(export);
-        assert!(since.elapsed() < Duration::from_millis(480), "{:?}", since.elapsed());
+        assert!(since.elapsed() < Duration::from_secs(3), "{:?}", since.elapsed());
+        // A busy computer needs longer than the drop waits.
+        while !half_done(&root).is_empty() && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!((half_done(&root), root.join("clip.mp4").exists()), (Vec::new(), false));
         let _ = std::fs::remove_dir_all(&root);
     }

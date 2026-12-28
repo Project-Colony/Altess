@@ -17,9 +17,10 @@ Valve's Steam client draws its pages with an embedded Chromium. Altess is writte
 library, downloads, friends and chats itself. Its default theme follows the layout of the Steam client, so you find
 things where you know them.
 
-> **Status:** in development, with no release yet. The library, the store, Steam Cloud and starting games have been used
-> on Linux with a real account. The payment, trades, invitations and installing on a second computer have not. Voice
-> chat isn't connected: its buttons open Steam's web chat. The Windows version is only built and tested in CI.
+> **Status:** release candidate. The library, the store, Steam Cloud and starting games have been used on Linux with a
+> real account. The payment, trades, invitations, Family View, group roles, controller layouts and installing on a second
+> computer have not. Voice chat isn't connected: its buttons open Steam's web chat. The Windows version is only built and
+> tested in CI, nobody has reported on it yet.
 
 <table>
   <tr>
@@ -71,8 +72,19 @@ Steam installed: Altess uses its files for Proton, for Steam's DRM and for those
 
 ## Installation
 
-There is no release yet, so Altess has to be built. It will be in
-[Colony](https://github.com/Project-Colony/Colony) with the first one.
+Take the file for your system from the [latest release](https://github.com/Project-Colony/Altess/releases/latest).
+
+| System | File | How |
+|---|---|---|
+| Arch Linux | `altess-bin-*.pkg.tar.zst` | `sudo pacman -U` and the file |
+| Debian 12, Ubuntu 22.04, Mint 21 and newer | `altess_*_amd64.deb` | `sudo apt install ./` and the file |
+| Fedora | `altess-*.x86_64.rpm` | `sudo dnf install ./` and the file |
+| SteamOS, Bazzite and other Linux systems | `Altess-*-x86_64.AppImage` | Make it executable and open it |
+| Windows | `Altess-Setup-*.exe` | Open it. The file isn't signed, so Windows warns about an unknown publisher |
+
+There are also a Flatpak, which can't start games through your installed Steam, a `.tar.gz` for Linux and a portable zip
+for Windows. On Windows, Altess updates itself. On Linux, install the newer file the same way. Altess isn't in the
+[Colony](https://github.com/Project-Colony/Colony) launcher yet.
 
 ### Build from source
 

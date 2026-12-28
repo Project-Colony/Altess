@@ -1,9 +1,11 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "last-release-sha": "b8f6c55748d4dbaa1074c49d9feeb0d418de971c",
   "packages": {
     ".": {
       "release-type": "simple",
       "package-name": "Altess",
+      "release-as": "1.0.0-rc9",
       "changelog-path": "CHANGELOG.md",
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,

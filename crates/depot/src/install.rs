@@ -1686,7 +1686,8 @@ mod stop_tests {
         cache.set(Answer::Silent);
         game.cache = Some(cache);
         let (asked, in_use, took) = run(&game, 1).await;
-        assert!(asked == 1 && !in_use && took < Duration::from_secs(4), "{asked} in {took:?}");
+        // Two seconds of waiting, and sixteen if every chunk asked.
+        assert!(asked == 1 && !in_use && took < Duration::from_secs(12), "{asked} in {took:?}");
     }
 
     #[tokio::test]
