@@ -335,6 +335,8 @@ impl WebPage {
     /// Go to `url`: to the page that shows, to one of its history or to a new one.
     fn show_address(&mut self, ctx: &egui::Context, url: String, was_away: bool, cx: &mut Ctx) {
         let turned = self.turned.take();
+        // What was clicked to come here gives the keyboard back.
+        self.greeted = false;
         let Some(view) = &self.view else { return self.open(ctx, &url, cx) };
         let mut seen = view.seen();
         let (shown, lost, loads) = (seen.url == url, seen.lost.clone(), seen.loads);
@@ -1285,6 +1287,25 @@ mod tests {
         left(&mut altess, true);
         altess.page.start_again();
         assert_eq!([left(&mut altess, false), left(&mut altess, false)], [vec![vec![]], nothing]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_that_a_tab_leads_to_gets_the_keyboard() {
+        let mut altess = Altess::new();
+        altess.page.on_navigate(PAGE, Some(FRONT));
+        altess.frame(true);
+        assert!(altess.said().contains("FOCUS 1"));
+        // The click on the tab has taken it away.
+        let tab = egui::Id::unique("a tab");
+        altess.ctx.memory_mut(|m| m.request_focus(tab));
+        altess.frame(true);
+        assert!(altess.said().ends_with("FOCUS 0\n"), "{}", altess.said());
+        altess.page.on_navigate(PAGE, Some("https://steamcommunity.com/"));
+        for _ in 0..2 {
+            altess.frame(true);
+        }
+        assert!(altess.said().ends_with("FOCUS 1\n"), "{}", altess.said());
     }
 
     #[cfg(target_os = "linux")]
