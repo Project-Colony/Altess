@@ -93,6 +93,76 @@ pub fn account_id(steam_id: SteamId) -> u32 {
     (steam_id & 0xFFFF_FFFF) as u32
 }
 
+/// What Steam knows of a soundtrack.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Album {
+    pub artist: String,
+    /// Hash of the picture on the front, for [`art::icon`].
+    pub cover: Option<String>,
+    /// Hashes of the other pictures.
+    pub pictures: Vec<String>,
+    /// In the order of the discs.
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub disc: u32,
+    pub number: u32,
+    pub name: String,
+    pub seconds: u32,
+}
+
+/// The product key that Steam keeps for an app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdKey {
+    /// The menu of the game offers to show it.
+    pub menu: bool,
+    /// Steam shows it before the game starts.
+    #[serde(default)]
+    pub start: bool,
+    /// It may be copied: the game takes a pasted one.
+    pub copy: bool,
+    /// The app that has the key, when it isn't this one.
+    pub of: Option<AppId>,
+    /// Steam's number for the only system the app is for, -1 for several.
+    pub system: i32,
+}
+
+/// A license agreement that has to be accepted before a game can be played.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agreement {
+    /// The name under which Steam remembers the answer ("377160_eula_0").
+    pub id: String,
+    pub url: String,
+    /// It goes up when the text changes, and Steam asks again.
+    pub version: u32,
+    /// Only in these countries. Empty: everywhere.
+    pub countries: Vec<String>,
+}
+
+/// Text that a log doesn't show.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// Whether Steam lets the account give up an app, and how the account got it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Removal {
+    /// It was paid for, given or lent. Steam Support takes it off, if anybody.
+    #[default]
+    No,
+    /// It was added with a free license.
+    Free,
+    /// It came with a subscription, which is this app.
+    Subscription(AppId),
+}
+
 /// An app the logged-in account owns, resolved through PICS.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OwnedApp {
@@ -146,6 +216,9 @@ pub struct OwnedApp {
     /// free games that nobody added. See [`OwnedApp::listed`].
     #[serde(default)]
     pub everyone: bool,
+    /// Whether the account may give it up.
+    #[serde(default)]
+    pub removal: Removal,
     /// Steam's feature categories (1 multi-player, 2 single-player, 9 co-op,
     /// 22 achievements, 23 cloud, 28 full controller support, 30 workshop…).
     #[serde(default)]
@@ -165,6 +238,13 @@ pub struct OwnedApp {
     /// Languages of the interface or the subtitles, as Steam writes them ("french").
     #[serde(default)]
     pub languages: Vec<String>,
+    #[serde(default)]
+    pub agreements: Vec<Agreement>,
+    #[serde(default)]
+    pub album: Option<Album>,
+    /// Steam has a product key for it, which the player may need.
+    #[serde(default)]
+    pub cd_key: Option<CdKey>,
     /// The install script Steam runs on first launch, relative to the
     /// install folder (app info `extended/installscript`), when declared.
     #[serde(default)]
@@ -245,6 +325,9 @@ pub struct CloudReport {
     pub conflicts: Vec<CloudConflict>,
     /// Files that couldn't be synced, with the reason.
     pub errors: Vec<(String, String)>,
+    /// Files whose newest state only this PC has, because Steam takes no more for this game.
+    #[serde(default)]
+    pub left_out: Vec<String>,
     /// Files here that Steam Cloud still has to get, those with a conflict included.
     #[serde(default)]
     pub waiting: u32,
@@ -252,12 +335,15 @@ pub struct CloudReport {
     /// change of a file there gives a new one.
     #[serde(default)]
     pub change: u64,
+    /// How many files Steam has, second copies included, and how many it takes (0: not known).
     pub cloud_files: u32,
+    #[serde(default)]
+    pub max_files: u32,
     pub cloud_bytes: u64,
     pub quota_bytes: u64,
     /// Unix seconds.
     pub finished: u64,
-    /// Every file in the cloud, for the file list in Properties.
+    /// Every save in the cloud, for the file list in Properties.
     #[serde(default)]
     pub files: Vec<CloudFile>,
     /// Computers that aren't done with their saves of this game. Steam only
@@ -337,6 +423,9 @@ pub struct DepotInfo {
     /// manifests under that app.
     #[serde(default)]
     pub from_app: Option<AppId>,
+    /// The lossless files of a soundtrack.
+    #[serde(default)]
+    pub high_quality: bool,
     /// (branch, manifest gid, size in bytes)
     pub manifests: Vec<(String, u64, u64)>,
 }
@@ -450,6 +539,9 @@ pub struct DownloadStatus {
     /// When it finished or failed (Unix time).
     #[serde(default)]
     pub ended: Option<u64>,
+    /// The data comes from a cache server on the home network.
+    #[serde(default)]
+    pub from_cache: bool,
 }
 
 impl DownloadStatus {
@@ -531,6 +623,18 @@ pub struct LaunchOption {
     /// Beta branch this launch option applies to (`config.betakey`). Empty means default/any branch.
     #[serde(default)]
     pub beta_key: String,
+    /// What it is ("default", "option1", "server"…). Empty or "none": what `description` says.
+    #[serde(default)]
+    pub kind: String,
+    /// "32" or "64": only for a system of that kind. Empty means any.
+    #[serde(default)]
+    pub arch: String,
+    /// Only for who owns this DLC.
+    #[serde(default)]
+    pub dlc: Option<AppId>,
+    /// `description` in other languages, by Steam's name of the language.
+    #[serde(default)]
+    pub localized: Vec<(String, String)>,
 }
 
 impl LaunchOption {
@@ -767,6 +871,9 @@ pub struct ProfileInfo {
     pub steam_id: SteamId,
     /// Full URL of the profile background image.
     pub background: Option<String>,
+    /// The same background as a video (MP4), for the ones that move.
+    #[serde(default)]
+    pub background_video: Option<String>,
     /// Full URL of the avatar frame (PNG).
     pub avatar_frame: Option<String>,
     pub real_name: String,
@@ -789,6 +896,9 @@ pub struct ProfileInfo {
     /// The mini profile's background image.
     #[serde(default)]
     pub mini_background: Option<String>,
+    /// That one as a video (MP4).
+    #[serde(default)]
+    pub mini_background_video: Option<String>,
     /// The profile's Steam theme ("Summer", "DarkMode"…; "" for the default).
     #[serde(default)]
     pub theme: String,
@@ -1141,6 +1251,9 @@ pub struct ProfilePage {
     pub workshop: Vec<PageWorkshop>,
     #[serde(default)]
     pub awards: Vec<PageAwards>,
+    /// What this account may do with the comments.
+    #[serde(default)]
+    pub wall: ProfileWall,
     #[serde(default)]
     pub collectors: Vec<PageCollector>,
     #[serde(default)]
@@ -1426,6 +1539,19 @@ pub struct Comments {
     pub total: u32,
 }
 
+/// Whether a profile takes a comment from the account that looks at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ProfileWall {
+    /// Not said, or not to be trusted: the field is offered.
+    #[default]
+    Unknown,
+    /// Steam's page has no comments at all.
+    Closed,
+    /// They can be read only.
+    ReadOnly,
+    Open,
+}
+
 /// A review on a profile (its Reviews page).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserReview {
@@ -1528,6 +1654,12 @@ impl Default for ReviewFilter {
     }
 }
 
+/// Steam's names of its languages, each at the place of its number.
+pub const STEAM_LANGUAGES: [&str; 32] = [
+    "english", "german", "french", "italian", "koreana", "spanish", "schinese", "tchinese", "russian", "thai", "japanese", "portuguese", "polish", "danish", "dutch", "finnish", "norwegian",
+    "swedish", "hungarian", "czech", "romanian", "turkish", "brazilian", "bulgarian", "greek", "arabic", "ukrainian", "latam", "vietnamese", "sc_schinese", "indonesian", "malay",
+];
+
 /// The store's picks for you, from Steam's personal sources.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StoreRecommendations {
@@ -1537,6 +1669,9 @@ pub struct StoreRecommendations {
     pub friends: Vec<(AppId, u32)>,
     /// Your favourite tags, best first: (tag id, name).
     pub tags: Vec<(u32, String)>,
+    /// The languages you want the store to look for, the main one first, as in [`STEAM_LANGUAGES`].
+    #[serde(default)]
+    pub languages: Vec<String>,
 }
 
 /// One page (10) of a profile's reviews.
@@ -1564,6 +1699,8 @@ pub struct UserGroup {
 pub struct CardSet {
     /// e.g. "The Witcher 2 Badge".
     pub title: String,
+    /// The name of the game.
+    pub game: String,
     /// The badge reached so far (`None` before the first craft).
     pub badge: Option<CardBadge>,
     /// e.g. "29 hrs on record".
@@ -1571,6 +1708,48 @@ pub struct CardSet {
     /// e.g. "No card drops remaining" (only on your own profile).
     pub drops: String,
     pub cards: Vec<Card>,
+    /// What the first craft gives, while there is no badge: its name and, as its level, the XP.
+    pub first: Option<CardBadge>,
+    /// The badge of the next level (only on your own profile), and the words over it.
+    pub next: Option<CardBadge>,
+    pub progress: String,
+    /// What can be crafted now: one level, and as many as there are cards for.
+    pub craft: Vec<Craft>,
+}
+
+/// A button of a badge's page that makes its cards into the badge.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Craft {
+    /// The words on it, in the language of the page.
+    pub label: String,
+    pub series: u32,
+    pub levels: u32,
+}
+
+/// A badge that was just made, and what Steam gave with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crafted {
+    pub name: String,
+    pub icon: String,
+    /// e.g. "Stardew Valley Badge".
+    pub game: String,
+    pub xp: String,
+    /// Unix seconds.
+    pub time: u64,
+    pub gifts: Vec<CraftGift>,
+    /// The Steam level that was reached with it.
+    pub level: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftGift {
+    /// What kind of thing it is, over the box ("" for none).
+    pub label: String,
+    pub title: String,
+    pub about: String,
+    pub image: String,
+    /// 2 to 6 for what is given seldom.
+    pub rarity: u8,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1591,6 +1770,8 @@ pub struct Card {
     pub count: u32,
     /// e.g. "1 of 8, Series 1".
     pub series: String,
+    /// Its page in the Market, which Steam names for the missing cards of your own set.
+    pub market: String,
 }
 
 /// A badge on a profile.
@@ -1603,6 +1784,13 @@ pub struct Badge {
     /// e.g. "Unlocked Oct 14 @ 10:06am".
     pub unlocked: String,
     pub url: String,
+    /// The words on the button when the next level can be crafted.
+    pub craft: String,
+    /// On your own profile: the lines at the right of the title (hours, card
+    /// drops), how many cards are there, and their pictures.
+    pub notes: Vec<String>,
+    pub progress: String,
+    pub cards: Vec<(String, bool)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1614,6 +1802,22 @@ pub struct Badges {
     /// 0..1 progress to the next level.
     pub progress: f32,
     pub items: Vec<Badge>,
+    pub order: BadgeOrder,
+    /// Steam lists 150 at a time. With more than those: this page (from 1), how
+    /// many there are, and e.g. "Showing 1-150 of 3,090 badges".
+    pub page: u32,
+    pub pages: u32,
+    pub showing: String,
+}
+
+/// How Steam sorts the badges of a profile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BadgeOrder {
+    /// What can be crafted, then what is complete.
+    #[default]
+    Completed,
+    Name,
+    Rarity,
 }
 
 /// A Steam download region with the download speed (and connection time)
@@ -3918,14 +4122,14 @@ pub mod art {
         url(id, "logo.png")
     }
     pub fn icon(id: AppId, hash: &str) -> String {
-        format!("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{id}/{hash}.jpg")
+        format!("https://shared.akamai.steamstatic.com/community_assets/images/apps/{id}/{hash}.jpg")
     }
     pub fn avatar_full(hash: Option<&str>) -> String {
         avatar(hash).replace("_medium.jpg", "_full.jpg")
     }
     /// Community item images (profile backgrounds, frames).
     pub fn community_item(path: &str) -> String {
-        format!("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/{path}")
+        format!("https://shared.fastly.steamstatic.com/community_assets/images/{path}")
     }
     /// Group chat icon from its SHA bytes.
     pub fn group_chat_avatar(sha: &[u8]) -> Option<String> {

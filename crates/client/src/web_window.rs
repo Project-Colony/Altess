@@ -13,8 +13,8 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// Shown in the window without the session: it only passes sign-ins on.
-const SIGN_IN: &str = "login.steampowered.com";
-const CHECKOUT: &str = "checkout.steampowered.com";
+pub(crate) const SIGN_IN: &str = "login.steampowered.com";
+pub(crate) const CHECKOUT: &str = "checkout.steampowered.com";
 /// The hosts whose pages open in the window and are signed in there.
 const HOSTS: [&str; 4] = [STEAM_WEB_HOSTS[0], STEAM_WEB_HOSTS[1], STEAM_WEB_HOSTS[2], CHECKOUT];
 /// Where a payment begins. From these pages the window follows to PayPal, a
@@ -66,20 +66,19 @@ impl Window {
 
     fn open_with(&self, helper: &Path, web: &Web, page: &WebPage, sink: &Sink) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
-        let language: String = HOSTS.iter().map(|host| format!("COOKIE {host} Steam_Language {}\n", page.language)).collect();
-        let load = format!("{language}LANGUAGES {} en\nWORDS {}\nLOAD {}\n", page.code, page.words, page.url);
+        let load = load(page, &HOSTS);
         if let Some(open) = slot.as_mut() {
             // A fresh token, but the first `sessionid`: pages that are still
             // open send it along with their forms.
             let mut waiting = open.waiting.lock().unwrap();
-            if open.input.write_all((cookies(web, false) + &load).as_bytes()).is_ok() {
+            if open.input.write_all((cookies(web, &HOSTS, false) + &load).as_bytes()).is_ok() {
                 waiting.push(page.url.clone());
                 return Ok(());
             }
         }
         let hosts: String = HOSTS.iter().chain([&SIGN_IN]).map(|host| format!("HOST {host}\n")).collect();
         let paying: String = PAYING.iter().map(|page| format!("PAYING {page}\n")).collect();
-        let first = hosts + &paying + &cookies(web, true) + &load;
+        let first = hosts + &paying + &cookies(web, &HOSTS, true) + &load;
 
         let mut child = Command::new(helper)
             .arg("--pages")
@@ -128,10 +127,16 @@ impl Window {
     }
 }
 
+/// The lines that show a page.
+pub(crate) fn load(page: &WebPage, hosts: &[&str]) -> String {
+    let language: String = hosts.iter().map(|host| format!("COOKIE {host} Steam_Language {}\n", page.language)).collect();
+    format!("{language}LANGUAGES {} en\nWORDS {}\nLOAD {}\n", page.code, page.words, page.url)
+}
+
 /// The lines that hand over the session. None for a signed-out one.
-fn cookies(web: &Web, first: bool) -> String {
+pub(crate) fn cookies(web: &Web, hosts: &[&str], first: bool) -> String {
     let mut lines = String::new();
-    for host in HOSTS.iter().filter(|_| !web.login.is_empty()) {
+    for host in hosts.iter().filter(|_| !web.login.is_empty()) {
         lines += &format!("COOKIE {host} steamLoginSecure {}\n", web.login);
         if first {
             lines += &format!("COOKIE {host} sessionid {}\n", web.session_id);
@@ -141,14 +146,14 @@ fn cookies(web: &Web, first: bool) -> String {
 }
 
 /// The helper is shipped beside the app. In dev both are in target/<profile>/.
-fn helper_bin() -> Option<PathBuf> {
+pub(crate) fn helper_bin() -> Option<PathBuf> {
     let named = std::env::var_os("AURORA_HTML_HELPER").map(PathBuf::from);
     let beside = || Some(std::env::current_exe().ok()?.parent()?.join("aurora-html-helper"));
     named.filter(|p| p.is_file()).or_else(|| beside().filter(|p| p.is_file()))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -174,7 +179,7 @@ mod tests {
 
     /// A stand-in for the helper that writes down what it gets.
     #[cfg(unix)]
-    fn stand_in(dir: &Path, says: &str) -> PathBuf {
+    pub(crate) fn stand_in(dir: &Path, says: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let file = dir.join("helper");
         std::fs::write(&file, format!("#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$@\" > args\nenv > env\n{says}\n")).unwrap();
@@ -183,18 +188,18 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn page(url: &str) -> WebPage {
+    pub(crate) fn page(url: &str) -> WebPage {
         WebPage { url: url.into(), language: "french", code: "fr", words: "Précédent\tSuivant".into() }
     }
 
     #[cfg(unix)]
-    fn sink() -> (Sink, std::sync::mpsc::Receiver<Event>) {
+    pub(crate) fn sink() -> (Sink, std::sync::mpsc::Receiver<Event>) {
         let (tx, rx) = std::sync::mpsc::channel();
         (Arc::new(move |e| _ = tx.send(e)), rx)
     }
 
     #[cfg(unix)]
-    const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
     #[cfg(unix)]
     #[test]

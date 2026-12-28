@@ -168,6 +168,18 @@ pub fn open(app: &mut SteamApp) {
     app.steam.friends.asked = true;
 }
 
+/// [`open`] for a page, which doesn't have the app at hand: it is done in the next frame.
+pub fn open_later(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("steam-open-friends"), true));
+    ctx.request_repaint();
+}
+
+pub fn open_asked(app: &mut SteamApp, ctx: &egui::Context) {
+    if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("steam-open-friends"))).is_some() {
+        open(app);
+    }
+}
+
 /// The questions that another part of Aurora asks about a friend, in place of
 /// `shell::friend_dialogs`.
 pub fn questions(app: &mut SteamApp, ctx: &egui::Context) -> bool {
@@ -1637,6 +1649,8 @@ pub(super) mod bench {
         pub asked: Vec<Ask>,
         pub actions: Vec<Action>,
         pub size: Vec2,
+        /// What the last frame painted.
+        pub shapes: Vec<egui::epaint::ClippedShape>,
         theme: Theme,
         local: LocalState,
         client: Client,
@@ -1667,7 +1681,7 @@ pub(super) mod bench {
             }
             Self {
                 egui, state, saved: Saved { hint_read: true, ..Default::default() }, favorites: Vec::new(), view: State::default(), asked: Vec::new(), actions: Vec::new(),
-                size: vec2(300.0, 650.0), theme, local: LocalState::default(), client: Client::from_sender(tx), sent, time: 0.0,
+                size: vec2(300.0, 650.0), shapes: Vec::new(), theme, local: LocalState::default(), client: Client::from_sender(tx), sent, time: 0.0,
             }
         }
 
@@ -1690,7 +1704,8 @@ pub(super) mod bench {
             });
             out.textures_delta.clear();
             let rects = out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect();
-            (settings_window::texts(&out.shapes), rects)
+            self.shapes = out.shapes;
+            (settings_window::texts(&self.shapes), rects)
         }
 
         /// Frames of the whole window.

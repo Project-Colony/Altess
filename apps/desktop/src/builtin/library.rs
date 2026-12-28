@@ -6,6 +6,8 @@ use super::{Entry, entries};
 
 #[path = "library_cloud.rs"]
 pub(crate) mod cloud;
+#[path = "library_private.rs"]
+pub(crate) mod private;
 #[path = "library_game_data.rs"]
 mod game_data;
 #[path = "library_news.rs"]
@@ -14,6 +16,7 @@ mod news;
 mod props;
 #[path = "../steam/library.rs"]
 mod steam;
+pub(crate) use steam::languages as steam_languages;
 use client::Command;
 use egui::containers::menu::SubMenu;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -40,6 +43,10 @@ struct GameSettings {
     enabled_dlc: BTreeSet<AppId>,
     /// Version branch ("" = installed/public).
     branch: String,
+    /// The version that was installed when the player picked `branch` instead of
+    /// it, until another one is there. See [`Library::private_version`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    left: String,
     beta_code: String,
     /// 0 as the settings say, 1 on launch, 2 high priority, 3 always.
     auto_update: u8,
@@ -47,6 +54,8 @@ struct GameSettings {
     background: u8,
     /// 0 default, 1 force on, 2 force off.
     controller: u8,
+    /// Its product key is not to be shown before it starts any more.
+    key_seen: bool,
     #[serde(default = "yes")]
     overlay_on: bool,
     /// Download language ("" = interface language).
@@ -58,6 +67,8 @@ struct GameSettings {
     cloud_off: bool,
     /// Per-game launch route override (default: Auto).
     launch_route: client::LaunchRoute,
+    /// The one before "Record with Steam" was switched on.
+    route_before: client::LaunchRoute,
     /// The name that the lists sort the game by, "" = its own.
     #[serde(skip_serializing_if = "String::is_empty")]
     sort_name: String,
@@ -74,15 +85,18 @@ impl Default for GameSettings {
             disabled_dlc: BTreeSet::new(),
             enabled_dlc: BTreeSet::new(),
             branch: String::new(),
+            left: String::new(),
             beta_code: String::new(),
             auto_update: 0,
             background: 0,
             controller: 0,
+            key_seen: false,
             overlay_on: true,
             language: String::new(),
             notes: String::new(),
             cloud_off: false,
             launch_route: client::LaunchRoute::Auto,
+            route_before: client::LaunchRoute::Auto,
             sort_name: String::new(),
             logo: None,
         }
@@ -109,6 +123,11 @@ enum Dialog {
     /// One-time notice before the first Steam-DRM game launches: it starts
     /// through a background Steam instance. Play confirms and launches.
     DrmNotice { id: AppId, install_dir: PathBuf, args: client::LaunchArgs },
+}
+
+/// Whether an owned app is a soundtrack: that one is played, not started.
+fn is_album(ctx: &Ctx, id: AppId) -> bool {
+    ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|a| a.kind == "music")
 }
 
 /// A Steam-DRM (SteamStub) game: it starts through a background Steam instance
@@ -303,6 +322,7 @@ struct Saved {
 pub(crate) use news::Reader;
 pub(crate) use props::custom_art;
 pub(crate) use steam::WaitingUpdate;
+pub(crate) use steam::removal_offered;
 
 #[derive(Clone, Copy)]
 enum MenuAct {
@@ -484,10 +504,13 @@ pub struct Library {
     cloud_hold: Option<CloudHold>,
     /// The other questions about saves, before a game starts.
     cloud_question: Option<cloud::Question>,
+    private_question: Option<private::Question>,
     /// One of these questions was just answered: the game, and whether it starts.
     pub(crate) launch_answer: Option<(AppId, bool)>,
     /// Games whose conflict the player has heard of.
     conflict_told: BTreeSet<AppId>,
+    /// Games whose cloud was full when Aurora last looked.
+    full_told: BTreeSet<AppId>,
     flags: Option<super::settings::SharedFlags>,
     notes: crate::notes::SharedNotes,
     /// Updates already queued automatically this session.
@@ -574,7 +597,7 @@ impl Extension for Library {
             self.pending = Some("restore".into());
             return;
         }
-        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID", "ask-verify:ID".
+        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID", "ask-verify:ID", "cdkeys:ID", "give-up:ID".
         if arg == Some("add") {
             self.adding = Some(CustomGame::default());
             return;
@@ -610,6 +633,7 @@ impl Extension for Library {
         self.finish_uninstalls(ctx);
         self.steam.on_event(event);
         self.steam_pc_event(event, ctx);
+        self.steam_given_up(event);
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }
@@ -714,6 +738,15 @@ impl Extension for Library {
                 let args = self.launch_args_for(*app_id);
                 self.launch_or_notice(ctx, *app_id, g.install_dir, args);
             }
+            client::Event::CdKeyFirst { app_id, install_dir, args } => {
+                let seen = !ui::steam(ctx.theme) || self.games.get(app_id).is_some_and(|g| g.key_seen);
+                let args = client::LaunchArgs { key_shown: true, ..args.clone() };
+                if seen {
+                    ctx.send(Command::Launch { app_id: *app_id, install_dir: install_dir.clone(), args });
+                } else {
+                    self.steam_key_first(ctx, *app_id, install_dir.clone(), args);
+                }
+            }
             client::Event::SteamCollections(Ok(theirs)) => self.merge_steam_collections(theirs.clone()),
             client::Event::Hub(client::hub::Response::StatusPosted { result }) => self.steam_status_posted(ctx, result),
             client::Event::SteamCollectionsSaved { save, delete, result } => {
@@ -761,8 +794,13 @@ impl Extension for Library {
                 } else if report.downloaded > 0 {
                     ctx.toast(t!("{name}: newer saves downloaded from Steam Cloud", name = name));
                 }
-                if let Some((_, e)) = report.errors.first() {
-                    ctx.toast(cloud::error_text(e));
+                if report.left_out.is_empty() {
+                    self.full_told.remove(&report.app_id);
+                } else if self.full_told.insert(report.app_id) {
+                    ctx.toast(t!("{name}: Steam Cloud is full for this game. Saves that are only on this PC: {n}", name = name, n = report.left_out.len()));
+                }
+                if let Some((name, e)) = report.errors.first() {
+                    ctx.toast(cloud::error_text(name, e));
                 }
             }
             _ => {}
@@ -1028,11 +1066,13 @@ impl Library {
             ("uninstall", Some(_)) => self.dialog = Some(Dialog::Uninstall(id)),
             ("verify", Some(g)) => self.start_verify(ctx, &g),
             ("ask-verify", Some(_)) => self.dialog = Some(Dialog::Verify(id)),
+            ("give-up", _) => self.steam_ask_to_give_up(id),
             ("update", Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
             ("copy", _) => {
                 let family = ctx.state.family.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.family.as_ref());
                 self.preferred_copy = family.map(|f| (id, f.active_copy(id)));
             }
+            ("cdkeys", _) => self.steam_ask_keys(ctx, id),
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
             ("news", _) => self.reader = Some(Reader { app: id, index: 0 }),
             ("reviews", _) => {
@@ -1647,6 +1687,7 @@ impl Library {
             && !ctx.state.downloads.contains_key(&id)
             && !ctx.state.download_queue.contains(&id)
             && !self.auto_queued.contains(&id)
+            && self.private_version(ctx, id).is_none()
     }
 
     /// The games that are sorted by another name than their own.
@@ -3695,6 +3736,9 @@ impl Library {
             ctx.toast(t!("Added to downloads"));
             return;
         }
+        if self.holds_private(ctx, id, &library, &platform, auto) {
+            return;
+        }
         let s = self.games.get(&id).cloned().unwrap_or_default();
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
@@ -3703,8 +3747,8 @@ impl Library {
         let branch = Some(s.branch.clone()).filter(|b| !b.is_empty()).or_else(|| {
             let installed = local::manage::installed_build(ctx.local.games.iter().find(|g| g.app_id == id)?).1;
             let app = ctx.state.apps.as_ref()?.get(&id)?;
-            // One that needs a code can't be fetched, and one that Steam took away isn't there.
-            app.branches.iter().any(|b| b.name == installed && !b.password).then_some(installed)
+            // One that Steam took away isn't there.
+            app.branches.iter().any(|b| b.name == installed).then_some(installed)
         });
         ctx.send(Command::Install(client::download::InstallRequest {
             app_id: id,
@@ -4287,7 +4331,7 @@ impl Library {
 
     /// Hidden from the library by the user.
     pub(crate) fn launch_dialog_pending(&self) -> bool {
-        self.cloud_hold.is_some() || self.cloud_question.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
+        self.cloud_hold.is_some() || self.cloud_question.is_some() || self.private_question.is_some() || self.steam.key_before_start() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
     }
 
     /// "Uninstall?" for a game whose page may not be open.
@@ -4298,6 +4342,11 @@ impl Library {
             self.selected = Some(id);
             self.custom_selected = None;
         }
+    }
+
+    /// "Exit game?" for a game whose page may not be open.
+    pub(crate) fn ask_stop(&mut self, id: AppId) {
+        self.dialog = Some(Dialog::Stop(id));
     }
 
     /// Whether the questions before an install and an uninstall come from
@@ -4334,7 +4383,11 @@ impl Library {
         self.steam_end_renaming(ui);
         self.cloud_conflict_dialog(ui, &t, ctx);
         self.cloud_question(ui, &t, ctx);
+        self.ask_private(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
+        if ui::steam(&t) {
+            self.steam_cd_keys(ui, ctx);
+        }
         // Steam keeps a game's Properties open whatever page the main window
         // shows, and what they ask for as well; the other themes draw these
         // from the library. Big Picture has its own.
@@ -4352,9 +4405,14 @@ impl Library {
         }
     }
 
+    /// Whether Aurora has a newer build for a game.
+    fn needs_update(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
+        self.outdated(ctx, g) && self.private_version(ctx, g.app_id).is_none()
+    }
+
     /// Is a newer build of the installed version out? (Cached: it reads the
     /// game's manifest from disk.)
-    fn needs_update(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
+    fn outdated(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
         if g.state == model::InstallState::UpdateRequired {
             return true;
         }
@@ -4362,11 +4420,17 @@ impl Library {
         let stale = self.builds.get(&g.app_id).is_none_or(|(t, _, _)| now.duration_since(*t).as_secs() > 10);
         if stale {
             let (build, branch) = local::manage::installed_build(g);
+            self.version_there(g.app_id, &branch);
             self.builds.insert(g.app_id, (now, build, branch));
         }
         let (_, build, branch) = &self.builds[&g.app_id];
         let latest = ctx.state.apps.as_ref().and_then(|a| a.get(&g.app_id)).and_then(|o| o.branches.iter().find(|b| &b.name == branch)).map(|b| b.build_id).unwrap_or(0);
         *build != 0 && latest != 0 && latest != *build
+    }
+
+    /// The game starts with this one of its launch entries from now on.
+    pub(crate) fn keep_launch_entry(&mut self, id: AppId, key: String) {
+        self.games.entry(id).or_default().launch_entry = key;
     }
 
     pub(crate) fn launch_args_for(&self, id: AppId) -> client::LaunchArgs {
@@ -4393,6 +4457,9 @@ impl Library {
         if ctx.state.half_updated(id) {
             let library = ctx.local.installed(id).map(|g| g.library.clone());
             return self.queue_install(ctx, id, library);
+        }
+        if is_album(ctx, id) {
+            return self.play_album(ctx, id, &install_dir);
         }
         let is_drm = ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|o| is_steam_drm(&client::launch_mode_cached(o, &install_dir)));
         let acked = self.flags.as_ref().is_some_and(|f| f.lock().unwrap().drm_host_ack);
@@ -4595,6 +4662,7 @@ impl Library {
             let name = job.name;
             match job.result.lock().unwrap().take() {
                 Some(Ok(())) => {
+                    crate::music::player().forget(id);
                     // An update that still waited for its hours goes with it.
                     if ctx.state.download_requests.iter().any(|r| r.app_id == id) {
                         ctx.send(Command::CancelDownload { app_id: id });
@@ -4606,7 +4674,7 @@ impl Library {
                         ctx.toast(t!("{name} was uninstalled", name = name));
                     }
                 }
-                Some(Err(e)) => ctx.toast(e),
+                Some(Err(e)) => ctx.toast(i18n::tr_dyn(&e)),
                 None => {}
             }
             ctx.act(extensions::Action::ReloadLocal);
@@ -7100,8 +7168,23 @@ impl Library {
         self.games.entry(id).or_default().background = mode.min(2);
     }
 
-    pub(crate) fn set_game_branch(&mut self, id: AppId, branch: String) {
-        self.games.entry(id).or_default().branch = branch;
+    /// The player has picked a version in place of the one that is `installed`.
+    pub(crate) fn set_game_branch(&mut self, id: AppId, branch: String, installed: &str) {
+        let s = self.games.entry(id).or_default();
+        (s.branch, s.left) = (branch, installed.into());
+    }
+
+    /// This version is installed. A choice of it has been carried out, and what
+    /// was said about another one no longer counts: Steam may put the game on
+    /// that one again.
+    fn version_there(&mut self, id: AppId, installed: &str) {
+        let Some(s) = self.games.get_mut(&id) else { return };
+        if s.branch == installed {
+            s.branch.clear();
+        }
+        if s.left != installed {
+            s.left.clear();
+        }
     }
 
     pub(crate) fn toggle_game_dlc(&mut self, id: AppId, dlc_id: AppId, enable: bool) {

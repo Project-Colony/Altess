@@ -29,14 +29,17 @@ pub mod glyphs;
 pub mod group_dialogs;
 pub mod group_settings;
 pub mod launch;
+pub mod launch_choice;
 pub mod login;
 pub mod market;
 pub mod menus;
+pub mod music;
 pub mod notifications;
 pub mod picker;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
+pub mod web_page;
 pub mod web_parts;
 pub mod system_info;
 pub mod voice;
@@ -57,6 +60,8 @@ pub struct State {
     pub group_settings: group_settings::State,
     pub login: login::State,
     pub launch: launch::State,
+    /// Games that start once one of their launch entries is chosen.
+    pub launch_choices: std::collections::VecDeque<launch_choice::Waiting>,
     pub small_mode: small_mode::State,
     pub voice: voice::State,
     pub screenshots: crate::builtin::screenshots::steam::Window,
@@ -122,6 +127,7 @@ pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action
         crate::builtin::screenshots::steam::show(app, ctx, actions);
         system_info::show(app, ctx);
         menus::leaving(app, ctx);
+        friends::open_asked(app, ctx);
     } else if std::mem::take(&mut app.steam.settings.open) {
         // Another theme was chosen in the window: the settings go on as a page.
         actions.push(Action::Navigate { page: "settings".into(), arg: None });

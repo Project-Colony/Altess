@@ -168,6 +168,10 @@ const SIZED: &str = "#sir-fit=";
 pub const BLUR_BOTTOM_SUFFIX: &str = ",blur-bottom";
 /// A sized picture blurred all over (a "frosted glass" backdrop).
 pub const BLUR_SUFFIX: &str = ",blur";
+/// The same, but only a little and dull: what it shows can still be made out.
+pub const SOFT_SUFFIX: &str = ",soft";
+/// A sized picture with 40 % of its colour, CSS `saturate(0.4)`.
+pub const PALE_SUFFIX: &str = ",pale";
 
 fn step(px: f32) -> Option<u32> {
     STEPS.iter().copied().find(|s| *s as f32 >= px.ceil())
@@ -191,6 +195,8 @@ pub fn sized_url(url: &str, px: Vec2, cover: bool) -> String {
 
 /// The parts of a [`sized_url`]: (plain URL, cover, width, height).
 pub const USE_ORIGINAL_IMAGE: &str = "load the original image for animation";
+/// How the error of a picture begins that is there but can't be shown on this computer.
+pub const UNREADABLE_IMAGE: &str = "unreadable picture";
 
 pub fn parse_sized(uri: &str) -> Option<(&str, bool, u32, u32)> {
     let (url, spec) = uri.split_once(SIZED)?;
@@ -256,9 +262,9 @@ fn load_uri(ui: &Ui, url: &str, uri: &str, size: Vec2) -> (ImageState, Option<eg
             note_pending(ui.ctx());
             (ImageState::Loading, None)
         }
-        // The picture doesn't exist (404 and friends): no point retrying,
-        // and a fallback image can load right away.
-        Err(egui::load::LoadError::Loading(e)) if e.starts_with("HTTP 4") => (ImageState::Missing, None),
+        // The picture doesn't exist (404 and friends) or can't be read: no
+        // point retrying, and a fallback image can load right away.
+        Err(egui::load::LoadError::Loading(e)) if e.starts_with("HTTP 4") || e.starts_with(UNREADABLE_IMAGE) => (ImageState::Missing, None),
         Err(_) => {
             let now = ui.input(|i| i.time);
             let mut guard = FAILED.lock().unwrap();
@@ -334,15 +340,17 @@ pub fn first_texture(ui: &Ui, urls: &[&str], size: Vec2) -> (ImageState, Option<
 
 /// [`first_texture`] of one picture, blurred all over. `None` until it is made.
 pub fn blurred_texture(ui: &Ui, url: &str, size: Vec2) -> Option<egui::load::SizedTexture> {
+    changed_texture(ui, url, size, BLUR_SUFFIX)
+}
+
+/// The copy of one picture that `suffix` stands for. `None` until it is made.
+pub fn changed_texture(ui: &Ui, url: &str, size: Vec2, suffix: &str) -> Option<egui::load::SizedTexture> {
     let mut uri = sized_url(url, (size * ui.ctx().pixels_per_point()).max(vec2(16.0, 16.0)), true);
     if uri == url {
         return None;
     }
-    uri.push_str(BLUR_SUFFIX);
-    match ui.ctx().try_load_texture(&uri, egui::TextureOptions::LINEAR, egui::load::SizeHint::default()) {
-        Ok(TexturePoll::Ready { texture }) => Some(texture),
-        _ => None,
-    }
+    uri.push_str(suffix);
+    load_uri(ui, url, &uri, size).1
 }
 
 /// Whether a landscape image is being placed into a portrait slot (e.g. a
