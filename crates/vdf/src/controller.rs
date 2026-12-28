@@ -75,7 +75,13 @@ impl LayoutDocument {
         }
         let root = crate::parse(text.strip_prefix('\u{feff}').unwrap_or(text))?;
         root.obj("controller_mappings").ok_or(LayoutError::MissingMappings)?;
-        let doc = Self::of(root);
+        let mut doc = Self::of(root);
+        // Altess starts with the layouts of Aurora, which had its own name on these bindings.
+        for (key, _) in &mut doc.mappings_mut().0 {
+            if key.eq_ignore_ascii_case("aurora_bindings") {
+                *key = "altess_bindings".into();
+            }
+        }
         doc.validate(doc.mappings())?;
         // The canonical encoding must fit the same on-disk limit.
         if doc.write().len() > MAX_BYTES {

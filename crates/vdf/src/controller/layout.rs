@@ -543,7 +543,9 @@ mod tests {
 
     #[test]
     fn the_layouts_of_an_older_altess_still_bind_their_parts() {
-        let l = layout(r#""altess_bindings" { "A" "key_press VK_57" "Right stick" "mouse_move" "LS ↑" "key_press W" }"#);
+        let bound = r#"{ "A" "key_press VK_57" "Right stick" "mouse_move" "LS ↑" "key_press W" }"#;
+        let l = layout(&format!("\"altess_bindings\" {bound}"));
+        assert_eq!(l, layout(&format!("\"aurora_bindings\" {bound}")), "a copy from Aurora");
         assert_eq!(l.sets[0].active.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [Source::Diamond, Source::RightStick, Source::LeftStick]);
         assert_eq!(l.groups[1].mode, Mode::JoystickMouse);
         assert_eq!(l.groups[2].inputs[0].name, "dpad_north");
