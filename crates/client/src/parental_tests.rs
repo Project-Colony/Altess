@@ -250,7 +250,9 @@ fn after_a_sign_in_the_clock_of_the_computer_does_not_count() {
         assert_eq!(behind((100_000, 50), 110, set_to), late);
     }
     let up = uptime();
-    assert!(up > 0 && uptime() - up <= 1);
+    // Linux counts from the start of the computer, the others from the first question.
+    assert!(up > 0 || cfg!(not(target_os = "linux")));
+    assert!(uptime() - up <= 1);
 }
 
 #[test]

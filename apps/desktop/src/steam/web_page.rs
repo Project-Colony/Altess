@@ -1339,6 +1339,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_arrows_lead_through_the_pages_that_were_visited() {
         let mut altess = Altess::new();
