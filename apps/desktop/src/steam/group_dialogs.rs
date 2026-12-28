@@ -128,8 +128,11 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
             })
         }
         GroupModal::ConfirmLeave { group_id, name } => {
-            let owner = state.chat_groups.get(group_id).is_some_and(|g| g.owner_id == state.steam_id);
-            let text = if owner {
+            let g = state.chat_groups.get(group_id);
+            // The chat of a community group lets its members in again.
+            let text = if g.is_some_and(|g| g.clan_id != 0) {
+                t!("Are you sure you want to leave the Group Chat: '{name}'?", name = name)
+            } else if g.is_some_and(|g| g.owner_id == state.steam_id) {
                 t!("Are you sure you want to leave the Group Chat: '{name}'? You will no longer be the owner and you will need to be invited back if you wish to chat again.", name = name)
             } else {
                 t!("Are you sure you want to leave the Group Chat: '{name}'? You will need to be invited back if you wish to chat again.", name = name)
@@ -554,6 +557,9 @@ mod tests {
         let leave = GroupModal::ConfirmLeave { group_id: 7, name: "Squad".into() };
         assert_eq!(click(leave.clone(), 226.0, &["Cancel"]), (vec![], true));
         assert_eq!(click(leave, 226.0, &["Leave Group Chat"]), (vec!["LeaveChatGroup { group_id: 7 }".to_owned()], true));
+        // Who leaves the chat of a community group can come back without an invitation.
+        let short = "Are you sure you want to leave the Group Chat: 'Fans'?";
+        assert_eq!(click(GroupModal::ConfirmLeave { group_id: 5, name: "Fans".into() }, 700.0, &[short, "Leave Group Chat"]).0, ["LeaveChatGroup { group_id: 5 }"]);
         let ban = GroupModal::ConfirmBan { group_id: 7, steam_id: 2, name: "Wren".into() };
         assert_eq!(click(ban, 226.0, &["Ban"]).0, ["BanGroupMember { group_id: 7, steam_id: 2, ban: true }"]);
         let delete = GroupModal::ConfirmDelete { group_id: 7, chat_id: 4, message: (90, 1), name: "Wren".into() };
