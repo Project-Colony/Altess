@@ -724,7 +724,7 @@ pub fn leave_group(conn: Connection, active: ActiveGroups, group_id: GroupChatId
         match conn.call::<_, CChatRoomLeaveChatRoomGroupResponse>("ChatRoom.LeaveChatRoomGroup#1", &req).await {
             Ok(_) => {
                 remove_active(&active, group_id);
-                sink(Event::ChatGroupRemoved(group_id));
+                sink(Event::ChatGroupRemoved { group_id, change: 2 });
             }
             Err(e) => sink(Event::Error(format!("Couldn't leave group chat: {}", why(e)))),
         }
@@ -791,6 +791,7 @@ pub fn delete_channel(conn: Connection, me: SteamId, active: ActiveGroups, group
     });
 }
 
+/// Makes a link and tells its code, after the list that has it.
 pub fn create_invite_link(conn: Connection, group_id: GroupChatId, chat_id: Option<ChatRoomId>, seconds_valid: u32, sink: Sink) {
     tokio::spawn(async move {
         let req = CChatRoomCreateInviteLinkRequest {
@@ -798,14 +799,16 @@ pub fn create_invite_link(conn: Connection, group_id: GroupChatId, chat_id: Opti
             seconds_valid: Some(seconds_valid),
             chat_id,
         };
-        match conn.call::<_, CChatRoomCreateInviteLinkResponse>("ChatRoom.CreateInviteLink#1", &req).await {
-            Ok(_) => load_invite_links(conn, group_id, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't create invite link: {e}"))),
+        let result = conn.call::<_, CChatRoomCreateInviteLinkResponse>("ChatRoom.CreateInviteLink#1", &req).await;
+        if result.is_ok() {
+            _ = load_invite_links(conn, group_id, sink.clone()).await;
         }
+        let result = result.map(|r| r.invite_code().to_owned()).map_err(|e| format!("Couldn't create invite link: {}", why(e)));
+        sink(Event::GroupLinkMade { group_id, result });
     });
 }
 
-pub fn load_invite_links(conn: Connection, group_id: GroupChatId, sink: Sink) {
+pub fn load_invite_links(conn: Connection, group_id: GroupChatId, sink: Sink) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let req = CChatRoomGetInviteLinksForGroupRequest { chat_group_id: Some(group_id) };
         let result = conn
@@ -824,15 +827,15 @@ pub fn load_invite_links(conn: Connection, group_id: GroupChatId, sink: Sink) {
             })
             .map_err(|e| e.to_string());
         sink(Event::GroupInviteLinks { group_id, result });
-    });
+    })
 }
 
 pub fn delete_invite_link(conn: Connection, group_id: GroupChatId, code: String, sink: Sink) {
     tokio::spawn(async move {
         let req = CChatRoomDeleteInviteLinkRequest { chat_group_id: Some(group_id), invite_code: Some(code) };
         match conn.call::<_, CChatRoomDeleteInviteLinkResponse>("ChatRoom.DeleteInviteLink#1", &req).await {
-            Ok(_) => load_invite_links(conn, group_id, sink),
-            Err(e) => sink(Event::Error(format!("Couldn't delete invite link: {e}"))),
+            Ok(_) => _ = load_invite_links(conn, group_id, sink),
+            Err(e) => sink(Event::Error(format!("Couldn't delete invite link: {}", why(e)))),
         }
     });
 }
@@ -1311,9 +1314,10 @@ pub fn handle_notification(conn: &Connection, me: SteamId, active: &ActiveGroups
         let n: ChatRoomClientNotifyChatGroupUserStateChangedNotification = p.body()?;
         let gid = n.chat_group_id();
         // EChatRoomMemberStateChange: 2 Parted, 3 Kicked, 10 Banned.
-        if matches!(n.user_action() as i32, 2 | 3 | 10) {
+        let change = n.user_action() as i32;
+        if matches!(change, 2 | 3 | 10) {
             remove_active(active, gid);
-            sink(Event::ChatGroupRemoved(gid));
+            sink(Event::ChatGroupRemoved { group_id: gid, change });
         } else if let Some(summary) = &n.group_summary {
             let g = group_from_summary(summary, n.user_chat_group_state.as_ref());
             let ids = g.top_members.clone();
@@ -1576,6 +1580,28 @@ mod tests {
         b.answer(p, 1, CChatRoomGetInviteListResponse { invites: vec![invite] }.encode_to_vec());
         let Some(Event::GroupInvited { group_id: 7, result: Ok(list) }) = b.events.recv().await else { panic!("no list") };
         assert_eq!(list, [GroupInvited { steam_id: OTHER, actor: ME, time: 99 }]);
+    }
+
+    #[tokio::test]
+    async fn a_new_link_comes_after_the_list_that_has_it() {
+        let mut b = Bench::new();
+        create_invite_link(b.conn.clone(), 7, Some(1), 3600, b.sink.clone());
+        let (method, p) = b.call().await;
+        assert_eq!((method.as_str(), p.body::<CChatRoomCreateInviteLinkRequest>().unwrap().seconds_valid()), ("CreateInviteLink", 3600));
+        b.answer(p, 1, CChatRoomCreateInviteLinkResponse { invite_code: Some("New".into()), seconds_valid: Some(3600) }.encode_to_vec());
+        let (method, p) = b.call().await;
+        assert_eq!(method, "GetInviteLinksForGroup");
+        b.answer(p, 1, CChatRoomGetInviteLinksForGroupResponse::default().encode_to_vec());
+        assert!(matches!(b.events.recv().await, Some(Event::GroupInviteLinks { group_id: 7, result: Ok(_) })));
+        assert!(matches!(b.events.recv().await, Some(Event::GroupLinkMade { group_id: 7, result: Ok(code) }) if code == "New"));
+
+        for (code, why) in [(15, "You don't have the right to do that in this group chat."), (112, "Steam doesn't let limited accounts do that."), (2, "Steam reported a failure")] {
+            create_invite_link(b.conn.clone(), 7, Some(1), 3600, b.sink.clone());
+            let (_, p) = b.call().await;
+            b.answer(p, code, vec![]);
+            let Some(Event::GroupLinkMade { result: Err(told), .. }) = b.events.recv().await else { panic!("no answer to {code}") };
+            assert_eq!(told, format!("Couldn't create invite link: {why}"));
+        }
     }
 
     #[test]

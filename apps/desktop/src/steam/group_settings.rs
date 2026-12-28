@@ -3,7 +3,7 @@
 //! invited and who is banned. What I may not change is not offered.
 
 use super::friends::{self as list, cut, hand, over, spot};
-use super::{glyphs, group_dialogs, settings_window as window};
+use super::{chat, glyphs, group_dialogs, settings_window as window};
 use crate::app::SteamApp;
 use crate::builtin::community::Sender;
 use crate::builtin::group_chat::{GroupModal, GroupUiState};
@@ -29,6 +29,8 @@ const GREY: Color32 = hex(0x969696);
 const WAIT: f64 = 4.0;
 /// How long a picture may take, in seconds.
 const UPLOAD: f64 = 120.0;
+/// How long Steam may take to make a link and to send the list with it, in seconds.
+const LINK: f64 = 60.0;
 /// The number before that of a community group in its long form.
 const CLANS: u64 = 103_582_791_429_521_408;
 /// Steam's end of a link that does not end.
@@ -92,8 +94,8 @@ struct View {
     loaded: HashSet<Page>,
     /// Rights that were switched: what they are to be, and when that was.
     switched: HashMap<(u64, ChatRight), (bool, f64)>,
-    /// The links there were when a new one was asked for, and the new one.
-    before: Option<HashSet<String>>,
+    /// When a new link was asked for, and the last one that Steam made here.
+    making: Option<f64>,
     link: Option<String>,
     /// When a picture went out. Without a connection nothing answers.
     uploads: Option<f64>,
@@ -177,27 +179,44 @@ pub fn show(app: &mut SteamApp, ctx: &Context) {
     }
 }
 
-/// Steam's answer to a change. The window tells why one was refused, or a
-/// pop-up when it is closed.
-pub fn answered(app: &mut SteamApp, now: f64, e: &Event) {
-    let (group, refused) = match e {
-        Event::GroupChanged { group_id, result, .. } => (*group_id, result.as_ref().err()),
-        Event::GroupPictureSet { group_id, result } => {
-            if app.steam.group_settings.group == Some(*group_id) {
-                app.steam.group_settings.view.uploads = None;
-            }
-            (*group_id, result.as_ref().err())
-        }
-        _ => return,
-    };
-    let Some(why) = refused.map(|e| i18n::tr_dyn(e)) else { return };
+/// Steam's answer to a change. The window tells why one was refused. When it is
+/// closed, the window with the chats does, or else a pop-up.
+pub fn answered(app: &mut SteamApp, ctx: &Context, now: f64, e: &Event) {
+    let (Event::GroupChanged { group_id, .. } | Event::GroupPictureSet { group_id, .. } | Event::GroupLinkMade { group_id, .. }) = e else { return };
     let own = &mut app.steam.group_settings;
-    if own.group == Some(group) {
-        own.view.switched.clear();
-        own.view.ask.modal = Some(GroupModal::Refused { why });
-    } else {
+    let open = own.group == Some(*group_id);
+    let mut nobody = View::default();
+    let Some(why) = hear(if open { &mut own.view } else { &mut nobody }, e) else { return };
+    if !open && !chat::tell(app, ctx, t!("Error|steam"), &why) {
         app.toast(now, t!("Something went wrong"), why);
     }
+}
+
+/// Takes such an answer into the window. Returns why Steam refused.
+fn hear(view: &mut View, e: &Event) -> Option<String> {
+    let refused = match e {
+        Event::GroupChanged { result, .. } => result.as_ref().err(),
+        Event::GroupPictureSet { result, .. } => {
+            view.uploads = None;
+            result.as_ref().err()
+        }
+        Event::GroupLinkMade { result, .. } => {
+            view.making = None;
+            if let Ok(code) = result {
+                view.link = Some(code.clone());
+            }
+            result.as_ref().err()
+        }
+        _ => None,
+    };
+    let why = i18n::tr_dyn(refused?);
+    view.switched.clear();
+    view.ask.modal = Some(refusal(why.clone()));
+    Some(why)
+}
+
+fn refusal(text: String) -> GroupModal {
+    GroupModal::Notice { title: t!("Error|steam").into(), text }
 }
 
 /// One frame of the window. False once it is to be closed.
@@ -427,7 +446,7 @@ fn picture(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, may: bool, view: &m
                 view.uploads = Some(now);
                 client.send(Command::SetGroupPicture { group_id: g.id, picture });
             }
-            Err(e) => view.ask.modal = Some(GroupModal::Refused { why: i18n::tr_dyn(&e) }),
+            Err(e) => view.ask.modal = Some(refusal(i18n::tr_dyn(&e))),
         }
     }
 }
@@ -899,9 +918,6 @@ fn links(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, me: u
         client.send(Command::LoadGroupInviteLinks { group_id: g.id });
     }
     let known = state.group_invite_links.get(&g.id);
-    if let (Some(before), Some(Ok(now))) = (&view.before, known) && let Some(new) = now.iter().find(|l| !before.contains(&l.code)) {
-        (view.link, view.before) = (Some(new.code.clone()), None);
-    }
     new_link(ui, client, g, known, view);
     ui.add_space(24.0);
     bar(ui, 24.0);
@@ -924,21 +940,26 @@ fn links(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, me: u
 /// Steam makes one as soon as the page opens. Here it takes a click, so that no
 /// way into the group is there that nobody asked for.
 fn new_link(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, known: Option<&Result<Vec<model::GroupInviteLink>, String>>, view: &mut View) {
+    let now = ui.input(|i| i.time);
     let make = |view: &mut View, seconds_valid: u32| {
-        view.before = Some(known.iter().flat_map(|r| r.iter().flatten()).map(|l| l.code.clone()).collect());
+        view.making = Some(now);
         client.send(Command::CreateGroupInviteLink { group_id: g.id, chat_id: Some(g.default_chat_id).filter(|c| *c != 0), seconds_valid });
     };
     ui.add_space(16.0);
     s::field_title(ui, t!("Send a link|group"));
     let (tray, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
     ui.painter().rect_filled(tray, 3, hex(0x434953));
-    let live = view.link.as_ref().filter(|code| known.is_none_or(|r| r.as_ref().is_ok_and(|list| list.iter().any(|l| l.code == **code))));
+    let live = view.link.as_ref().filter(|code| known.and_then(|r| r.as_ref().ok()).is_none_or(|list| list.iter().any(|l| l.code == **code)));
     let url = live.map(|code| GroupInviteRef::link_url(code));
     let label = if url.is_some() { t!("Copy") } else { t!("Create Invite Link") };
     let wide = (ui.painter().layout_no_wrap(label.to_owned(), s::font_light(14.0), SOFT).size().x + 24.0).ceil().max(178.0);
     let at = Rect::from_min_max(pos2(tray.right() - 8.0 - wide, tray.top() + 8.0), tray.max - vec2(8.0, 8.0));
     let field = Rect::from_min_max(tray.min + vec2(8.0, 7.0), pos2(at.left() - 8.0, tray.bottom() - 7.0));
-    let waits = view.before.is_some();
+    let left = view.making.map_or(0.0, |since| since + LINK - now);
+    let waits = left > 0.0;
+    if waits {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
     read_only(ui, "new", field, 12.0, url.as_deref().unwrap_or(if waits { t!("Loading...") } else { "" }));
     let clicked = button(ui, label, None, Look::Blue, !waits, at);
     match url {
@@ -1316,7 +1337,7 @@ mod tests {
         assert!(b.has("Squad!"), "it stays until Steam answers");
         // Escape closes a question first, then the window, and saves nothing.
         let mut b = Bench::new(steam(ME, &[9]), Page::General);
-        b.view.ask.modal = Some(GroupModal::Refused { why: "No.".into() });
+        b.view.ask.modal = Some(refusal("No.".into()));
         b.frame(vec![]);
         b.escape();
         assert!(b.stays && b.view.ask.modal.is_none());
@@ -1342,10 +1363,41 @@ mod tests {
         b.frame(vec![]);
         assert_eq!(b.click("Create Invite Link"), ["CreateGroupInviteLink { group_id: 7, chat_id: Some(1), seconds_valid: 86400 }"]);
         b.state.group_invite_links.insert(7, Ok(vec![model::GroupInviteLink { code: "Ab1".into(), creator: ME, expires: 0, chat_id: 1 }]));
-        b.frame(vec![]);
+        assert_eq!(hear(&mut b.view, &Event::GroupLinkMade { group_id: 7, result: Ok("Ab1".into()) }), None);
         b.frame(vec![]);
         assert_eq!(b.texts().iter().filter(|t| t.0 == "https://s.team/chat/Ab1").count(), 2, "over the list and in it: {:?}", b.texts());
         assert!(b.has("NEVER"));
+    }
+
+    #[test]
+    fn a_new_link_is_the_one_that_steam_made() {
+        let link = |code: &str, expires| model::GroupInviteLink { code: code.into(), creator: WREN, expires, chat_id: 1 };
+        let mut b = Bench::new(steam(ME, &[9]), Page::Links);
+        b.sent.0.take();
+        // Asked for before the list has come, which shows somebody else's link first.
+        assert_eq!(b.click("Create Invite Link").len(), 1);
+        b.state.group_invite_links.insert(7, Ok(vec![link("OldOfWren", 0)]));
+        b.frame(vec![]);
+        assert!(b.view.link.is_none() && b.has("Loading...") && !b.has("Copy"));
+        b.state.group_invite_links.insert(7, Ok(vec![link("OldOfWren", 0), link("NewOfMe", 4_000_000_000)]));
+        hear(&mut b.view, &Event::GroupLinkMade { group_id: 7, result: Ok("NewOfMe".into()) });
+        b.frame(vec![]);
+        assert!(b.has("Copy") && b.texts().iter().filter(|t| t.0 == "https://s.team/chat/NewOfMe").count() == 2, "{:?}", b.texts());
+
+        // Steam refuses, and one can try again.
+        let mut b = Bench::new(steam(ME, &[9]), Page::Links);
+        b.click("Create Invite Link");
+        assert_eq!(b.click("Create Invite Link"), Vec::<String>::new());
+        assert!(hear(&mut b.view, &Event::GroupLinkMade { group_id: 7, result: Err("No.".into()) }).is_some());
+        b.frame(vec![]);
+        b.frame(vec![]);
+        assert!(b.has("No.") && !b.has("Loading..."));
+        b.escape();
+        assert_eq!(b.click("Create Invite Link").len(), 1);
+        // Without a connection nothing answers.
+        b.time += LINK;
+        b.frame(vec![]);
+        assert_eq!(b.click("Create Invite Link").len(), 1);
     }
 
     #[test]

@@ -75,6 +75,8 @@ pub struct State {
     allowed: HashSet<SteamId>,
     /// The dialog for a group chat that begins in the chat with a friend.
     start: GroupUiState,
+    /// Comes up over the chat in front, whichever that is by then.
+    notice: Option<GroupModal>,
     card: card::State,
 }
 
@@ -190,6 +192,31 @@ pub fn ring(app: &mut SteamApp, ctx: &egui::Context, friend: SteamId) {
     app.friends_window.chat.get_or_insert(target);
     ctx.request_repaint_of(ViewportId::ROOT);
     ctx.request_repaint_of(window_id());
+}
+
+/// Shows a notice over the chat in front, or over the list when that has the
+/// keyboard or no chat is open. False where neither window is there.
+pub fn tell(app: &mut SteamApp, ctx: &egui::Context, title: &str, text: &str) -> bool {
+    if !ui::steam(&app.prefs.theme) || app.bigpicture.active {
+        return false;
+    }
+    let modal = Some(GroupModal::Notice { title: title.into(), text: text.into() });
+    // The tab of a group that is gone is still there in this frame.
+    let there = |t: &ChatTarget| if let ChatTarget::Group(id) = t { app.state.chat_groups.contains_key(id) } else { true };
+    let chat = app.steam.chat.tabs.iter().any(there);
+    let in_list = ctx.input(|i| i.raw.viewports.get(&list::window_id()).is_some_and(|v| v.focused == Some(true)));
+    let window = if chat && !(app.friends_window.open && in_list) {
+        app.steam.chat.notice = modal;
+        window_id()
+    } else if app.friends_window.open {
+        app.friends_window.group_ui.modal = modal;
+        list::window_id()
+    } else {
+        return false;
+    };
+    ctx.request_repaint_of(ViewportId::ROOT);
+    ctx.request_repaint_of(window);
+    true
 }
 
 /// Chooses the channel that a chat with a group shows.
@@ -345,6 +372,9 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
         });
     });
     let questions = if let ChatTarget::Group(id) = front { view.groups.entry(id).or_default() } else { &mut view.start };
+    if view.notice.is_some() {
+        questions.modal = view.notice.take();
+    }
     group_settings::take(&mut app.steam.group_settings, &ctx, questions);
     group_chat::modals(&ctx, &theme, &app.state, &app.client, questions);
     chat_report::show(&ctx, &theme, &app.state, &app.client, None);

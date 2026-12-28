@@ -1056,6 +1056,7 @@ impl SteamApp {
                     }
                 }
             }
+            let put_out = put_out(&self.state, &e);
             if let (Event::NotificationsArrived(list), true) = (&e, self.prefs.toast_notifications) {
                 let wanted: Vec<_> = list.iter().filter(|n| !n.read && self.state.wants_toast(n)).take(3).collect();
                 for n in wanted {
@@ -1161,7 +1162,7 @@ impl SteamApp {
                         self.friends_window.group_ui.chat_id = None;
                     }
                 }
-                Event::ChatGroupRemoved(gid) => {
+                Event::ChatGroupRemoved { group_id: gid, .. } => {
                     if self.friends_window.chat == Some(crate::builtin::group_chat::ChatTarget::Group(*gid)) {
                         self.friends_window.chat = None;
                         self.friends_window.group_ui.chat_id = None;
@@ -1243,7 +1244,7 @@ impl SteamApp {
                 Event::ControllerLayoutApplied { app_id, source } => {
                     self.overlay.set_controller_applied(*app_id, source.clone());
                 }
-                Event::GroupChanged { .. } | Event::GroupPictureSet { .. } => crate::steam::group_settings::answered(self, now, &e),
+                Event::GroupChanged { .. } | Event::GroupPictureSet { .. } | Event::GroupLinkMade { .. } => crate::steam::group_settings::answered(self, ctx, now, &e),
                 Event::MoveFinished { .. } | Event::RestoreFinished { result: Ok(_), .. } => {
                     if let Ok(l) = local::load(Some(self.local.steam_root.clone())) {
                         self.set_local(l);
@@ -1321,6 +1322,9 @@ impl SteamApp {
                     }
                 }
                 _ => {}
+            }
+            if let Some((title, text)) = put_out && !self.state.closed(model::parental::Feature::Friends) && !crate::steam::chat::tell(self, ctx, title, &text) {
+                self.alert(now, hidden, title.into(), text, TrayCmd::Friends, News::Text);
             }
             let env = Env {
                 state: &self.state,
@@ -3114,6 +3118,23 @@ fn window_size(mode: WindowMode, steam: bool) -> ([f32; 2], [f32; 2], bool) {
     }
 }
 
+/// What to tell when somebody kicks me out of a group chat or bans me from it: a
+/// title and a text. The news can come twice, and the first one takes the group
+/// away. Called before the event changes the state.
+fn put_out(state: &State, e: &Event) -> Option<(&'static str, String)> {
+    let (group, change) = match e {
+        Event::ChatGroupRemoved { group_id, change } => (group_id, *change),
+        Event::GroupMemberChanged { group_id, member, change } if member.steam_id == state.steam_id => (group_id, *change),
+        _ => return None,
+    };
+    let name = state.group_display_name(state.chat_groups.get(group)?);
+    match change {
+        3 => Some((i18n::t!("Kicked!"), i18n::t!("You were kicked from chatroom '{name}'", name = name))),
+        10 => Some((i18n::t!("Banned!"), i18n::t!("You were banned from chatroom '{name}'", name = name))),
+        _ => None,
+    }
+}
+
 /// Whether what is open about friends belongs to an account that this event
 /// signs out or replaces. A connection that comes back signs in the same one.
 fn other_account(state: &State, e: &Event) -> bool {
@@ -3240,7 +3261,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, put_by, ChatTarget, Event, ExitWait, News, Power, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_run, wants_window, way};
+    use super::{Action, put_by, put_out, ChatTarget, Event, ExitWait, News, Power, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_run, wants_window, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -3385,6 +3406,21 @@ mod tests {
         let mut exit = Some(ExitWait { since: std::time::Instant::now(), power: None, update: false, closed: None });
         assert!(!wants_window(&start("tray"), &mut exit) && exit.is_some(), "the desktop starts it without a window");
         assert!(wants_window(&start("show"), &mut exit) && exit.is_none());
+    }
+
+    #[test]
+    fn being_put_out_of_a_group_is_told_once() {
+        let member = |steam_id| model::ChatGroupMember { steam_id, ..Default::default() };
+        let changed = |steam_id, change| Event::GroupMemberChanged { group_id: 7, member: member(steam_id), change };
+        let mut state = State { steam_id: 1, ..Default::default() };
+        state.chat_groups.insert(7, model::ChatGroup { id: 7, name: "Squad".into(), members: vec![member(1), member(2)], ..Default::default() });
+        assert_eq!(put_out(&state, &Event::ChatGroupRemoved { group_id: 7, change: 2 }), None, "I left");
+        assert_eq!(put_out(&state, &changed(2, 3)), None, "somebody else");
+        assert_eq!(put_out(&state, &Event::ChatGroupRemoved { group_id: 7, change: 10 }), Some(("Banned!", "You were banned from chatroom 'Squad'".to_owned())));
+        let first = changed(1, 3);
+        assert_eq!(put_out(&state, &first), Some(("Kicked!", "You were kicked from chatroom 'Squad'".to_owned())));
+        state.apply(&first);
+        assert_eq!(put_out(&state, &Event::ChatGroupRemoved { group_id: 7, change: 3 }), None);
     }
 
     #[test]

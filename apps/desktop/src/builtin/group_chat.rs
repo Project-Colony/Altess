@@ -50,8 +50,8 @@ pub enum GroupModal {
     ConfirmRevoke { group_id: GroupChatId, steam_id: SteamId },
     ConfirmUnban { group_id: GroupChatId, steam_id: SteamId },
     ConfirmDeleteLink { group_id: GroupChatId, code: String },
-    /// Steam did not make a change.
-    Refused { why: String },
+    /// Something to know: Steam did not make a change, or somebody put me out of a group.
+    Notice { title: String, text: String },
 }
 
 /// "Mute" and "Unmute", which other looks than Steam's have in place of the levels.

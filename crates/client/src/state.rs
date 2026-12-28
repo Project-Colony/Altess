@@ -838,7 +838,7 @@ impl State {
                     entry.active_member_count = *n;
                 }
             }
-            Event::ChatGroupRemoved(id) => {
+            Event::ChatGroupRemoved { group_id: id, .. } => {
                 self.chat_groups.remove(id);
                 self.group_invite_links.remove(id);
                 self.group_bans.remove(id);
@@ -1001,7 +1001,7 @@ impl State {
                 }
             }
             // The window that asked shows why.
-            Event::GroupChanged { .. } | Event::GroupPictureSet { .. } => {}
+            Event::GroupChanged { .. } | Event::GroupPictureSet { .. } | Event::GroupLinkMade { .. } => {}
             Event::GroupMemberSearch { group_id, results } => {
                 self.group_member_search.insert(*group_id, results.clone());
             }

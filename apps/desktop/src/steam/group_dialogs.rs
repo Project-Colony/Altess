@@ -176,9 +176,9 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
         GroupModal::ConfirmDeleteLink { group_id, code } => asks(ui, t!("Delete Invite"), t!("Are you sure you want to delete this Invite Link?"), t!("Delete|steam"), &GroupInviteRef::link_url(code), || {
             client.send(Command::DeleteGroupInviteLink { group_id: *group_id, code: code.clone() });
         }),
-        GroupModal::Refused { why } => {
-            s::dialog_title(ui, t!("Error|steam"), false);
-            s::dialog_text(ui, why);
+        GroupModal::Notice { title, text } => {
+            s::dialog_title(ui, title, false);
+            s::dialog_text(ui, text);
             s::dialog_buttons(ui, &[(t!("OK"), Look::Grey, true)]).is_some()
         }
         GroupModal::ConfirmDelete { group_id, chat_id, message, name } => {
@@ -603,7 +603,7 @@ mod tests {
         let role = GroupModal::CreateRole { group_id: 7, name: " Cooks ".into() };
         assert_eq!(click(role, 460.0, &["OK"]).0, ["ChangeGroup { group_id: 7, change: CreateRole { name: \"Cooks\" } }"]);
         assert_eq!(click(GroupModal::CreateRole { group_id: 7, name: String::new() }, 460.0, &["OK"]), (vec![], false));
-        assert_eq!(click(GroupModal::Refused { why: "No.".into() }, 460.0, &["OK"]), (vec![], true));
+        assert_eq!(click(GroupModal::Notice { title: "Error".into(), text: "No.".into() }, 460.0, &["OK"]), (vec![], true));
     }
 
     #[test]
