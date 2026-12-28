@@ -1321,6 +1321,7 @@ mod tests {
             eprintln!("no XInput DLL on this system: skipped");
             return;
         }
+        let _alone = crate::layout::alone();
         let name = format!("Local\\sir-pads-test-{}", std::process::id());
         let h = unsafe { CreateFileMappingW(-1, std::ptr::null(), 0x4, 0, std::mem::size_of::<Shared>() as u32, wide(&name).as_ptr()) };
         assert!(!h.is_null());
