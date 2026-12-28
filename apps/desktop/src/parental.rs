@@ -4,11 +4,11 @@
 
 use crate::app::{News, SteamApp};
 use crate::tray::TrayCmd;
-use client::{Command, Link};
+use client::{Command, Link, parental::feature_of_url};
 use egui::{Align, Color32, Context, Id, Ui};
 use extensions::Action;
 use i18n::t;
-use model::parental::{BadPin, Blocked, Feature, OutOfTime, Parental, Reason, feature_of_url};
+use model::parental::{BadPin, Blocked, Feature, OutOfTime, Parental, Reason};
 use model::SteamId;
 use ui::Theme;
 use ui::steam_style as s;
@@ -232,9 +232,7 @@ pub fn share(state: &client::State, ctx: &Context) {
 /// At the start of a frame: what the pages of this frame may show. Leaves a page
 /// that is closed.
 pub fn begin(app: &mut SteamApp, ctx: &Context) {
-    let me = app.state.steam_id;
     share(&app.state, ctx);
-    crate::links::limit(app.state.parental.enabled().then(|| (app.state.parental.clone(), me)));
     let fresh = app.parental.drawn.as_ref() != Some(&app.state.parental);
     if fresh {
         app.parental.drawn = Some(app.state.parental.clone());
@@ -420,8 +418,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context, place: Place, actions: &mut Vec<A
         app.parental.place = if settings { Place::Settings } else { place };
         app.parental.dialog = Some(closed_dialog(part, then));
     }
-    if let Some(url) = crate::links::take_refused() {
-        let part = feature_of_url(&url, app.state.steam_id).unwrap_or(Feature::Browser);
+    if let Some((part, url)) = crate::links::take_refused() {
         app.parental.place = place;
         app.parental.dialog = Some(closed_dialog(part, Some(Then::Url(url))));
     }

@@ -294,6 +294,12 @@ impl Guard {
     }
 }
 
+/// The part that a page of the web belongs to, however its address is written.
+pub fn feature_of_url(url: &str, me: SteamId) -> Option<Feature> {
+    let normal = reqwest::Url::parse(url.trim()).map(String::from);
+    model::parental::feature_of_url(normal.as_deref().unwrap_or(url), me)
+}
+
 /// Whether this app stays out of the library. What a game needs to run is no
 /// game, and an extra goes with its game.
 pub fn hides(limits: &Parental, app: &model::OwnedApp) -> bool {

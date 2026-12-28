@@ -1082,6 +1082,9 @@ impl SteamApp {
             if matches!(e, Event::Apps(_)) && self.state.parental.enabled() {
                 self.show_installed();
             }
+            if matches!(e, Event::Parental(_)) {
+                self.limit_links();
+            }
             let nameless = crate::steam::game_invite::nameless(&self.state, &e);
             if !nameless.is_empty() {
                 self.client.send(Command::NameApps(nameless));
@@ -1278,12 +1281,17 @@ impl SteamApp {
                         self.steam.settings.to_main = true;
                     } else {
                         crate::links::open_in_browser(url);
+                        // The question is in the main window, and the click may have been in another.
+                        let behind = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().focused == Some(false));
+                        self.steam.settings.to_main |= crate::links::has_refused() && !self.overlay.is_visible() && (self.hidden || behind);
                     }
                 }
                 Event::WebBeside(url) => _ = crate::links::open_in_window(url),
                 Event::WebPageFailed(url) => {
                     crate::links::open_in_browser(url);
-                    self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Altess could not show this page in its own window."));
+                    if !crate::links::has_refused() {
+                        self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Altess could not show this page in its own window."));
+                    }
                 }
                 Event::MaybePaid => self.client.send(Command::MaybePaid),
                 Event::WebWindowClosed => self.client.send(Command::WebPageLeft { profile: self.state.steam_id, language: i18n::language().steam_name().into() }),
@@ -1336,6 +1344,23 @@ impl SteamApp {
             }
             self.bigpicture.on_event(&e, &self.client, self.state.steam_id, actions);
         }
+        self.limit_links();
+        self.place_web_pages();
+    }
+
+    /// The limits of the account hold for every link, also for one that has started Altess
+    /// and opens before the first frame.
+    fn limit_links(&self) {
+        crate::links::limit(self.state.parental.enabled().then(|| (self.state.parental.clone(), self.state.steam_id)));
+    }
+
+    /// Where pages of Steam's website open now.
+    fn place_web_pages(&mut self) {
+        let choice = self.flags.lock().unwrap().web_pages;
+        let online = self.state.phase == Phase::LoggedIn && self.state.link == client::Link::Online;
+        crate::links::use_web_window(Some(&self.client).filter(|_| cfg!(target_os = "linux") && choice != WebPages::Browser && online));
+        let main = ui::steam(&self.prefs.theme) && !self.bigpicture.active && !self.overlay.is_visible() && crate::steam::web_page::can_show(self);
+        crate::links::use_web(Web { choice, main, me: self.state.steam_id });
     }
 
     /// What the Steam interface opens in a window of its own instead of a page.
@@ -2613,12 +2638,7 @@ impl eframe::App for SteamApp {
             self.prefs.system_title_bar = f.system_title_bar;
             crate::chrome::set_system_frame(&ctx, f.system_title_bar);
             self.prefs.web_pages = f.web_pages;
-            let online = self.state.phase == Phase::LoggedIn && self.state.link == client::Link::Online;
-            crate::links::use_web_window(Some(&self.client).filter(|_| cfg!(target_os = "linux") && f.web_pages != WebPages::Browser && online));
-            let steam = ui::steam(&self.prefs.theme);
-            let main = steam && !self.bigpicture.active && !self.overlay.is_visible() && crate::steam::web_page::can_show(self);
-            crate::links::use_web(Web { choice: f.web_pages, main, me: self.state.steam_id });
-            crate::links::use_steam_pages(steam);
+            crate::links::use_steam_pages(ui::steam(&self.prefs.theme));
             self.prefs.ask_account = f.ask_account;
             if self.prefs.bigpicture_start != f.bigpicture_start {
                 self.prefs.bigpicture_start = f.bigpicture_start;

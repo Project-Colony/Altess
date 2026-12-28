@@ -304,7 +304,7 @@ fn into(part: Feature) -> Vec<Command> {
         Feature::News => vec![Command::Hub(Hub::News { app_id: 620, count: 1 }), page("https://store.steampowered.com/news/app/620")],
         Feature::Trading => vec![Command::LoadTradeOfferUrl, page("https://steamcommunity.com/tradeoffer/1")],
         Feature::Settings => vec![Command::LoadDevices, Command::SignOutDevice { id: 1 }],
-        Feature::Browser => vec![page("https://example.com/")],
+        Feature::Browser => vec![page("https://example.com/"), page("https://help.steampowered.com:x@example.com/")],
         Feature::Setup => vec![page("https://store.steampowered.com/parental/set")],
         // Altess has no console.
         Feature::Console | Feature::Always => Vec::new(),
