@@ -34,6 +34,25 @@ things where you know them.
 
 You can look around without an account: `altess --demo` opens Altess with invented data. The pictures show it.
 
+## Next to Valve's client
+
+![Steam and Altess starting side by side. The page of the store is complete after 19.8 seconds in Steam and after 3.8 seconds in Altess.](docs/media/compared-with-steam.webp)
+
+| | Steam | Altess |
+|---|---:|---:|
+| Page of the store complete, in the film | 19.8 s | 3.8 s |
+| Window ready | 17.2 s | 1.4 s |
+| Memory | 1,636 MB | 235 MB |
+| Processes | 28 | 1 |
+| Processor, when nobody touches the computer | 29.6 % of a core | 1.3 % of a core |
+
+Measured on 28 December 2026 on Arch Linux with a Ryzen 7 5800X3D and an RTX 5080, right after a restart and with the
+same account. Both clients were opened five times in turn, and their files were dropped from memory before each start.
+Apart from the film, the numbers are medians of the last four: another program was still closing during the first.
+"Ready" means that Steam shows its main window, and that Altess has your library. Memory and processor were read from 45
+seconds after that, with the front page of the winter sale open in both. Altess was at commit 7cfff47f.
+In the film, the name of the account and the wallpaper are hidden, and the picture of Altess stands still from 7 seconds on.
+
 ## What it does
 
 - Installs, updates, moves and backs up games, and starts them through Proton or natively. It downloads Proton and the
