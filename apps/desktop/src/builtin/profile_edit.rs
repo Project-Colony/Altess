@@ -41,6 +41,19 @@ impl Section {
             _ => Section::General,
         }
     }
+
+    /// The end of its address on Steam's website.
+    pub fn path(self) -> &'static str {
+        match self {
+            Section::General => "edit/info",
+            Section::Avatar => "edit/avatar",
+            Section::Background => "edit/background",
+            Section::MiniProfile => "edit/miniprofile",
+            Section::Theme => "edit/theme",
+            Section::Badge => "edit/favoritebadge",
+            Section::Privacy => "edit/settings",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -48,6 +61,8 @@ pub(super) struct EditState {
     pub section: Section,
     /// What's being edited (a copy of Steam's values until saved).
     draft: Option<ProfileEdit>,
+    /// The last answer of Steam, which the draft goes by.
+    known: Option<ProfileEdit>,
     /// Whether Steam's current values have been asked for.
     asked: bool,
     /// Waiting for a fresh `ProfileEdit` after saving so stale state isn't re-cloned.
@@ -153,7 +168,7 @@ impl Profile {
                         self.edit.section = Section::Privacy;
                     }
                     if w::menu_item(ui, t, icons::STOREFRONT, t!("Points Shop")).clicked() {
-                        crate::links::open_http("https://store.steampowered.com/points/shop");
+                        crate::links::open_link("https://store.steampowered.com/points/shop");
                     }
                 });
             });
@@ -660,17 +675,14 @@ impl Profile {
 
     pub(super) fn edit_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
         if let client::Event::ProfileEdit(res) = event {
-            if self.edit.reloading || self.edit.draft.is_none() {
-                self.edit.reloading = false;
-                if let Ok(e) = res {
-                    self.edit.draft = Some(e.clone());
+            let whole = std::mem::take(&mut self.edit.reloading);
+            if let Ok(e) = res {
+                match (&mut self.edit.draft, &self.edit.known) {
+                    // What was changed and not saved stays.
+                    (Some(draft), Some(before)) if !whole => draft.follow(before, e),
+                    (draft, _) => *draft = Some(e.clone()),
                 }
-            } else if let (Some(d), Ok(e)) = (&mut self.edit.draft, res) {
-                // What was changed and not saved stays. The lists are Steam's.
-                d.backgrounds.clone_from(&e.backgrounds);
-                d.mini_backgrounds.clone_from(&e.mini_backgrounds);
-                d.frames.clone_from(&e.frames);
-                d.animated_avatars.clone_from(&e.animated_avatars);
+                self.edit.known = Some(e.clone());
             }
             return;
         }
@@ -679,15 +691,22 @@ impl Profile {
             event,
             client::Event::RewardBought { result: Ok(()), .. } | client::Event::RewardEquipped { result: Ok(()), .. } | client::Event::Gift { taken: true, result: Ok(_) }
         );
-        if brought && self.edit.asked {
-            self.edit.reloading |= self.edit.draft == original(ctx);
+        // On the website anything can have been changed.
+        let left = matches!(event, client::Event::WebPageLeft { profiles } if profiles.contains(&ctx.state.steam_id));
+        if (brought || left) && self.edit.asked {
             ctx.send(Command::LoadProfileEdit { language: lang() });
             return;
         }
         let client::Event::ProfileSaved { what, result } = event else { return };
         if *what == ProfileSave::Privacy && self.edit.pending == 0 {
             match result {
-                Ok(()) => ctx.toast(t!("Privacy settings saved")),
+                Ok(()) => {
+                    // Steam has it now: no change that waits for a save.
+                    if let (Some(known), Some(draft)) = (&mut self.edit.known, &self.edit.draft) {
+                        known.privacy = draft.privacy;
+                    }
+                    ctx.toast(t!("Privacy settings saved"))
+                }
                 Err(e) => {
                     ctx.toast(t!("Steam didn't save it: {error}", error = i18n::tr_dyn(e)));
                     self.edit.reloading = true;
@@ -910,7 +929,7 @@ fn item_grid(
     if items.is_empty() {
         ui.label(w::text(t!("You don't own any yet. They're in the Points Shop."), 13.0, t.text_faint));
         if ui.link(w::text(t!("Open the Points Shop"), 12.5, t.accent)).clicked() {
-            crate::links::open_http("https://store.steampowered.com/points/shop");
+            crate::links::open_link("https://store.steampowered.com/points/shop");
         }
         return None;
     }
@@ -1136,25 +1155,48 @@ mod tests {
     }
 
     #[test]
-    fn a_bought_item_joins_the_lists_and_unsaved_changes_stay() {
+    fn what_was_changed_elsewhere_arrives_and_unsaved_changes_stay() {
+        // An item was bought in the Points Shop, or the profile was changed on Steam's page.
         let bought = client::Event::RewardBought { defid: 5, result: Ok(()) };
         let of = |frames: &[u64]| ProfileEdit { persona_name: "Me".into(), frames: frames.iter().map(|id| ProfileItemChoice { id: *id, ..Default::default() }).collect(), ..Default::default() };
-        let mut state = client::State { profile_edit: Some(Ok(of(&[1]))), ..Default::default() };
-        for name in ["Me", "Somebody else"] {
+        let mut state = client::State { steam_id: 7, ..Default::default() };
+        let left = |profiles: &[u64]| client::Event::WebPageLeft { profiles: profiles.into() };
+        for (name, news) in [("Me", bought.clone()), ("Somebody else", bought), ("Me", left(&[8, 7])), ("Somebody else", left(&[7]))] {
             let mut profile = Profile::new(Default::default());
             profile.edit.asked = true;
             profile.edit.draft = Some(ProfileEdit { persona_name: name.into(), ..of(&[1]) });
-            state.profile_edit = Some(Ok(of(&[1])));
+            profile.edit.known = Some(of(&[1]));
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let client = client::Client::from_sender(tx);
-            for event in [bought.clone(), client::Event::ProfileEdit(Ok(of(&[1, 2])))] {
+            for event in [left(&[8]), news, client::Event::ProfileEdit(Ok(of(&[1, 2])))] {
                 state.apply(&event);
                 let (t, local, mut registry, mut actions) = (Theme::nevko(), local::LocalState::default(), extensions::Registry::default(), Vec::new());
                 profile.edit_event(&event, &mut Ctx::new(&state, &local, &t, 1.0, &client, &mut registry, &mut actions));
             }
-            assert!(matches!(rx.try_recv(), Ok(Command::LoadProfileEdit { .. })));
+            assert!(matches!(rx.try_recv(), Ok(Command::LoadProfileEdit { .. })) && rx.try_recv().is_err());
             assert_eq!(profile.edit.draft, Some(ProfileEdit { persona_name: name.into(), ..of(&[1, 2]) }));
             assert!(!profile.edit.reloading);
+        }
+    }
+
+    #[test]
+    fn a_copy_takes_over_what_was_not_changed_in_it() {
+        let place = |country: &str, city: &str| ProfileEdit { country: country.into(), city: city.into(), summary: "Old words".into(), ..Default::default() };
+        let before = ProfileEdit { real_name: "Ada".into(), ..place("FR", "1") };
+        let now = ProfileEdit { real_name: "Bo".into(), summary: "New words".into(), privacy: ProfilePrivacy { profile: 3, inventory: 1, ..Default::default() }, ..place("DE", "9") };
+        let mut draft = before.clone();
+        draft.follow(&before, &now);
+        assert_eq!(draft, now);
+        // Another city was chosen: it stays with its country.
+        let mut draft = ProfileEdit { city: "2".into(), summary: "Mine".into(), ..before.clone() };
+        draft.follow(&before, &now);
+        assert_eq!(draft, ProfileEdit { country: "FR".into(), city: "2".into(), summary: "Mine".into(), ..now });
+    }
+
+    #[test]
+    fn the_address_leads_to_the_part_that_is_shown() {
+        for part in [Section::General, Section::Avatar, Section::Background, Section::MiniProfile, Section::Theme, Section::Badge, Section::Privacy] {
+            assert_eq!(part.path().strip_prefix("edit/").map(Section::from_arg), Some(part));
         }
     }
 }

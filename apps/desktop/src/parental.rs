@@ -4,7 +4,7 @@
 
 use crate::app::{News, SteamApp};
 use crate::tray::TrayCmd;
-use client::{Command, Link, parental::feature_of_url};
+use client::{Command, Link};
 use egui::{Align, Color32, Context, Id, Ui};
 use extensions::Action;
 use i18n::t;
@@ -97,7 +97,7 @@ pub fn part_of(page: &str, arg: Option<&str>, me: SteamId) -> Option<Feature> {
         "library" | "downloads" | "servers" | "settings" => None,
         "screenshots" => Some(Feature::Profile),
         // A plugin can show anything.
-        _ => crate::steam::shell::address(page, arg, me).map_or(Some(Feature::Browser), |url| feature_of_url(&url, me)),
+        _ => crate::steam::shell::address(page, arg, me).map_or(Some(Feature::Browser), |url| crate::links::part_of(&url, me)),
     }
 }
 
@@ -111,7 +111,7 @@ pub fn part_of_page(ctx: &Context, page: &str, arg: Option<&str>) -> Option<Feat
 }
 
 pub fn part_of_url(ctx: &Context, url: &str) -> Option<Feature> {
-    feature_of_url(url, shared(ctx).me)
+    crate::links::part_of(url, shared(ctx).me)
 }
 
 /// Why a page of Altess is closed now.

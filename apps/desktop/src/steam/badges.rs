@@ -318,10 +318,21 @@ impl Profile {
     fn read_after_craft(&mut self, ctx: &Ctx, app: AppId, foil: bool) {
         let me = ctx.state.steam_id;
         self.ask_card_set(ctx, (me, app, foil));
-        let turned_to = self.badges.wanted.filter(|w| w.0 == me).map(|w| (w.1, w.2));
+        self.ask_badges(ctx, me);
+    }
+
+    /// The first page of the list, and the one that was turned to.
+    fn ask_badges(&self, ctx: &Ctx, id: SteamId) {
+        let turned_to = self.badges.wanted.filter(|w| w.0 == id).map(|w| (w.1, w.2));
         for (order, page) in std::iter::once((BadgeOrder::default(), 1)).chain(turned_to) {
-            ctx.send(Command::LoadBadges { steam_id: me, language: i18n::language().steam_name().into(), order, page });
+            ctx.send(Command::LoadBadges { steam_id: id, language: i18n::language().steam_name().into(), order, page });
         }
+    }
+
+    /// The badges once more, and the set of cards that is shown.
+    pub(in super::super) fn reload_badges(&mut self, ctx: &Ctx, id: SteamId) {
+        self.badges.opened();
+        self.ask_badges(ctx, id);
     }
 
     fn crafting_box(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx) {

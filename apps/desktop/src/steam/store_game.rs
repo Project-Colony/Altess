@@ -2564,6 +2564,12 @@ mod tests {
         assert!(texts.iter().any(|t| t.1 == "Points Shop Items Available") && texts.iter().any(|t| t.1 == "View all (39)"), "{texts:?}");
         bench.click(tiles[4].center(), |store, ui, _, _| store.points_items(ui, 1, &page));
         assert!(bench.store.view == View::Points && bench.store.points.shelf == crate::builtin::store::points::Shelf::Game(1));
+        // The items of a game are a place of their own, which Back leaves.
+        assert_eq!((bench.store.nav_out.take(), bench.store.page_url(1).as_str()), (Some(Some("points:1".into())), "https://store.steampowered.com/points/shop/app/1"));
+        extensions::Extension::on_navigate(&mut bench.store, "store", Some("points:1"));
+        assert!(bench.store.nav_out.is_none() && bench.store.points.shelf == crate::builtin::store::points::Shelf::Game(1));
+        extensions::Extension::on_navigate(&mut bench.store, "store", Some("points"));
+        assert_eq!(bench.store.page_url(1), "https://store.steampowered.com/points/shop");
         // No more than these, and none at all.
         page.rewards_total = 4;
         assert!(!bench.frame(|store, ui, _, _| store.points_items(ui, 1, &page)).1.iter().any(|t| t.1.starts_with("View all")));

@@ -413,6 +413,8 @@ impl State {
                     self.my_listings = Some(r.clone());
                 }
             }
+            // What is there stays when it could not be asked for once more.
+            Event::ProfileEdit(Err(_)) if matches!(self.profile_edit, Some(Ok(_))) => {}
             Event::ProfileEdit(r) => self.profile_edit = Some(r.clone()),
             Event::Locations { country, state, result: Ok(l) } => {
                 self.locations.insert((country.clone(), state.clone()), l.clone());
@@ -1066,6 +1068,8 @@ impl State {
             Event::MessageReported { id, result } => _ = self.chat_reports.insert(*id, *result),
             Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
             Event::HandOverFailed { .. } => {}
+            // The pages that have asked for more ask again.
+            Event::WebPageLeft { .. } => {}
             // The page of the screenshots keeps them.
             Event::Screenshots(_) | Event::Recordings(_) => {}
             Event::Error(msg) => {

@@ -672,7 +672,7 @@ impl Store {
         // What was sent keeps the box open until the answer is there.
         let closed = shown.inner || shown.should_close() && !matches!(asked.sent, Some((Sent::Buy, _)));
         if to_game && asked.sent.is_none() {
-            self.points.shelf = Shelf::Game(asked.item.app_id);
+            self.open_points_game(asked.item.app_id);
         } else if !closed {
             self.points.front.asked = Some(asked);
         }
