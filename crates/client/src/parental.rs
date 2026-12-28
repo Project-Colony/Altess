@@ -68,8 +68,8 @@ pub struct Guard {
     /// A game ran a minute ago, and whether it had to close.
     playing: bool,
     over: bool,
-    /// How many seconds the clock of this computer is behind Steam's.
-    behind: i64,
+    /// Steam's time at the sign-in, and [`uptime`] then.
+    told: Option<(u64, u64)>,
     /// What pages have asked for while it was closed.
     put_off: Vec<Command>,
     /// Where all this is kept. `None`: nowhere.
@@ -106,7 +106,7 @@ impl Guard {
     /// account has limits and the answer doesn't tell them.
     pub(crate) fn signed_in(&mut self, settings: Option<&[u8]>, flags: u32, time: u32) -> bool {
         if time != 0 {
-            self.behind = i64::from(time) - clock(0).now as i64;
+            self.told = Some((time.into(), uptime()));
             // The clock of this computer was ahead for a while.
             self.used.at = self.used.at.min(time.into());
         }
@@ -183,12 +183,16 @@ impl Guard {
         self.now.unlocked = false;
     }
 
-    /// The time by Steam's clock, in the time zone of this computer. It never goes
-    /// back, so the clock of the computer can't give a day twice.
+    /// The time by Steam's clock, in the time zone of this computer. From a sign-in
+    /// on it doesn't matter what the clock of the computer is set to. It never goes
+    /// back, so that clock can't give a day twice.
+    /// shortcut: a start without a connection has nothing else to go by, so a clock
+    /// that is set to tomorrow gives new minutes until the next sign-in.
     pub(crate) fn clock(&self) -> Clock {
-        let now = clock(self.behind);
+        let behind = self.told.map_or(0, |told| behind(told, uptime(), clock(0).now));
+        let now = clock(behind);
         let missing = self.used.at.saturating_sub(now.now);
-        if missing == 0 { now } else { clock(self.behind + missing as i64) }
+        if missing == 0 { now } else { clock(behind + missing as i64) }
     }
 
     /// The parts that are closed now, one bit each.
@@ -281,7 +285,19 @@ impl Guard {
     /// has no list of those that are allowed.
     pub(crate) fn tell_others(&self, clock: Clock) {
         let why = if self.now.settings.is_none() && self.now.locked() { Some(UNREADABLE) } else { self.now.out_of_time(clock, self.used(clock)).map(sentence) };
-        with_others(|o| o.closed = why);
+        // shortcut: on Linux only, where `began` can tell a process from a later one with
+        // its number. Elsewhere they are free once Altess was closed.
+        let file = self.folder.as_ref().filter(|_| cfg!(target_os = "linux") && self.now.enabled()).map(|folder| folder.join("parental-others.json"));
+        with_others(|o| {
+            o.closed = why;
+            if o.file != file {
+                // An earlier Altess may have started some that still run.
+                o.started.extend(file.as_deref().and_then(offline::read::<Vec<(u32, u64)>>).unwrap_or_default());
+                o.started.sort_unstable();
+                o.started.dedup();
+                o.file = file;
+            }
+        });
     }
 
     /// Why this command is not carried out. The second half: somebody has asked
@@ -315,6 +331,28 @@ impl Guard {
     /// What was put off, once other limits apply. Some of it may be refused again.
     pub fn again(&mut self) -> Vec<Command> {
         std::mem::take(&mut self.put_off)
+    }
+}
+
+/// How many seconds the clock of this computer is behind Steam's, which has `told`
+/// its time.
+fn behind((time, then): (u64, u64), uptime: u64, clock: u64) -> i64 {
+    (time + uptime.saturating_sub(then)) as i64 - clock as i64
+}
+
+/// Seconds on a clock that nobody can set and that goes on while the computer sleeps.
+fn uptime() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the call fills in the two numbers.
+        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+        time.tv_sec as u64
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+        START.elapsed().as_secs()
     }
 }
 
@@ -869,13 +907,35 @@ fn requests(purchases: CFamilyGroupsGetPurchaseRequestsResponse, others: CParent
 struct Others {
     /// Why no other one may start now.
     closed: Option<&'static str>,
-    /// Those that were started, by process.
-    pids: Vec<u32>,
+    /// Those that were started: the process, and when it [`began`].
+    started: Vec<(u32, u64)>,
+    /// Where they are kept, for the next Altess.
+    file: Option<PathBuf>,
+}
+
+impl Others {
+    fn keep(&self) {
+        if let Some(file) = &self.file {
+            offline::write(file, &self.started);
+        }
+    }
+}
+
+/// When this process began, by a clock of the system. `None`: it has ended.
+fn began(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        // "1234 (name) S 1 …": the 22nd of all.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(") ")?.1.split(' ').nth(19)?.parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    crate::launch::is_alive(pid).then_some(0)
 }
 
 #[cfg(not(test))]
 fn with_others<R>(f: impl FnOnce(&mut Others) -> R) -> R {
-    static OTHERS: std::sync::Mutex<Others> = std::sync::Mutex::new(Others { closed: None, pids: Vec::new() });
+    static OTHERS: std::sync::Mutex<Others> = std::sync::Mutex::new(Others { closed: None, started: Vec::new(), file: None });
     f(&mut OTHERS.lock().unwrap())
 }
 
@@ -901,14 +961,22 @@ pub fn sentence(why: OutOfTime) -> &'static str {
 }
 
 pub(crate) fn other_started(pid: u32) {
-    with_others(|o| o.pids.push(pid));
+    let Some(at) = began(pid) else { return };
+    with_others(|o| {
+        o.started.push((pid, at));
+        o.keep();
+    });
 }
 
 /// Those that still run.
-pub(crate) fn others(alive: impl Fn(u32) -> bool) -> Vec<u32> {
+pub(crate) fn others() -> Vec<u32> {
     with_others(|o| {
-        o.pids.retain(|pid| alive(*pid));
-        o.pids.clone()
+        let before = o.started.len();
+        o.started.retain(|(pid, at)| began(*pid) == Some(*at));
+        if o.started.len() != before {
+            o.keep();
+        }
+        o.started.iter().map(|(pid, _)| *pid).collect()
     })
 }
 

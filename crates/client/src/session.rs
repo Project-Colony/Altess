@@ -772,6 +772,8 @@ struct Online {
     /// Games that an earlier run of Altess started and didn't see close. Their
     /// saves go up once they have.
     leftover: Vec<(AppId, std::path::PathBuf)>,
+    /// Those that an earlier Altess has started under limits. Their time counts too.
+    limited_open: Vec<(AppId, std::path::PathBuf)>,
     /// A task looks when they close.
     watching: bool,
     /// Starts that wait for Steam Cloud, each with the flag that calls it off.
@@ -1020,6 +1022,8 @@ async fn online(
     let cache = offline::load_account(me);
     let mut limits = crate::parental::Guard::open(me, cache.as_ref().is_some_and(|c| c.limited));
     let ask_limits = !offline_start && limits.signed_in(info.parental.as_deref(), info.flags, info.time);
+    // Until now the limits of the account before this one held for them.
+    limits.tell_others(limits.clock());
     let (limits_tx, mut limits_rx) = mpsc::unbounded_channel::<Limits>();
     *kept_out.lock().unwrap() = limits.now().no_community().to_vec();
     // Before anything that they could close.
@@ -1056,6 +1060,7 @@ async fn online(
         cloud_off: Default::default(),
         launched_dirs: HashMap::new(),
         leftover: offline::cloud_open(me),
+        limited_open: offline::limited_open(me),
         watching: false,
         starts: HashMap::new(),
         queue: Default::default(),
@@ -2750,6 +2755,7 @@ async fn online(
                 st.stop_flags.remove(&app_id);
                 st.launch_layouts.remove(&app_id);
                 st.official.remove(&app_id);
+                offline::note_limited_open(st.me, app_id, None);
                 if st.pad_users.remove(&app_id) {
                     crate::pads::stop();
                 }
@@ -5057,14 +5063,25 @@ impl Online {
     }
 
     /// Once a minute: the time of the games that run, and what ends with it.
+    /// shortcut: while Altess is closed nothing counts and nothing ends. A game that goes
+    /// on is found again at the next start, without the minutes in between.
     fn count_minute(&mut self, sink: &Sink) {
         if !self.limits.now().enabled() {
             return;
         }
         let clock = self.limits.clock();
-        let others = crate::parental::others(launch::is_alive);
+        let others = crate::parental::others();
+        // This reads `/proc` for about a tenth of a second for each, which are seldom any.
+        self.limited_open.retain(|(app_id, dir)| {
+            let runs = launch::in_use(dir);
+            if !runs {
+                offline::note_limited_open(self.me, *app_id, None);
+            }
+            runs
+        });
         // Valve's own programs count the time of the games that they run.
-        let games: Vec<_> = self.playing.iter().map(|(id, _)| *id).filter(|id| self.limits.now().counts(*id)).collect();
+        let games = self.playing.iter().map(|(id, _)| *id).chain(self.limited_open.iter().map(|(id, _)| *id));
+        let games: Vec<_> = games.filter(|id| self.limits.now().counts(*id)).collect();
         let tick = self.limits.tick(clock, !games.is_empty() || !others.is_empty());
         if tick.changed {
             self.limits_changed(sink);
@@ -5086,6 +5103,9 @@ impl Online {
                 tracing::info!("no time left to play ({why:?}), closing the games");
                 // What isn't Steam's has no number.
                 sink(Event::ParentalBlocked(model::parental::Blocked::Time(games.first().copied().unwrap_or(0), why)));
+            }
+            for (_, dir) in self.limited_open.iter().filter(|(id, _)| games.contains(id)).cloned() {
+                tokio::task::spawn_blocking(move || launch::kill_in_folder(&dir));
             }
             games.into_iter().for_each(|id| self.stop_game(id, sink));
             for pid in others {
@@ -5390,6 +5410,9 @@ impl Online {
         self.stop_flags.insert(app_id, stop_flag.clone());
         self.launched_dirs.insert(app_id, dir.to_path_buf());
         self.add_playing(app_id, pid);
+        if self.limits.now().enabled() {
+            offline::note_limited_open(self.me, app_id, Some(dir));
+        }
         if self.link == Link::Online {
             if !self.playing_blocked {
                 let _ = games_played(&self.conn, self.me, &self.playing);
@@ -7167,6 +7190,7 @@ mod reorder_tests {
             cloud_off: Default::default(),
             launched_dirs: HashMap::new(),
             leftover: Vec::new(),
+            limited_open: Vec::new(),
             watching: false,
             starts: HashMap::new(),
             queue: Default::default(),

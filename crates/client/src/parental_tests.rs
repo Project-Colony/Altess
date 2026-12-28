@@ -244,6 +244,16 @@ fn the_time_is_steams_and_does_not_go_back() {
 }
 
 #[test]
+fn after_a_sign_in_the_clock_of_the_computer_does_not_count() {
+    // Steam said 100000 when the computer had run for 50 seconds. A minute later:
+    for (set_to, late) in [(100_060, 0), (100_060 + 86_400, -86_400), (100_060 - 36_000, 36_000)] {
+        assert_eq!(behind((100_000, 50), 110, set_to), late);
+    }
+    let up = uptime();
+    assert!(up > 0 && uptime() - up <= 1);
+}
+
+#[test]
 fn what_was_granted_ends_by_itself() {
     let mut g = guard(&ParentalSettings { temporary_enabled_features: Some(2), rtime_temporary_feature_expiration: Some(NOW.now as u32 + 60), ..message() });
     assert_eq!(g.now().blocks(Feature::Store, NOW.now), None);
@@ -514,7 +524,7 @@ mod session {
         game: PathBuf,
         apps: [AppId; 2],
         me: SteamId,
-        _session: tokio::task::JoinHandle<()>,
+        session: tokio::task::JoinHandle<()>,
     }
 
     /// Two games on this computer, and an account with these limits.
@@ -548,7 +558,7 @@ mod session {
             let _ = crate::session::signed_in_with(online.then_some(link), inbox, sink, me, flags, parental).await;
         });
         commands.send(Command::CloudSettings { steam_root: Some(store::config_dir().join("steam")), disabled: apps.to_vec() }).unwrap();
-        Pc { steam, commands, events, notes, game, apps, me, _session: session }
+        Pc { steam, commands, events, notes, game, apps, me, session }
     }
 
     fn connect(steam: &Arc<Mutex<Steam>>) -> (mpsc::UnboundedSender<Packet>, (Connection, net::connection::Events)) {
@@ -701,6 +711,51 @@ mod session {
         assert!(matches!(pc.blocked().await, Blocked::Time(0, OutOfTime::Minutes)));
         let ended = tokio::task::spawn_blocking(move || other.wait());
         tokio::time::timeout(Duration::from_secs(10), ended).await.expect("it was closed").unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_next_account_is_not_held_by_the_limits_of_the_last_one() {
+        let mut kid = pc(9, |apps| minutes(apps, 0), true, true).await;
+        kid.library().await;
+        let program = kid.game.join("game.sh").to_string_lossy().into_owned();
+        assert_eq!(crate::spawn_non_steam(&program, "", "", None, None).err(), Some(sentence(OutOfTime::Minutes).into()), "from the start");
+        kid.send(Command::LogOut);
+        kid.session.await.unwrap();
+        let mut adult = pc(10, |_| ParentalSettings { is_enabled: Some(false), ..message() }, true, true).await;
+        adult.library().await;
+        let mut other = crate::spawn_non_steam(&program, "", "", None, None).unwrap().unwrap();
+        crate::launch::kill_tree(other.id());
+        let _ = tokio::task::spawn_blocking(move || other.wait()).await;
+    }
+
+    #[tokio::test]
+    async fn what_goes_on_without_altess_counts_again_with_the_next_one() {
+        let kid = |apps| minutes(apps, 30);
+        let mut first = pc(11, kid, true, true).await;
+        first.library().await;
+        let game = first.apps[0];
+        first.runs(game).await;
+        // It would outlive its father, as a game does.
+        let mut other = crate::spawn_non_steam(&first.game.join("game.sh").to_string_lossy(), "", "", None, None).unwrap().unwrap();
+        assert_eq!(offline::limited_open(first.me), [(game, first.game.clone())]);
+        drop(first.commands);
+        first.session.await.unwrap();
+        with_others(|o| *o = Default::default());
+
+        let mut again = pc(11, kid, true, true).await;
+        again.library().await;
+        assert_eq!(others(), [other.id()]);
+        again.notes.send(notice("NotifySettingsChange", &CParentalParentalSettingsChangeNotification { serialized_settings: Some(minutes(again.apps, 0).encode_to_vec()), ..Default::default() })).unwrap();
+        assert_eq!(again.blocked_after_start().await, Blocked::Time(game, OutOfTime::Minutes));
+        let ended = tokio::task::spawn_blocking(move || other.wait());
+        tokio::time::timeout(Duration::from_secs(10), ended).await.expect("the other one was closed").unwrap().unwrap();
+        let closed = async {
+            while !offline::limited_open(again.me).is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), closed).await.expect("the game was closed");
+        assert!(others().is_empty());
     }
 
     #[tokio::test]
