@@ -265,8 +265,10 @@ While developing, the launcher also finds
   asks for it (interface 021), and `GetItemState` gives it
   `k_EItemStateDisabledLocally`. `SetItemsDisabledLocally` and
   `SetSubscriptionsLoadOrder` write that file. They return false while Steam
-  or the host runs, because both keep the list in memory. This part is only
-  covered by unit tests with made-up lists.
+  or the host runs, because both keep the list in memory. Once the file is
+  there, each answer from Steam's servers brings it up to date, and a start
+  without a connection uses it with the items that are installed. This part
+  is only covered by unit tests with made-up lists.
 - **Inventory** (`ISteamInventory`): the player's items (all, or by id) with
   their properties, playtime drops, promo items, consuming, crafting
   (`ExchangeItems`), stack splits and merges, dynamic property updates,
