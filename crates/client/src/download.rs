@@ -1228,7 +1228,7 @@ mod cancel_tests {
             let (mut names, mut dirs) = (Vec::new(), vec![self.game.clone()]);
             while let Some(dir) = dirs.pop() {
                 for path in std::fs::read_dir(dir).into_iter().flatten().map(|e| e.unwrap().path()) {
-                    if path.is_dir() { dirs.push(path) } else { names.push(path.strip_prefix(&self.game).unwrap().to_str().unwrap().to_owned()) }
+                    if path.is_dir() { dirs.push(path) } else { names.push(path.strip_prefix(&self.game).unwrap().to_str().unwrap().replace(std::path::MAIN_SEPARATOR, "/")) }
                 }
             }
             names.sort();

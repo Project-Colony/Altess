@@ -974,7 +974,7 @@ mod tests {
         let painted = draw(&mut bench, vec![], install);
         // The size of Steam's window, less 24 points at each side.
         // The start of a long path is cut, never its last folder.
-        let row = |path: &PathBuf| painted.texts.iter().find(|t| t.1.ends_with(&format!("/{}", path.file_name().unwrap().display()))).unwrap().0.center();
+        let row = |path: &PathBuf| painted.texts.iter().find(|t| t.1.ends_with(&format!("{}{}", std::path::MAIN_SEPARATOR, path.file_name().unwrap().display()))).unwrap().0.center();
         assert!((row(&folders[1]).y - row(&folders[0]).y - 54.0).abs() < 1.0);
         assert!(painted.rects.iter().any(|r| r.0.size() == vec2(492.0, 46.0) && r.1 == s::BLUE));
         let button = painted.text("Install").center();
@@ -1003,6 +1003,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&top);
     }
 
+    // A file of 2 TB without content takes room on Windows.
+    #[cfg(unix)]
     #[test]
     fn a_game_goes_back_to_its_files() {
         let mut bench = Bench::new(&[(1, 0, 0), (2, 0, 0)], 0);
@@ -1048,6 +1050,8 @@ mod tests {
     }
 
     /// The least window of the interface, four folders and the choice of a version.
+    // Only there a game has a choice of versions.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_low_window_has_the_whole_install_dialog() {
         let mut bench = Bench::new(&[(1, 0, 0)], 0);

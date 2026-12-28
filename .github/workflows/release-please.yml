@@ -7,9 +7,10 @@
 #    SDL3.dll) so the two workflows never race or clobber each other.
 name: Release Please
 
+# Started by hand until the first release of Altess: before that, the changelog
+# would be one of Aurora's.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read

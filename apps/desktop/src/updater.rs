@@ -488,9 +488,7 @@ async fn latest() -> Result<Option<Release>, String> {
     if rel.draft || rel.prerelease {
         return Ok(None);
     }
-    // "Altess-Setup…" is the same setup under its name from before the rename.
-    let setup_named = |prefix: &str| rel.assets.iter().find(|a| a.name.starts_with(prefix) && is_safe_setup_name(&a.name));
-    let Some(setup) = setup_named("Altess-Setup").or_else(|| setup_named("Altess-Setup")) else { return Ok(None) };
+    let Some(setup) = rel.assets.iter().find(|a| a.name.starts_with("Altess-Setup") && is_safe_setup_name(&a.name)) else { return Ok(None) };
     Ok(Some(Release {
         version: rel.tag_name.trim_start_matches('v').to_string(),
         notes: rel.body.unwrap_or_default(),

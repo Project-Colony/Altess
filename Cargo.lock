@@ -85,6 +85,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "altess"
+version = "1.0.0-rc8"
+dependencies = [
+ "client",
+ "directories",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "extensions",
+ "fast_image_resize",
+ "fs4",
+ "global-hotkey",
+ "i18n",
+ "image",
+ "ksni",
+ "libc",
+ "local",
+ "model",
+ "open",
+ "plugins",
+ "qrcode",
+ "raw-window-handle",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "store",
+ "themes",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
+ "ui",
+ "video",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+ "winresource",
+ "x11rb",
+ "zbus 5.13.2",
+]
+
+[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -308,52 +354,6 @@ name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
-
-[[package]]
-name = "altess"
-version = "1.0.0-rc8"
-dependencies = [
- "client",
- "directories",
- "eframe",
- "egui",
- "egui_extras",
- "extensions",
- "fast_image_resize",
- "fs4",
- "global-hotkey",
- "i18n",
- "image",
- "ksni",
- "libc",
- "local",
- "model",
- "open",
- "plugins",
- "qrcode",
- "raw-window-handle",
- "reqwest",
- "rfd",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "store",
- "themes",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
- "ui",
- "video",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "windows 0.62.2",
- "windows-sys 0.61.2",
- "winresource",
- "x11rb",
- "zbus 5.13.2",
-]
 
 [[package]]
 name = "auth"

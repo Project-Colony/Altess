@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Altess: a tower whose door has a line of light that ends in a ring. White on transparent;
+       the app tints it with the theme's text color and draws it on a dark tile for the icon.
+       This one is for small sizes: the tray, title bars and taskbars. -->
+  <path fill="#fff" fill-rule="evenodd" d="M32 3 C45 3 51 22 51 38 C51 50 47 57 43 61 H21 C17 57 13 50 13 38 C13 22 19 3 32 3 Z M22.8 61 L26.0 22 C26.0 17.6 38.0 17.6 38.0 22 L41.2 61 Z"/>
+  <path d="M32 26 V41.3" fill="none" stroke="#8fc4ff" stroke-width="3.6" stroke-linecap="round"/><circle cx="32" cy="46" r="4.7" fill="none" stroke="#8fc4ff" stroke-width="3.6"/>
+</svg>

@@ -146,6 +146,17 @@ fn credentials_path(dir: &Path) -> PathBuf {
     dir.join("credentials.json")
 }
 
+/// After `local::adopt_settings` copied Aurora's accounts: copies their sign-ins too.
+/// An account whose sign-in can't be read asks for its password again.
+pub fn adopt_sign_ins() {
+    for account in load() {
+        if let Err(e) = secrets::adopt(&account.account_name) {
+            tracing::warn!("the sign-ins of Aurora could not be copied: {e}");
+            break;
+        }
+    }
+}
+
 /// The saved accounts, without credentials (see [`credentials`]).
 pub fn load() -> Vec<SavedAccount> {
     load_with(&config_dir(), &secrets::OsKeyring)
@@ -443,7 +454,11 @@ mod secrets {
     }
 
     fn get(kind: &str, account: &str) -> keyring::Result<Option<String>> {
-        match entry(kind, account)?.get_password() {
+        read(entry(kind, account)?)
+    }
+
+    fn read(entry: keyring::Entry) -> keyring::Result<Option<String>> {
+        match entry.get_password() {
             Ok(s) => Ok(Some(s)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e),
@@ -459,6 +474,20 @@ mod secrets {
                 Err(err) => Err(err),
             },
         }
+    }
+
+    /// Copies what Aurora, the program Altess comes from, saved for an account.
+    /// Aurora keeps its own entries.
+    pub fn adopt(account: &str) -> Result<(), String> {
+        let old = |kind: &str| read(keyring::Entry::new(&format!("dev.SteamInRust.SteamInRust.{kind}"), &account.to_lowercase())?);
+        access(|| {
+            for kind in ["refresh-token", "guard-data"] {
+                if get(kind, account)?.is_none() {
+                    set(kind, account, old(kind)?.as_deref())?;
+                }
+            }
+            Ok(())
+        })
     }
 
     use std::sync::atomic::{AtomicBool, Ordering};

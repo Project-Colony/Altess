@@ -77,7 +77,7 @@ pub struct ThemeMeta {
     pub description: String,
     #[serde(default)]
     pub preview: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "min_aurora_version")]
     pub min_altess_version: Option<String>,
 }
 
