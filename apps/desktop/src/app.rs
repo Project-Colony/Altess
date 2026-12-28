@@ -1414,26 +1414,30 @@ impl SteamApp {
     }
 
     pub fn go_back(&mut self) {
-        if let Some((p, a)) = self.back.pop() {
-            self.forward.push((self.prefs.page.clone(), self.current_arg.clone()));
-            self.return_to(p, a);
-            crate::steam::web_page::turned(self, true);
-        }
+        self.turn(true);
     }
 
     pub fn go_forward(&mut self) {
-        if let Some((p, a)) = self.forward.pop() {
-            self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
-            self.return_to(p, a);
-            crate::steam::web_page::turned(self, false);
+        self.turn(false);
+    }
+
+    /// One step along the pages that were visited. In front of a closed one the question
+    /// comes up, and nothing moves.
+    fn turn(&mut self, back: bool) {
+        let from = if back { &self.back } else { &self.forward };
+        let Some((page, arg)) = from.last().cloned() else { return };
+        if !crate::parental::may_go(self, &page, arg.as_deref()) {
+            return;
         }
+        let (from, to) = if back { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
+        from.pop();
+        to.push((self.prefs.page.clone(), self.current_arg.clone()));
+        self.return_to(page, arg);
+        crate::steam::web_page::turned(self, back);
     }
 
     /// Show a page again, without what its link did: ask a friend to be watched, say.
     fn return_to(&mut self, page: String, arg: Option<String>) {
-        if !crate::parental::may_go(self, &page, arg.as_deref()) {
-            return;
-        }
         let arg = crate::links::retained_page_arg(&page, arg.as_deref()).map(String::from);
         self.go(page, arg);
     }

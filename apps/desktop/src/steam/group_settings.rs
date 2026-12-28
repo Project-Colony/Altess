@@ -162,7 +162,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context) {
         return;
     }
     let mut view = std::mem::take(&mut own.view);
-    let mut stays = app.state.chat_groups.contains_key(&group);
+    let mut stays = app.state.chat_groups.contains_key(&group) && !app.state.closed(model::parental::Feature::Friends);
     if stays {
         let mut wanted = true;
         let open = window::dialog(ctx, window_id(), title, SIZE, |ui| wanted &= draw(ui, &app.state, &app.client, group, &mut view));
