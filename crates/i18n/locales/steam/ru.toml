@@ -1229,10 +1229,10 @@
 "Steam's pages" = "Страницы Steam"
 "In a second window" = "Во втором окне"
 "In the browser" = "В браузере"
-"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in the main window." = "Магазин, сообщество и профили Altess рисует сама. Остальные страницы сайта Steam открываются в главном окне."
-"The store, the community and profiles are the pages of Steam's website, as in Steam's client. While one is open Altess takes about 0.7 GB more memory." = "Магазин, сообщество и профили — это страницы сайта Steam, как в клиенте Steam. Пока открыта такая страница, Altess занимает примерно на 0,7 ГБ памяти больше."
-"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in a second window." = "Магазин, сообщество и профили Altess рисует сама. Остальные страницы сайта Steam открываются во втором окне."
-"Altess draws the store, the community and profiles itself. The rest of Steam's website opens in your browser, which has a sign-in of its own." = "Магазин, сообщество и профили Altess рисует сама. Остальные страницы сайта Steam открываются в браузере, где вход выполняется отдельно."
+"What Altess doesn't draw itself opens in the main window." = "То, что Altess не рисует сама, открывается в главном окне."
+"Steam's store, community and profiles. An open page takes about 0.7 GB of memory." = "Магазин, сообщество и профили Steam. Открытая страница занимает около 0,7 ГБ памяти."
+"What Altess doesn't draw itself opens in a second window." = "То, что Altess не рисует сама, открывается во втором окне."
+"What Altess doesn't draw itself opens in your browser, with a sign-in of its own." = "То, что Altess не рисует сама, открывается в браузере, где вход выполняется отдельно."
 "You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out." = "Оплата идёт во втором окне, где видно имя сайта PayPal или вашего банка. Без WebKitGTK используется браузер. Ответы о файлах cookie и возрасте забываются при выходе из аккаунта."
 
 # --- Properties of a game ---
