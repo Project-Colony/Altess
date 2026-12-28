@@ -230,6 +230,8 @@ fn instead_with(page: &str, arg: Option<&str>, web: Web, online: bool) -> Option
         // A chat, or the link of a friend.
         ("community", arg) => !matches!(arg, "" | "friends" | "invites" | "players" | "add"),
         ("support", arg) => arg.starts_with("ticket:"),
+        // Steam's client keeps one's own achievements in the library.
+        ("achievements", arg) => !arg.contains('/'),
         // Steam has no address for a place in the queue.
         ("store", arg) => arg.starts_with("discovery/"),
         _ => false,
@@ -1596,6 +1598,9 @@ mod tests {
             ("community", "76561197960287930", None),
             ("community", "add:https://s.team/p/fcvd-whbd/kjqgknfr", None),
             ("support", "ticket:HT-1", None),
+            // One's own achievements, and a place in the queue.
+            ("achievements", "620", None),
+            ("achievements", "620/76561197960287930", community("profiles/76561197960287930/stats/620/")),
             ("store", "discovery", store("explore/")),
             ("store", "discovery/3", None),
             ("store", "cart", None),

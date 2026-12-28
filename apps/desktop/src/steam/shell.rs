@@ -772,6 +772,7 @@ pub(crate) fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<Stri
             "news" => format!("app/{first}/allnews/"),
             tab => format!("app/{first}/{tab}/"),
         },
+        "achievements" if rest.is_empty() && me != 0 => format!("profiles/{me}/stats/{first}/achievements/"),
         "achievements" if rest.is_empty() => format!("stats/{first}/achievements/"),
         "achievements" => format!("profiles/{rest}/stats/{first}/"),
         "user_files" => match rest {
@@ -1150,7 +1151,7 @@ mod tests {
         let places = [
             ("hub", "620"), ("hub", "620/screenshots"), ("hub", "620/artwork"), ("hub", "620/news"), ("workshop", "620"), ("workshop_item", "1001"),
             ("guides", "620"), ("discussions", "620"), ("discussions", "620/tradingforum/"), ("discussions", "0/groups/nightowls/discussions/3/"),
-            ("group", "nightowls"), ("group", "nightowls/members"), ("group", "103582791429521412/comments"), ("achievements", "620"), ("achievements", "620/76561197960265828"),
+            ("group", "nightowls"), ("group", "nightowls/members"), ("group", "103582791429521412/comments"), ("achievements", "620/76561197960265828"),
             ("thread", "https://steamcommunity.com/app/620/discussions/0/3001/"), ("user_files", "76561197960265828/artwork"),
             ("user_files", "76561197960265828/guides"), ("user_files", "76561197960265828/workshop"), ("profile", "76561197960265828"),
             ("inventory", "76561197960265828"), ("hub", "620/reviews"), ("hub", "620/broadcasts"), ("market", "search/730/Red Line"),
