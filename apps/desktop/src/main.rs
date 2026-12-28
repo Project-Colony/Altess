@@ -103,7 +103,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(i18n::BRAND)
             // Starts at sign-in size; the app resizes itself after sign-in.
-            .with_inner_size(first_size())
+            .with_inner_size(first_size(adopted))
             // Our own title bar (see chrome.rs) instead of the Windows one.
             .with_decorations(false)
             .with_transparent(true)
@@ -114,20 +114,22 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     // "Altess" also names the settings folder and is the app id on Wayland.
-    ui::native::run("Altess", options, Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link)))))
+    ui::native::run("Altess", options, Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link, adopted)))))
 }
 
 /// The size of the sign-in window under the theme of the last run. The app asks
 /// for the size itself, but a compositor that reports every window as maximized
 /// (Hyprland) does not follow, so the window has to open with the right one.
-fn first_size() -> [f32; 2] {
+fn first_size(adopted: bool) -> [f32; 2] {
     let saved = eframe::storage_dir("Altess").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok());
-    if first_theme(saved.as_deref()).as_deref() == Some("steam-desktop") { steam::login::SIZE } else { [560.0, 400.0] }
+    if first_theme(saved.as_deref(), adopted).as_deref() == Some("steam-desktop") { steam::login::SIZE } else { [560.0, 400.0] }
 }
 
-/// The theme of the settings file, or the one that new people start with.
-fn first_theme(settings: Option<&str>) -> Option<String> {
-    settings.map_or_else(|| app::Prefs::default().active_theme_id, |saved| saved_theme(saved).map(String::from))
+/// The theme of the settings file, or the one that new people start with, and
+/// those from Aurora (`adopted`) who never chose one.
+fn first_theme(settings: Option<&str>, adopted: bool) -> Option<String> {
+    let saved = settings.and_then(saved_theme).map(String::from);
+    if settings.is_none() || adopted { saved.or_else(|| app::Prefs::default().active_theme_id) } else { saved }
 }
 
 /// The id of the chosen theme in the settings file.
@@ -149,8 +151,10 @@ mod size_tests {
         assert_eq!(super::saved_theme(file), Some("steam-desktop"));
         assert_eq!(super::saved_theme(r#"{"prefs":"(active_theme_id:None)"}"#), None);
         assert_eq!(super::saved_theme(""), None);
-        assert_eq!(super::first_theme(None).as_deref(), Some("steam-desktop"));
-        assert_eq!(super::first_theme(Some(r#"{"prefs":"(active_theme_id:None)"}"#)), None, "Altess's own look was kept");
+        assert_eq!(super::first_theme(None, false).as_deref(), Some("steam-desktop"));
+        let none = Some(r#"{"prefs":"(active_theme_id:None)"}"#);
+        assert_eq!(super::first_theme(none, false), None, "Altess's own look was kept");
+        assert_eq!(super::first_theme(none, true).as_deref(), Some("steam-desktop"), "from Aurora");
     }
 }
 

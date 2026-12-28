@@ -199,6 +199,13 @@ impl Prefs {
         }
         self
     }
+
+    /// Aurora's settings at the first start of Altess: who never chose a theme
+    /// there gets the one that new people start with.
+    fn from_aurora(mut self) -> Self {
+        self.active_theme_id = self.active_theme_id.or_else(|| Self::default().active_theme_id);
+        self
+    }
 }
 
 impl Default for Prefs {
@@ -579,13 +586,17 @@ pub struct SteamApp {
 }
 
 impl SteamApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, link: Option<String>) -> Self {
+    /// `adopted`: the settings were copied from Aurora just now.
+    pub fn new(cc: &eframe::CreationContext<'_>, link: Option<String>, adopted: bool) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         // Subpixel text on Linux unless turned off (e.g. for a BGR or rotated
         // screen). Other systems keep grayscale text: only Linux gets the
         // per-channel blending (see vendor/egui_glow).
         ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled(&Theme::default()));
         let mut prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).map(Prefs::carried_over).unwrap_or_default();
+        if adopted {
+            prefs = prefs.from_aurora();
+        }
         prefs.overlay_keys = prefs.overlay_keys.checked();
         crate::overlay_keys::set(prefs.overlay_keys);
         let cfg_dir = client::store::config_dir();
@@ -3428,7 +3439,7 @@ mod tests {
     }
 
     #[test]
-    fn only_new_people_start_with_the_steam_interface() {
+    fn who_never_chose_a_theme_starts_with_the_steam_interface() {
         /// A settings file that holds this text.
         struct Saved(&'static str);
         impl eframe::Storage for Saved {
@@ -3443,6 +3454,7 @@ mod tests {
         for (saved, theme) in [("(zoom:1.0)", None), ("(active_theme_id:None)", None), ("(active_theme_id:Some(\"metro\"))", Some("metro"))] {
             let prefs: Prefs = eframe::get_value(&Saved(saved), "prefs").unwrap();
             assert_eq!(prefs.active_theme_id.as_deref(), theme, "{saved}");
+            assert_eq!(prefs.from_aurora().active_theme_id.as_deref(), theme.or(Some("steam-desktop")), "from Aurora: {saved}");
         }
     }
 

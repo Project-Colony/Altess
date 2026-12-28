@@ -113,7 +113,8 @@ Trailers and recordings need `ffmpeg`, their sound `libpulse`, and Steam's own p
 
 The first start copies Aurora's settings and sign-ins, and leaves Aurora as it was. Games and Proton prefixes that Aurora
 keeps in its own folder are used where they are, so keep `~/.local/share/steaminrust` while Altess needs them. If Aurora
-stopped in the middle of moving a game, let Aurora finish that first.
+stopped in the middle of moving a game, let Aurora finish that first. If you never chose a theme in Aurora, Altess starts
+with Steam Desktop; Settings › Appearance has Aurora's look too.
 
 ## Documentation
 
