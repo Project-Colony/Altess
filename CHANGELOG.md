@@ -391,7 +391,7 @@ Repaired:
 - Text you typed in one channel of a group chat now stays in that channel, in every theme; it used to follow you into the next one.
 - The notification of a game invitation in a group chat says what it is, and Big Picture's chats show invitations as text instead of an empty bubble.
 - When Steam refuses a friend invitation, Altess says so and you can try again. Before, the button stayed grey without a word.
-- Writing @ and then characters of some scripts, such as @a日, in a group chat no longer crashes the program.
+- Typing the at sign and then characters of some scripts, such as Chinese, in a group chat no longer crashes the program.
 
 </details>
 
