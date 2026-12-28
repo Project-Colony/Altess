@@ -376,6 +376,8 @@ struct App {
     hosts: RefCell<Vec<String>>,
     paying: RefCell<Vec<String>>,
     limits: Cell<Limits>,
+    /// The name that the account has chosen for the address of its profile, once Steam has led there.
+    name: RefCell<String>,
     words: RefCell<Vec<CString>>,
     /// The window that `LOAD` uses, as Steam has one. The others were opened by pages.
     main: Cell<Option<&'static Page>>,
@@ -403,7 +405,33 @@ pub(super) fn hosts_and_cookies() -> (Vec<String>, Ptr) {
 
 /// The place of an address that WebKit gave.
 fn place_of(page: &Page, url: &str) -> Place {
-    APP.with(|app| place(url, &app.hosts.borrow(), page.payment.get(), app.limits.get()))
+    APP.with(|app| {
+        let numbered = by_number(url, &app.name.borrow(), app.limits.get().me);
+        place(numbered.as_deref().unwrap_or(url), &app.hosts.borrow(), page.payment.get(), app.limits.get())
+    })
+}
+
+/// The chosen name in `url`, when a server leads there from `began`, the profile of `me`.
+fn name_of(began: &str, url: &str, me: model::SteamId) -> Option<String> {
+    let mine = format!("steamcommunity.com/profiles/{me}");
+    let name = url.strip_prefix("https://steamcommunity.com/id/")?.split(['/', '?', '#']).next()?;
+    (below(began.strip_prefix("https://")?, &mine) && !name.is_empty()).then(|| name.to_owned())
+}
+
+/// One's own profile with its number, by which the limits know it.
+fn by_number(url: &str, name: &str, me: model::SteamId) -> Option<String> {
+    let (host, rest) = url.split_once("/id/").filter(|(host, _)| *host == "https://steamcommunity.com")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    (!name.is_empty() && rest[..end].eq_ignore_ascii_case(name)).then(|| format!("{host}/profiles/{me}{}", &rest[end..]))
+}
+
+/// The load of `page` is led to `url`: from one's own profile that is its chosen name.
+fn led(page: &Page, url: &str) {
+    APP.with(|app| {
+        if let Some(name) = name_of(&page.began.borrow(), url, app.limits.get().me) {
+            app.name.replace(name);
+        }
+    });
 }
 
 /// Whether a payment has led this window to a page that isn't Steam's, or to
@@ -443,7 +471,7 @@ pub(super) struct Page {
     pub(super) acted: Cell<bool>,
     /// The address that loads was given away already.
     left: Cell<bool>,
-    /// The address that loads, before the server leads to another one.
+    /// The address that loads, until its page is there.
     pub(super) began: RefCell<String>,
     /// What loads next is a [`notice`] of ours, and what is shown now is one.
     next_notice: Cell<Option<Notice>>,
@@ -1105,6 +1133,10 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
     let way = unsafe { (api.webkit_navigation_action_get_navigation_type)(action) };
     let (link, form, history, form_again) = (0, 1, 2, 4);
     let in_payment = page.payment.get() == Payment::On;
+    let redirect = unsafe { (api.webkit_navigation_action_is_redirect)(action) } != 0;
+    if redirect {
+        led(page, &url);
+    }
     // Steam opens the ways to pay by script or with a form, so this link is none of them.
     // shortcut: a link in a frame of PayPal goes the same way. WebKit does not say where a click was.
     if in_payment && !abroad(page) && of_payment(page, &url) && clicked && way == link && kind == new_window {
@@ -1146,7 +1178,6 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
             // A page cannot start a game by itself. But a click may have opened
             // the window or asked for the page, and Steam then sent it on.
             let nothing_yet = page.asked.borrow().is_some() || shown(page).is_null();
-            let redirect = unsafe { (api.webkit_navigation_action_is_redirect)(action) } != 0;
             // In a payment it may be another site that sends it on.
             if in_payment && (redirect || abroad(page)) {
                 refuse(page, &url);
@@ -1167,6 +1198,9 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
     if event == started || event == redirected {
         page.notice.set(page.next_notice.take());
         let url = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) });
+        if event == redirected {
+            led(page, url.as_deref().unwrap_or_default());
+        }
         let from = page.began.replace(url.clone().unwrap_or_default());
         if event == redirected {
             hidden::led(page, &from);
@@ -1178,6 +1212,7 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
             leave(page, &url);
         }
     } else if event == committed {
+        page.began.take();
         settle(page, "SHOWN");
         unsafe { (api().gtk_widget_set_visible)(page.refusal, 0) };
         arrive(page);
@@ -1496,6 +1531,14 @@ mod tests {
             for open in ["https://store.steampowered.com/news/app/620", "https://steamcommunity.com/profiles/5/", "https://steamcommunity.com/linkfilter/?url=https://store.steampowered.com/", "https://login.steampowered.com/jwt/refresh?redir=x", "about:blank"] {
                 assert_eq!(at(open), Place::Here, "{open}");
             }
+        }
+        // One's own profile has a second address, which the server tells.
+        let name = |began: &str, url: &str| name_of(&format!("https://steamcommunity.com/{began}"), &format!("https://steamcommunity.com/{url}"), 5);
+        assert_eq!([name("profiles/5/", "id/Ada/"), name("profiles/5", "id/Ada?l=french")], [Some("Ada".to_owned()), Some("Ada".to_owned())]);
+        assert_eq!([name("profiles/55/", "id/Bo/"), name("id/Bo/", "id/Ada/"), name("profiles/5/", "profiles/5/home/"), name("profiles/5/", "id/")], [None, None, None, None]);
+        assert_eq!(by_number("https://steamcommunity.com/id/ada/edit/info", "Ada", 5).as_deref(), Some("https://steamcommunity.com/profiles/5/edit/info"));
+        for (url, name) in [("https://steamcommunity.com/id/ada2/", "Ada"), ("https://steamcommunity.com/id/ada/", ""), ("https://example.com/id/ada/", "Ada"), ("https://steamcommunity.com/groups/x/id/ada/", "Ada")] {
+            assert_eq!(by_number(url, name, 5), None, "{url}");
         }
         // Another site stays what it is, here and in a payment.
         assert_eq!((place("https://example.com/", &hosts, Payment::None, limits), place("https://bank.example/", &hosts, Payment::On, limits)), (Place::Elsewhere, Place::ForPayment));
