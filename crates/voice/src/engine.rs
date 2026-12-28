@@ -355,7 +355,8 @@ impl Roster {
     }
 }
 
-#[cfg(test)]
+// The sound goes through libopus, which is loaded at run time and is missing on the Windows of CI.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::ptt::window_key;

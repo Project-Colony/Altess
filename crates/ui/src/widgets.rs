@@ -1735,7 +1735,8 @@ pub fn progress(ui: &mut Ui, t: &Theme, value: f32, width: f32) {
 /// The Altess mark, tinted with the theme's text color.
 pub fn logo(ui: &mut Ui, t: &Theme, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    egui::Image::from_bytes(crate::brand::LOGO_URI, crate::brand::LOGO_SVG).tint(t.text).paint_at(ui, rect);
+    let (uri, svg) = crate::brand::logo(rect.height());
+    egui::Image::from_bytes(uri, svg).tint(t.text).paint_at(ui, rect);
     resp
 }
 

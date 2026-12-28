@@ -53,6 +53,8 @@ fn main() -> eframe::Result {
     tune_malloc();
     // A `steam://` link (or a plain second launch) goes to the running copy.
     let link = std::env::args().skip(1).find(|a| a.starts_with("steam://"));
+    // Before anything makes a settings folder.
+    let adopted = local::adopt_settings(eframe::storage_dir("SteamInRust").zip(eframe::storage_dir("Altess")));
     // `--separate` runs a second copy (for previews and testing).
     let separate = std::env::args().any(|a| a == "--separate");
     #[cfg(target_os = "linux")]
@@ -82,6 +84,9 @@ fn main() -> eframe::Result {
 
     init_logging();
     diagnostics::watch_crashes();
+    if adopted {
+        client::store::adopt_sign_ins();
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -97,8 +102,7 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    // "Altess" names the settings folder (and Wayland app id): kept so
-    // existing settings carry over to Altess.
+    // "Altess" also names the settings folder and is the app id on Wayland.
     ui::native::run("Altess", options, Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link)))))
 }
 

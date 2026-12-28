@@ -1610,6 +1610,8 @@ mod stop_tests {
         }
     }
 
+    // Windows takes 2 s to say that a port is closed, so a cut is never short there.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn a_cache_is_used_again_after_a_short_cut() {
         let mut game = Game::new("short-cut", 240);

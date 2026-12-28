@@ -110,29 +110,13 @@ fn load(src: &str) -> HashMap<String, &'static str> {
         .into_iter()
         .filter_map(|(k, v)| {
             let s = v.as_str()?;
-            let owned = if s.contains("Altess") {
-                s.replace("Altess", BRAND)
-            } else {
-                s.to_string()
-            };
-            Some((k, &*Box::leak(owned.into_boxed_str())))
+            Some((k, &*Box::leak(s.to_string().into_boxed_str())))
         })
         .collect()
 }
 
 /// The name the interface shows for the app.
 pub const BRAND: &str = "Altess";
-
-/// "Altess" in interface text becomes [`BRAND`]. Each changed string is
-/// built once and kept (there are only so many labels).
-fn rebrand(s: &'static str) -> &'static str {
-    if !s.contains("Altess") {
-        return s;
-    }
-    static CACHE: OnceLock<std::sync::Mutex<HashMap<&'static str, &'static str>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache.entry(s).or_insert_with(|| Box::leak(s.replace("Altess", BRAND).into_boxed_str()))
-}
 
 fn strip_context(s: &str) -> &str {
     s.split_once('|').map_or(s, |(text, _)| text)
@@ -142,10 +126,9 @@ fn strip_context(s: &str) -> &str {
 /// keep distinct translation keys and is stripped when falling back to English.
 pub fn tr(english: &'static str) -> &'static str {
     if let Some(hit) = table(language()).and_then(|t| t.get(english).copied()) {
-        // Locale entries are already rebranded at load time.
         return hit;
     }
-    rebrand(strip_context(english))
+    strip_context(english)
 }
 
 /// Translate a string only known at runtime (e.g. an error from the engine).
@@ -160,12 +143,7 @@ pub fn tr_dyn(english: &str) -> String {
             }
         }
     }
-    let raw = strip_context(english);
-    if raw.contains("Altess") {
-        raw.replace("Altess", BRAND)
-    } else {
-        raw.to_string()
-    }
+    strip_context(english).to_string()
 }
 
 /// Errors that have a value in them, mostly of a start, a download, a move or an upload. They
@@ -286,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn steam_words_stand_beside_altesss() {
+    fn steam_words_stand_beside_altess() {
         let french = table(Lang::French).unwrap();
         assert_eq!((french["View"], french["View|steam"]), ("Voir", "Afficher"));
         assert_eq!(strip_context("View|steam"), "View");

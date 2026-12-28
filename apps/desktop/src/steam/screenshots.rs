@@ -1944,9 +1944,12 @@ pub(crate) mod tests {
         /// textures of files there are then, and their bytes.
         fn settle(&mut self) -> (usize, usize) {
             self.frame(vec![]);
+            // Only a few are begun in each frame: one frame without any is not the end.
+            let mut still = 0;
             for _ in 0..1000 {
                 self.frame(vec![]);
-                if !self.egui.has_pending_images() {
+                still = if self.egui.has_pending_images() { 0 } else { still + 1 };
+                if still == 10 {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -2024,7 +2027,9 @@ pub(crate) mod tests {
                 std::fs::copy(from, &to).unwrap();
                 to
             };
-            (1..=count).map(|n| (n, format!("p{n}.jpg"))).map(|(n, name)| Shot { path: copy(&first, &name), thumbnail: Some(copy(&small, &name)), ..shot(620, &name, 1_000 * DAY - n * 600) }).collect()
+            // Two days in every time zone: from noon back to the evening before.
+            let midnight = (900 * DAY..).step_by(900).find(|&t| day(t) != day(t - 1)).unwrap();
+            (1..=count).map(|n| (n, format!("p{n}.jpg"))).map(|(n, name)| Shot { path: copy(&first, &name), thumbnail: Some(copy(&small, &name)), ..shot(620, &name, midnight + DAY / 2 - n * 600) }).collect()
         }
     }
 

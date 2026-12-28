@@ -776,7 +776,7 @@ fn appearance(
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             if w::button(ui, t, Some(icons::PACKAGE), "Install Theme…", w::Kind::Primary, w::Size::Md).clicked() {
                 if let Some(zip_path) = rfd::FileDialog::new()
-                    .add_filter("Altess Theme", &["zip", "altess-theme"])
+                    .add_filter("Altess Theme", &["zip", "altess-theme", "aurora-theme"])
                     .pick_file()
                 {
                     match themes::install_zip(&zip_path, &themes_dir) {
