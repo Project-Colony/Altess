@@ -21,6 +21,7 @@ and package.
 | Community | 0.75 | Activity feed, profile editing, game hubs, guides, discussions, and Steam groups. Posting and joining have not been tried with a real account. Some community actions still open Steam's website. |
 | Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
 | Inventory, trading, and Market | 0.5 | View inventory, check prices, list items, and send basic trade offers. The trade inbox and Market browsing open Steam's website. |
+| Steam's own web pages | 0.75 | On Linux with WebKitGTK 4.1, signed in. The Steam Desktop theme shows them in the main window, the other themes in a second one. In that theme the address row leads from Altess's page to Steam's and back, and **Settings › Interface** can put Steam's store, community and profiles first. Payments use the second window. On Windows these pages open in the browser. |
 | Steam Cloud | 1 | Per-game sync, conflict resolution with local backups, and viewing and deleting remote saves. |
 | Game launch and Proton | 1 | Native Linux launches, per-game Proton selection, and installing Proton and the Steam Linux Runtimes. The windowless Steam host is the default when available. Anti-cheat games use the official client unless you choose the host for a game. |
 | In-game Steam features | 0.75 | Achievements, stats, lobbies, and other Steamworks features on supported routes. Altess's own implementation lacks Steam Datagram Relay for modern multiplayer. |
