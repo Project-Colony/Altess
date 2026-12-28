@@ -1,5 +1,48 @@
 # Changelog
 
+## [1.0.0-rc9](https://github.com/Project-Colony/Altess/compare/v1.0.0-rc8...v1.0.0-rc9) (2026-12-28)
+
+This is the first release of Altess, a Steam client written in Rust for Linux and Windows. It starts from Aurora 1.0.0-rc8 by mollie2999, which is why the numbers go on from there.
+
+### Coming from Aurora 1.0.0-rc8
+
+The first start copies your settings and sign-ins, and Aurora stays as it was. Games and Proton prefixes in Aurora's own folder are used where they are, so keep `~/.local/share/steaminrust`. New in Altess:
+
+- A theme laid out like Valve's client, with its library, store, community, profiles, chats, downloads, settings and game properties. It is the default. Aurora's themes are still there.
+- Altess installs and updates Proton, the Steam Linux Runtimes and the redistributables that a game needs.
+- Family View, and the playtime limits of a child, also without a connection.
+- An editor for controller layouts, with layers, mode shifts and menus in the overlay.
+- Workshop items can be turned off and put in order. Group chats have their roles and settings.
+- On Linux, Steam's own pages open in Altess, the cart and the payment included. This needs WebKitGTK 4.1.
+- Games with anti-cheat start through Valve's client. On Linux, Altess starts it without its interface, puts its unused memory away during the game and closes it afterwards.
+
+Repaired since rc8:
+
+- An update deleted a file that had moved to another depot of the same game.
+- An update took a game from its beta to the public version.
+- Saves went to Steam Cloud under a wrong name as well, and used up the number of files a game may have there.
+- Games with symbolic links, or with file names that Windows does not allow, could not be installed or moved on Linux.
+
+### Before you install
+
+- The payment, trades, invitations, Family View, group roles and controller layouts have only been tried with made-up data.
+- Starting Valve's client for an anti-cheat game and closing it afterwards works with a made-up game. Its new form, without the interface, has not run with a real one yet.
+- Voice chat is not connected. Its buttons open Steam's web chat.
+- The Windows version is built and tested in CI, and nobody has used it on a PC yet. Its files are not signed, so Windows warns about an unknown publisher.
+- Nobody whose first language is Russian, Spanish or Chinese has read those translations.
+- On Linux, keep Steam installed: Altess uses its files for Proton, for Steam's DRM and for games with anti-cheat.
+
+Altess is licensed under GPL-3.0-or-later. The parts from Aurora and SteamInRust keep their MIT notice.
+
+### New
+
+* Family View, controller layouts, group chat settings and the Workshop ([#6](https://github.com/Project-Colony/Altess/issues/6)) ([fbd3c1a](https://github.com/Project-Colony/Altess/commit/fbd3c1a470fa3b59381604887afefddda79567a6))
+
+
+### Fixes
+
+* **deps:** update wry, tao and tray-icon ([#4](https://github.com/Project-Colony/Altess/issues/4)) ([160a7c2](https://github.com/Project-Colony/Altess/commit/160a7c2fba3cbf224232017ea61466312ebd67d5))
+
 ## [1.0.0-rc8](https://github.com/mollie2999/Aurora/compare/v1.0.0-rc7...v1.0.0-rc8) (2026-12-24)
 
 ### New
