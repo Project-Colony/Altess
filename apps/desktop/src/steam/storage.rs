@@ -280,18 +280,18 @@ fn frame<R>(ui: &Ui, id: egui::Id, title: &str, danger: bool, add: impl FnOnce(&
 
 impl StorageDialog {
     /// Whether the dialog stays open.
-    pub(crate) fn steam_show(&mut self, ui: &Ui, _t: &Theme, ctx: &mut Ctx, salt: &str) -> Option<bool> {
+    pub(crate) fn steam_show(&mut self, ui: &Ui, _t: &Theme, ctx: &mut Ctx, place: &str) -> Option<bool> {
         Some(match self {
-            StorageDialog::Move(d) => d.steam(ui, ctx, salt),
-            StorageDialog::Backup(d) => d.steam(ui, ctx, salt),
-            StorageDialog::Restore(d) => d.steam(ui, ctx, salt),
-            StorageDialog::Library(d) => d.steam(ui, ctx, salt),
+            StorageDialog::Move(d) => d.steam(ui, ctx, place),
+            StorageDialog::Backup(d) => d.steam(ui, ctx, place),
+            StorageDialog::Restore(d) => d.steam(ui, ctx, place),
+            StorageDialog::Library(d) => d.steam(ui, ctx, place),
         })
     }
 }
 
 impl MoveDialog {
-    fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, salt: &str) -> bool {
+    fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, place: &str) -> bool {
         let app = self.game.app_id;
         let part = ctx.state.moving.get(&app).map(|p| p.fraction());
         if self.job.is_none() && let Some(p) = ctx.state.moving.get(&app) {
@@ -313,7 +313,7 @@ impl MoveDialog {
             }
         };
         let (mut go, mut other) = (false, false);
-        let (button, close) = frame(ui, egui::Id::unique(("steam-move", salt, app)), t!("Move Content"), false, |ui| {
+        let (button, close) = frame(ui, egui::Id::unique(("steam-move", place, app)), t!("Move Content"), false, |ui| {
             match step {
                 Step::Ask => {
                     ui.add_space(10.0);
@@ -369,7 +369,7 @@ impl MoveDialog {
 }
 
 impl BackupDialog {
-    fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, salt: &str) -> bool {
+    fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, place: &str) -> bool {
         let app = self.game.app_id;
         let part = ctx.state.backing_up.get(&app).map(|p| p.fraction());
         // The list of its files is long, so it is read once.
@@ -383,7 +383,7 @@ impl BackupDialog {
         let wait = held_up(ctx, app).or_else(|| no_copy(ctx, app));
         let fits = self.folder.as_deref().and_then(available_space).is_none_or(|free| free >= self.game.size_on_disk);
         let mut pick = false;
-        let (button, close) = frame(ui, egui::Id::unique(("steam-backup", salt, app)), t!("Backup Game Files"), false, |ui| {
+        let (button, close) = frame(ui, egui::Id::unique(("steam-backup", place, app)), t!("Backup Game Files"), false, |ui| {
             text(ui, t!("Create a backup of the game installation files that you can use to restore from later. This will not include game saves, configurations, or other clouded files."), SOFT);
             ui.add_space(16.0);
             if step == Step::Ask {
@@ -447,7 +447,7 @@ impl BackupDialog {
 }
 
 impl RestoreDialog {
-    fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, salt: &str) -> bool {
+    fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, place: &str) -> bool {
         let now = ctx.state.restoring.as_ref().map(|r| (r.fraction(), r.done_bytes, r.total_bytes));
         let step = step(&mut self.job, now.map(|n| n.0), || false);
         if step == Step::Failed {
@@ -460,7 +460,7 @@ impl RestoreDialog {
         });
         let fits = self.dest_library.as_deref().and_then(available_space).is_none_or(|free| free >= found.map_or(0, |i| i.total_bytes));
         let (mut pick, mut other) = (false, false);
-        let (button, close) = frame(ui, egui::Id::unique(("steam-restore", salt)), t!("Restore From Backup"), false, |ui| {
+        let (button, close) = frame(ui, egui::Id::unique(("steam-restore", place)), t!("Restore From Backup"), false, |ui| {
             if let Step::Work(part) = step {
                 text(ui, t!("Restoring from backup…"), SOFT);
                 if let Some((_, done, total)) = now {
@@ -520,8 +520,8 @@ impl RestoreDialog {
 }
 
 impl LibraryDialog {
-    fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, salt: &str) -> bool {
-        let id = egui::Id::unique(("steam-library-folder", salt));
+    fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, place: &str) -> bool {
+        let id = egui::Id::unique(("steam-library-folder", place));
         let root = ctx.local.steam_root.clone();
         // Steam writes its list from memory: a change would be lost.
         let locked = client::steam_settings_locked();
