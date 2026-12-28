@@ -8,7 +8,7 @@ use client::{Command, Link};
 use egui::{Align, Color32, Context, Id, Ui};
 use extensions::Action;
 use i18n::t;
-use model::parental::{BadPin, Blocked, Feature, OutOfTime, Parental, Reason, feature_of_url};
+use model::parental::{BadPin, Blocked, Feature, OutOfTime, Parental, Reason};
 use model::SteamId;
 use ui::Theme;
 use ui::steam_style as s;
@@ -97,7 +97,7 @@ pub fn part_of(page: &str, arg: Option<&str>, me: SteamId) -> Option<Feature> {
         "library" | "downloads" | "servers" | "settings" => None,
         "screenshots" => Some(Feature::Profile),
         // A plugin can show anything.
-        _ => crate::steam::shell::address(page, arg, me).map_or(Some(Feature::Browser), |url| feature_of_url(&url, me)),
+        _ => crate::steam::shell::address(page, arg, me).map_or(Some(Feature::Browser), |url| crate::links::part_of(&url, me)),
     }
 }
 
@@ -111,7 +111,7 @@ pub fn part_of_page(ctx: &Context, page: &str, arg: Option<&str>) -> Option<Feat
 }
 
 pub fn part_of_url(ctx: &Context, url: &str) -> Option<Feature> {
-    feature_of_url(url, shared(ctx).me)
+    crate::links::part_of(url, shared(ctx).me)
 }
 
 /// Why a page of Altess is closed now.
@@ -421,7 +421,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context, place: Place, actions: &mut Vec<A
         app.parental.dialog = Some(closed_dialog(part, then));
     }
     if let Some(url) = crate::links::take_refused() {
-        let part = feature_of_url(&url, app.state.steam_id).unwrap_or(Feature::Browser);
+        let part = crate::links::part_of(&url, app.state.steam_id).unwrap_or(Feature::Browser);
         app.parental.place = place;
         app.parental.dialog = Some(closed_dialog(part, Some(Then::Url(url))));
     }

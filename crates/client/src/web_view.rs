@@ -118,6 +118,9 @@ pub struct Seen {
     /// Pages that came after one another in the history, by a click or a script:
     /// the address that was left and the new one. Not what the app has asked for.
     pub steps: Vec<[String; 2]>,
+    /// Where a server has led the page instead of the address that was asked for: that
+    /// one, and the new one. Told right after the new address.
+    pub led: Vec<[String; 2]>,
     /// How many times something has finished loading, or could not.
     pub loads: u32,
     /// For the clipboard.
@@ -241,6 +244,7 @@ impl Seen {
                 self.loads += u32::from(before && !self.loading);
             }
             "STEP" => self.steps.push([first.into(), rest.into()]),
+            "LED" => self.led.push([first.into(), rest.into()]),
             "TITLE" => self.title = plain(about),
             "CURSOR" => self.cursor = about.into(),
             "HINT" => self.hint = plain(about),
@@ -549,6 +553,7 @@ mod tests {
         let none = hear("CARET");
         assert_eq!((none.caret, none.secret), (None, false));
         assert_eq!(hear("STEP https://store.steampowered.com/\thttps://store.steampowered.com/app/620/").steps, [["https://store.steampowered.com/".to_string(), "https://store.steampowered.com/app/620/".into()]]);
+        assert_eq!(hear("LED https://steamcommunity.com/profiles/5/\thttps://steamcommunity.com/id/ada/").led, [["https://steamcommunity.com/profiles/5/".to_string(), "https://steamcommunity.com/id/ada/".into()]]);
         assert_eq!(hear("FRAME 1266 1240 27 213 808 455").frame, Some(Frame { page: [1266, 1240], at: [27, 213], size: [808, 455] }));
         for outside in ["FRAME 10 10 5 5 6 5", "FRAME 10 10 0 0 0 5", "FRAME 9000 10 0 0 1 1", "FRAME 10 10 0 0 10"] {
             let mut seen = Seen::default();

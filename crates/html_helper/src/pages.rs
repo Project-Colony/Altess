@@ -417,6 +417,8 @@ pub(super) struct Page {
     pub(super) acted: Cell<bool>,
     /// The address that loads was given away already.
     left: Cell<bool>,
+    /// The address that loads, before the server leads to another one.
+    pub(super) began: RefCell<String>,
     /// What loads next is a [`notice`] of ours, and what is shown now is one.
     next_notice: Cell<Option<Notice>>,
     notice: Cell<Option<Notice>>,
@@ -688,11 +690,11 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
         (api.gtk_container_add)(window, all);
 
         let [locked, acted, left, closed] = [const { Cell::new(false) }; 4];
-        let (says, at, payment) = (Cell::new(None), RefCell::default(), Cell::new(opener.map_or(Payment::None, |opener| opener.payment.get())));
+        let (says, at, began, payment) = (Cell::new(None), RefCell::default(), RefCell::default(), Cell::new(opener.map_or(Payment::None, |opener| opener.payment.get())));
         let (asked, [next_notice, notice]) = (RefCell::new(None), [const { Cell::new(None) }; 2]);
         let buttons = [minimize, maximize, close, back, forward, reload];
         let page: &'static Page =
-            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, refusal, buttons, says, at, locked, payment, opener, asked, acted, left, next_notice, notice, closed }));
+            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, refusal, buttons, says, at, locked, payment, opener, asked, acted, left, began, next_notice, notice, closed }));
         let data = std::ptr::from_ref(page) as Ptr;
         for (object, signal, handler) in [
             (minimize, c"clicked", on_minimize as *const c_void),
@@ -1116,7 +1118,12 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
     let (started, redirected, committed) = (0, 1, 2);
     if event == started || event == redirected {
         page.notice.set(page.next_notice.take());
-        let url = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) }).filter(|url| !matches!(place_of(page, url), Place::Here | Place::ForPayment));
+        let url = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) });
+        let from = page.began.replace(url.clone().unwrap_or_default());
+        if event == redirected {
+            hidden::led(page, &from);
+        }
+        let url = url.filter(|url| !matches!(place_of(page, url), Place::Here | Place::ForPayment));
         page.left.set(url.is_some());
         if let Some(url) = url {
             unsafe { (api().webkit_web_view_stop_loading)(view) };

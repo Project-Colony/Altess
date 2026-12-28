@@ -1078,6 +1078,9 @@ impl SteamApp {
                 self.friend_dialog = None;
                 crate::music::player().forget_account();
             }
+            if let Event::ProfileUrlResolved { vanity, result: Ok(id) } = &e {
+                crate::links::learn_name(vanity, *id);
+            }
             self.state.apply(&e);
             if matches!(e, Event::Apps(_)) && self.state.parental.enabled() {
                 self.show_installed();

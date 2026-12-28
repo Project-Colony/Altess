@@ -51,6 +51,22 @@ pub struct State {
     named: String,
 }
 
+impl State {
+    /// `place` is on screen and belongs to `tab`. `None`: the last tab stays lit,
+    /// and keeps the place that was seen under it.
+    fn light(&mut self, tab: Option<&str>, place: &(String, Option<String>)) {
+        self.own = tab.is_some();
+        if let Some(tab) = tab {
+            self.tab = tab.into();
+            // Not the arguments that do something, such as "install:620".
+            let arg = crate::links::retained_page_arg(&place.0, place.1.as_deref());
+            self.seen.insert(tab.into(), (place.0.clone(), arg.map(String::from)));
+        } else if self.tab.is_empty() {
+            self.tab = "library".into();
+        }
+    }
+}
+
 struct List {
     /// The page of the tab.
     tab: String,
@@ -90,19 +106,15 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
         _ => address(&place.0, place.1.as_deref(), me),
     };
     let web = web_page::with(app, |page| page.bar());
-    let mine = web.is_some() && address.as_deref().is_some_and(|url| is_mine(app, url));
+    let unknown = address.as_deref().and_then(|url| unknown_name(&app.state, url));
+    // Altess's own page asks by itself.
+    if let Some(name) = unknown.as_ref().filter(|name| web.is_some() && app.steam.shell.named != **name) {
+        app.client.send(client::Command::ResolveProfileUrl { vanity: name.clone() });
+        app.steam.shell.named = name.clone();
+    }
     let state = &mut app.steam.shell;
     state.web = web;
-    let tab = if mine { Some("profile") } else { tab_of(&place.0, address.as_deref(), me) };
-    state.own = tab.is_some();
-    if let Some(tab) = tab {
-        state.tab = tab.into();
-        // Not the arguments that do something, such as "install:620".
-        let arg = crate::links::retained_page_arg(&place.0, place.1.as_deref());
-        state.seen.insert(tab.into(), (place.0.clone(), arg.map(String::from)));
-    } else if state.tab.is_empty() {
-        state.tab = "library".into();
-    }
+    state.light(tab_of(&place.0, address.as_deref(), me).filter(|_| unknown.is_none()), &place);
 
     let maximized = crate::chrome::fills_screen(ui.ctx());
     let focused = ui.input(|i| i.viewport().focused != Some(false));
@@ -514,7 +526,8 @@ fn tab_of(page: &str, address: Option<&str>, me: SteamId) -> Option<&'static str
         return Some("library");
     }
     let mine = format!("https://steamcommunity.com/profiles/{me}/");
-    match address? {
+    let address = address?;
+    match crate::links::by_number(address).as_deref().unwrap_or(address) {
         url if url.starts_with("https://store.steampowered.com/") => Some("store"),
         url if url.starts_with(&mine) => Some("profile"),
         url if url.starts_with("https://steamcommunity.com/") => Some(crate::builtin::community_home::PAGE),
@@ -522,22 +535,10 @@ fn tab_of(page: &str, address: Option<&str>, me: SteamId) -> Option<&'static str
     }
 }
 
-/// The name that somebody has chosen for the address of their profile.
-fn chosen_name(url: &str) -> Option<String> {
-    let name = url.strip_prefix("https://steamcommunity.com/id/")?.split(['/', '?', '#']).next()?;
-    (!name.is_empty()).then(|| name.to_ascii_lowercase())
-}
-
-/// Whether `url` is the profile of the account under such a name: Steam's website
-/// leads there from the address with the number.
-fn is_mine(app: &mut SteamApp, url: &str) -> bool {
-    let Some(name) = chosen_name(url) else { return false };
-    let known = app.state.vanity_ids.get(&name).map(|id| *id == Ok(app.state.steam_id));
-    if known.is_none() && app.steam.shell.named != name {
-        app.client.send(client::Command::ResolveProfileUrl { vanity: name.clone() });
-        app.steam.shell.named = name;
-    }
-    known == Some(true)
+/// The chosen name in the address of a profile while nobody knows whose it is:
+/// it can be that of the account.
+fn unknown_name(state: &client::State, url: &str) -> Option<String> {
+    crate::links::chosen_name(url).filter(|name| crate::links::by_number(url).is_none() && !state.vanity_ids.contains_key(name))
 }
 
 fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) {
@@ -1203,8 +1204,31 @@ mod tests {
         }
         assert_eq!(tab("profile", Some("76561197960265828")), Some("community_home"), "someone else");
         assert_eq!(tab("settings", None), None, "the last tab stays lit");
-        let name = |rest: &str| chosen_name(&format!("https://steamcommunity.com/{rest}"));
+        let name = |rest: &str| crate::links::chosen_name(&format!("https://steamcommunity.com/{rest}"));
         assert_eq!([name("id/MissColourz/"), name("id/ada?l=french"), name("id/"), name("profiles/5/")], [Some("misscolourz".into()), Some("ada".into()), None, None]);
+    }
+
+    #[test]
+    fn a_visit_to_ones_own_profile_leaves_the_community_where_it_was() {
+        let (mut state, mut known) = (State::default(), client::State::default());
+        let community = (web_page::PAGE.to_owned(), Some("https://steamcommunity.com/market/faq/".to_owned()));
+        state.light(Some("community_home"), &community);
+        let show = |state: &mut State, known: &client::State, url: &str| {
+            let place = (web_page::PAGE.to_owned(), Some(url.to_owned()));
+            state.light(tab_of(&place.0, Some(url), ME).filter(|_| unknown_name(known, url).is_none()), &place);
+            (state.tab.clone(), state.own)
+        };
+        let (number, name) = (format!("https://steamcommunity.com/profiles/{ME}/"), "https://steamcommunity.com/id/ShellMe/");
+        assert_eq!(show(&mut state, &known, name), ("community_home".into(), false), "nobody knows whose it is");
+        assert_eq!(show(&mut state, &known, &number), ("profile".into(), true));
+        assert_eq!(show(&mut state, &known, name), ("profile".into(), false));
+        crate::links::learn_name("shellme", ME);
+        assert_eq!(show(&mut state, &known, name), ("profile".into(), true));
+        assert_eq!(state.seen["community_home"], community);
+        assert_eq!(state.seen["profile"].1.as_deref(), Some(name));
+        // Steam does not know the name: a page of the community all the same.
+        known.vanity_ids.insert("shellnobody".into(), Err("no such profile".into()));
+        assert_eq!(show(&mut state, &known, "https://steamcommunity.com/id/shellnobody/"), ("community_home".into(), true));
     }
 
     #[test]

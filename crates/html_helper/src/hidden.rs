@@ -41,6 +41,7 @@
 //!             the part of it that is in the file
 //!             `AT <loading> <back> <forward> <secure> <url>`
 //!             `STEP <url>`, a tab and the address of the page that came after it
+//!             `LED <url>`, a tab and the address that the server leads to instead
 //!             `TITLE <text>` | `CURSOR <name in CSS>` | `HINT <text>`
 //!             `CARET <x> <y> <width> <height> <1: password>` | `CARET`: outside
 //!             a field
@@ -773,6 +774,13 @@ fn say(shown: &Shown, place: usize, line: String) {
 fn tell_step(shown: &Shown) {
     if let Some(from) = shown.step.take() {
         emit(&format!("STEP {from}\t{}", shown.page.at.borrow()));
+    }
+}
+
+/// The server has led the load from the address `from` to another one.
+pub(super) fn led(page: &Page, from: &str) {
+    if is(page) {
+        emit(&format!("LED {from}\t{}", page.began.borrow()));
     }
 }
 
