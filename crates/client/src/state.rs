@@ -172,6 +172,8 @@ pub struct State {
     pub download_queue: Vec<AppId>,
     /// What was asked for each game of the queue.
     pub download_requests: Vec<crate::download::InstallRequest>,
+    /// The whole queue. The limits of the account keep closed games out of those two.
+    pub sent_queue: Vec<crate::download::InstallRequest>,
     /// All downloads are paused, and the queue waits with them.
     pub downloads_held: bool,
     /// Proton versions and runtimes that Steam lists for Linux.
@@ -695,6 +697,7 @@ impl State {
                 }
                 self.apps = Some(apps.iter().map(|a| (a.app_id, a.clone())).collect());
                 self.show_my_games();
+                self.show_queue();
             }
             Event::Friends(list) => {
                 self.friends = list.iter().copied().collect();
@@ -1038,7 +1041,10 @@ impl State {
                     }
                 }
             }
-            Event::SteamTools(list) => self.tools = list.clone(),
+            Event::SteamTools(list) => {
+                self.tools = list.clone();
+                self.show_queue();
+            }
             Event::ToolRemoved { .. } => {}
             Event::AntiCheatWarning { app_id, .. } | Event::AgreementsWait { app_id, .. } | Event::LaunchChoice { app_id, .. } | Event::CdKeyFirst { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::SavesElsewhere { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
@@ -1083,9 +1089,8 @@ impl State {
                 self.downloads.insert(d.app_id, d.clone());
             }
             Event::DownloadQueue(q) => {
-                let shown = q.iter().filter(|r| !self.hides(r.app_id)).cloned().collect::<Vec<_>>();
-                self.download_queue = shown.iter().filter(|r| !r.waits).map(|r| r.app_id).collect();
-                self.download_requests = shown;
+                self.sent_queue = q.clone();
+                self.show_queue();
             }
             Event::DownloadsHeld(on) => self.downloads_held = *on,
             Event::DownloadsCleared(ids) => self.downloads.retain(|id, _| !ids.contains(id)),
@@ -1140,6 +1145,7 @@ impl State {
                 }
                 self.fill_feed();
                 self.show_my_games();
+                self.show_queue();
             }
             Event::PlaytimeLeft(minutes) => self.playtime_left = *minutes,
             Event::FamilyActivity { family_id, activity } if self.family_id() == Some(*family_id) => self.family_activity = activity.clone(),
@@ -1387,6 +1393,12 @@ impl State {
             let open = self.all_my_games.iter().filter(|g| !self.hides(g.app_id)).cloned().collect();
             self.player_games.insert(self.steam_id, Ok(open));
         }
+    }
+
+    /// The queue without the closed games.
+    fn show_queue(&mut self) {
+        self.download_requests = self.sent_queue.iter().filter(|r| !self.hides(r.app_id)).cloned().collect();
+        self.download_queue = self.download_requests.iter().filter(|r| !r.waits).map(|r| r.app_id).collect();
     }
 
     /// The limits of the account close this part of Steam now.
@@ -2068,6 +2080,28 @@ mod group_tests {
         limits.unlocked = false;
         s.apply(&Event::Parental(limits));
         assert_eq!(ids(&s, 1), [620]);
+    }
+
+    #[test]
+    fn closed_games_leave_the_queue_and_come_back() {
+        let mut s = State { steam_id: 1, ..Default::default() };
+        let settings = model::parental::Settings { apps: Some([(620, true)].into()), pin: true, ..Default::default() };
+        let mut limits = model::parental::Parental { settings: Some(settings.into()), ..Default::default() };
+        let waiting = |app_id, waits| crate::download::InstallRequest { app_id, waits, ..Default::default() };
+        s.apply(&Event::Parental(limits.clone()));
+        s.apply(&Event::DownloadQueue(vec![waiting(440, false), waiting(620, false), waiting(730, true)]));
+        let shown = |s: &State| (s.download_queue.clone(), s.download_requests.iter().map(|r| r.app_id).collect::<Vec<_>>());
+        assert_eq!(shown(&s), (vec![620], vec![620]));
+        limits.unlocked = true;
+        s.apply(&Event::Parental(limits.clone()));
+        assert_eq!(shown(&s), (vec![440, 620], vec![440, 620, 730]));
+        // Family View is back, and the library still has the game for a moment.
+        let app = |app_id| OwnedApp { app_id, ..Default::default() };
+        s.apply(&Event::Apps(vec![app(440), app(620)]));
+        limits.unlocked = false;
+        s.apply(&Event::Parental(limits));
+        s.apply(&Event::Apps(vec![app(620)]));
+        assert_eq!(shown(&s), (vec![620], vec![620]));
     }
 
     #[test]
