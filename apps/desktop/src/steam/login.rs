@@ -238,7 +238,7 @@ fn title(ui: &Ui, at: Pos2, text: &str, first: bool) {
 }
 
 /// A field of 40 points.
-fn field(ui: &mut Ui, rect: Rect, id: Id, name: &str, value: &mut String, password: bool, wrong: bool) -> Response {
+fn field(ui: &mut Ui, rect: Rect, id: Id, name: &str, value: &mut String, masked: bool, wrong: bool) -> Response {
     let lit = ui.is_enabled() && ui.rect_contains_pointer(rect);
     let fill = if lit { FIELD_LIT } else { FIELD };
     let edge = if wrong { WRONG } else { FIELD };
@@ -248,7 +248,7 @@ fn field(ui: &mut Ui, rect: Rect, id: Id, name: &str, value: &mut String, passwo
         inner,
         egui::TextEdit::singleline(value)
             .id(id)
-            .password(password)
+            .password(masked)
             .font(w::font(15.0))
             .text_color(Color32::WHITE)
             .frame(egui::Frame::NONE)

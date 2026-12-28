@@ -185,7 +185,7 @@ fn pick_partner(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, d: &mut TradeDialog) {
 
 /// An inventory's tradable items as small tiles; clicking one puts it in
 /// the offer or takes it out.
-fn item_grid(ui: &mut Ui, t: &Theme, ctx: &Ctx, key: (SteamId, AppId, u64), picked: &mut BTreeSet<u64>, width: f32, salt: &str) {
+fn item_grid(ui: &mut Ui, t: &Theme, ctx: &Ctx, key: (SteamId, AppId, u64), picked: &mut BTreeSet<u64>, width: f32, place: &str) {
     let Some(inv) = ctx.state.inventories.get(&key) else {
         w::loading(ui, t, t!("Loading items…"));
         return;
@@ -204,7 +204,7 @@ fn item_grid(ui: &mut Ui, t: &Theme, ctx: &Ctx, key: (SteamId, AppId, u64), pick
         return;
     }
     let tile = 58.0;
-    egui::ScrollArea::vertical().id_salt(("trade-grid", salt)).max_height(280.0).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(("trade-grid", place)).max_height(280.0).show(ui, |ui| {
         ui.set_width(width);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);

@@ -936,10 +936,10 @@ fn profile_recent_games(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, left: f
     all_r.bottom() + 34.0 * s
 }
 
-fn profile_game_row(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, left: f32, y: f32, width: f32, g: &model::PlayerGame, salt: &str) -> f32 {
+fn profile_game_row(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, left: f32, y: f32, width: f32, g: &model::PlayerGame, place: &str) -> f32 {
     let s = f.s;
     let rect = Rect::from_min_size(pos2(left, y), vec2(width, 84.0 * s));
-    let hit = bp.focus.item(ui, Id::unique(("bp-prof-game", salt, g.app_id)), rect, ui.clip_rect(), Place::Page);
+    let hit = bp.focus.item(ui, Id::unique(("bp-prof-game", place, g.app_id)), rect, ui.clip_rect(), Place::Page);
     if rect.intersects(ui.clip_rect()) {
         ui.painter().rect_filled(rect, paint::radius(12.0 * s), w::mix(f.t.chrome.gamma_multiply(0.80), f.t.raised, hit.glow));
         let img = Rect::from_center_size(pos2(rect.left() + 86.0 * s, rect.center().y), vec2(142.0 * s, 66.0 * s));
@@ -2155,7 +2155,7 @@ fn edit_choice_row(
     }
 }
 
-fn edit_save_bar(bp: &mut BigPicture, ui: &mut Ui, f: &Frame, left: f32, y: &mut f32, changed: bool, saving: bool, valid: bool, salt: &str) -> (bool, bool) {
+fn edit_save_bar(bp: &mut BigPicture, ui: &mut Ui, f: &Frame, left: f32, y: &mut f32, changed: bool, saving: bool, valid: bool, place: &str) -> (bool, bool) {
     let s = f.s;
     *y += 8.0 * s;
     let mut save = false;
@@ -2165,7 +2165,7 @@ fn edit_save_bar(bp: &mut BigPicture, ui: &mut Ui, f: &Frame, left: f32, y: &mut
         bp,
         ui,
         f,
-        Id::unique(("bp-pedit-save", salt)),
+        Id::unique(("bp-pedit-save", place)),
         pos2(left, *y),
         170.0 * s,
         Some(icons::CHECK),
@@ -2176,7 +2176,7 @@ fn edit_save_bar(bp: &mut BigPicture, ui: &mut Ui, f: &Frame, left: f32, y: &mut
     if shit.activated && changed && valid && !saving {
         save = true;
     }
-    let (cr, chit) = button(bp, ui, f, Id::unique(("bp-pedit-cancel", salt)), pos2(sr.right() + 14.0 * s, *y), 150.0 * s, Some(icons::X), t!("Cancel"), Kind::Secondary, None);
+    let (cr, chit) = button(bp, ui, f, Id::unique(("bp-pedit-cancel", place)), pos2(sr.right() + 14.0 * s, *y), 150.0 * s, Some(icons::X), t!("Cancel"), Kind::Secondary, None);
     if chit.activated && changed && !saving {
         cancel = true;
     }
@@ -2784,7 +2784,7 @@ fn edit_item_section(
     mut y: f32,
     width: f32,
     clip: Rect,
-    salt: &str,
+    place: &str,
     title: &str,
     items: &[ProfileItemChoice],
     selected: &mut u64,
@@ -2799,7 +2799,7 @@ fn edit_item_section(
         if items.len() + 1 > cols {
             let label = if *see_all { t!("Show less") } else { t!("See all") };
             let bw = paint::pill_width(ui, false, label, s);
-            let (r, hit) = button(bp, ui, f, Id::unique(("bp-pedit-more", salt)), pos2(left + width - bw, y), bw, None, label, Kind::Secondary, None);
+            let (r, hit) = button(bp, ui, f, Id::unique(("bp-pedit-more", place)), pos2(left + width - bw, y), bw, None, label, Kind::Secondary, None);
             paint::line(ui.painter(), pos2(left, r.center().y), Align2::LEFT_CENTER, title, w::font_bold(21.0 * s), f.t.text, (width - bw - 20.0 * s).max(80.0 * s));
             if hit.activated {
                 *see_all = !*see_all;
@@ -2819,7 +2819,7 @@ fn edit_item_section(
             let r = Rect::from_min_size(pos2(left + c_i as f32 * (tile.x + gap), y), vec2(tile.x, card_h));
             let id_val = entry.map_or(0, |i| i.id);
             let on = id_val == *selected;
-            let hit = bp.focus.item(ui, Id::unique(("bp-pedit-item", salt, row_i * cols + c_i)), r, clip, Place::Page);
+            let hit = bp.focus.item(ui, Id::unique(("bp-pedit-item", place, row_i * cols + c_i)), r, clip, Place::Page);
             if r.intersects(clip) {
                 ui.painter().rect_filled(r, paint::radius(10.0 * s), w::mix(f.t.chrome.gamma_multiply(0.82), f.t.raised, hit.glow));
                 if on {

@@ -26,14 +26,14 @@ pub(super) enum StorageDialog {
 }
 
 impl StorageDialog {
-    pub(super) fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, salt: &str) -> bool {
-        if ui::steam(t) && let Some(open) = self.steam_show(ui, t, ctx, salt) {
+    pub(super) fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, place: &str) -> bool {
+        if ui::steam(t) && let Some(open) = self.steam_show(ui, t, ctx, place) {
             return open;
         }
         match self {
-            StorageDialog::Move(d) => d.show(ui, t, ctx, salt),
-            StorageDialog::Backup(d) => d.show(ui, t, ctx, salt),
-            StorageDialog::Restore(d) => d.show(ui, t, ctx, salt),
+            StorageDialog::Move(d) => d.show(ui, t, ctx, place),
+            StorageDialog::Backup(d) => d.show(ui, t, ctx, place),
+            StorageDialog::Restore(d) => d.show(ui, t, ctx, place),
             StorageDialog::Library(_) => false,
         }
     }
@@ -84,7 +84,7 @@ impl MoveDialog {
         Self { game, name, libraries, dest, folders: Folders::default(), job: None, beside: None, saves: None }
     }
 
-    fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, salt: &str) -> bool {
+    fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, place: &str) -> bool {
         let app = self.game.app_id;
         let running = ctx.state.playing == Some(app);
         let downloading = is_downloading(ctx, app);
@@ -93,7 +93,7 @@ impl MoveDialog {
         let mut go = false;
         let mut close = false;
 
-        w::modal(ui.ctx(), egui::Id::unique(("move-game", salt, app))).show(ui.ctx(), |ui| {
+        w::modal(ui.ctx(), egui::Id::unique(("move-game", place, app))).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(140.0, 65.0), egui::Sense::hover());
@@ -204,7 +204,7 @@ impl BackupDialog {
         base.join(format!("{sub}-{stamp}"))
     }
 
-    fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, salt: &str) -> bool {
+    fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, place: &str) -> bool {
         let app = self.game.app_id;
         let running = ctx.state.playing == Some(app);
         let downloading = is_downloading(ctx, app);
@@ -213,7 +213,7 @@ impl BackupDialog {
         let mut go = false;
         let mut close = false;
 
-        w::modal(ui.ctx(), egui::Id::unique(("backup-game", salt, app))).show(ui.ctx(), |ui| {
+        w::modal(ui.ctx(), egui::Id::unique(("backup-game", place, app))).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.label(w::text(icons::PACKAGE, 26.0, t.accent));
             ui.label(w::text_bold(t!("Back up {name}", name = self.name), 19.0, t.text));
@@ -292,12 +292,12 @@ impl RestoreDialog {
         Self { backup_dir: None, inspected: None, libraries, dest_library, folders: Folders::default(), job: None }
     }
 
-    fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, salt: &str) -> bool {
+    fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, place: &str) -> bool {
         let restoring = ctx.state.restoring.is_some();
         let mut go = false;
         let mut close = false;
 
-        w::modal(ui.ctx(), egui::Id::unique(("restore-backup", salt))).show(ui.ctx(), |ui| {
+        w::modal(ui.ctx(), egui::Id::unique(("restore-backup", place))).show(ui.ctx(), |ui| {
             ui.set_width(540.0);
             ui.label(w::text(icons::RESTORE, 26.0, t.accent));
             ui.label(w::text_bold(t!("Restore game backup"), 19.0, t.text));
