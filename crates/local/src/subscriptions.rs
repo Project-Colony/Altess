@@ -4,8 +4,9 @@
 //! Steam's client keeps this in `userdata/<account>/ugc/<app>_subscriptions.vdf`:
 //! one block for each item, the first to load first. Altess uses the same file,
 //! so a choice holds whichever way the game starts, and it stays when the game
-//! moves to another library. It is only written after a choice of the player or
-//! of the game.
+//! moves to another library. A choice of the player or of the game makes the
+//! file. From then on it follows what Steam says, so that a start without a
+//! connection has the same list.
 
 use model::AppId;
 use std::collections::{HashMap, HashSet};
@@ -17,11 +18,16 @@ use vdf::{Obj, Value};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Subscription {
     pub id: u64,
-    /// When the account subscribed, in Unix seconds. 0 when it isn't known.
+    /// When the account subscribed, in Unix seconds. 0 when it isn't known: such
+    /// an item was only found on this computer, and its place says nothing.
+    /// [`PLACED`] when only its place is known.
     pub since: u32,
     /// Turned off on this computer: the game isn't told of it.
     pub disabled: bool,
 }
+
+/// Steam hasn't said when the item came, but somebody has given it its place.
+pub const PLACED: u32 = 1;
 
 fn file(root: &Path, account: u32, app: AppId) -> PathBuf {
     root.join("userdata").join(account.to_string()).join("ugc").join(format!("{app}_subscriptions.vdf"))
@@ -97,12 +103,16 @@ pub fn change(root: &Path, account: u32, app: AppId, edit: impl FnOnce(&mut Vec<
 /// `list` with the subscriptions that Steam's servers have `now`: (item, time),
 /// the newest first. An order that nobody has changed stays Steam's, with a new
 /// item at the top. In an order of the player's own, new items come last.
-pub fn follow(mut list: Vec<Subscription>, now: &[(u64, u32)]) -> Vec<Subscription> {
+pub fn follow(list: Vec<Subscription>, now: &[(u64, u32)]) -> Vec<Subscription> {
     let place: HashMap<u64, usize> = now.iter().enumerate().map(|(i, n)| (n.0, i)).collect();
-    list.retain(|s| place.contains_key(&s.id));
+    // Subscribed to later than is known here: the account had left the item, and
+    // what was chosen for it is over. A minute, because clocks differ a little.
+    let again = |s: &Subscription| s.since > PLACED && now[place[&s.id]].1 > s.since.saturating_add(60);
+    let (mut list, found): (Vec<_>, Vec<_>) = list.into_iter().filter(|s| place.contains_key(&s.id) && !again(s)).partition(|s| s.since > 0);
     let own = !list.is_sorted_by_key(|s| place[&s.id]);
     let here: HashSet<u64> = list.iter().map(|s| s.id).collect();
-    list.extend(now.iter().rev().filter(|n| !here.contains(&n.0)).map(|n| Subscription { id: n.0, ..Default::default() }));
+    let off: HashSet<u64> = found.iter().filter(|s| s.disabled).map(|s| s.id).collect();
+    list.extend(now.iter().rev().filter(|n| !here.contains(&n.0)).map(|n| Subscription { id: n.0, since: 0, disabled: off.contains(&n.0) }));
     for s in &mut list {
         let since = now[place[&s.id]].1;
         s.since = if since > 0 { since } else { s.since };
@@ -111,6 +121,28 @@ pub fn follow(mut list: Vec<Subscription>, now: &[(u64, u32)]) -> Vec<Subscripti
         list.sort_by_key(|s| place[&s.id]);
     }
     list
+}
+
+/// Bring what is in the file up to what Steam says `now`, as [`follow`] does.
+/// An empty file or none stays so, because there is no choice in it. And an
+/// answer without any item doesn't take every choice away.
+pub fn refresh(list: &mut Vec<Subscription>, now: &[(u64, u32)]) {
+    if !list.is_empty() && !now.is_empty() {
+        *list = follow(std::mem::take(list), now);
+    }
+}
+
+/// Without an answer from Steam: `list`, and after it the items that are
+/// installed and not in it.
+pub fn with_installed(mut list: Vec<Subscription>, installed: impl IntoIterator<Item = u64>) -> Vec<Subscription> {
+    let ids: HashSet<u64> = list.iter().map(|s| s.id).collect();
+    list.extend(installed.into_iter().filter(|id| !ids.contains(id)).map(|id| Subscription { id, ..Default::default() }));
+    list
+}
+
+/// Somebody has put the whole list in this order.
+pub fn placed(list: &mut [Subscription]) {
+    list.iter_mut().for_each(|s| s.since = s.since.max(PLACED));
 }
 
 /// Steam's best order: the oldest subscription first, but each item after those
@@ -209,6 +241,50 @@ mod tests {
         assert_eq!(ids(&follow(vec![sub(1, 5, false), sub(2, 5, false)], &[(3, 6), (2, 5), (1, 5)])), [1, 2, 3]);
         // Steam did not say when: what is known stays.
         assert_eq!(follow(vec![sub(1, 10, false)], &[(1, 0)]), [sub(1, 10, false)]);
+    }
+
+    #[test]
+    fn a_switch_is_no_choice_of_an_order() {
+        let now = [(5, 50), (4, 40), (3, 30), (2, 20), (1, 10)];
+        // Turned off while only the folder was known, and then Steam's answer comes.
+        let mut list = with_installed(vec![], [1, 2]);
+        list[0].disabled = true;
+        assert_eq!(follow(list, &now), [sub(5, 50, false), sub(4, 40, false), sub(3, 30, false), sub(2, 20, false), sub(1, 10, true)]);
+        // An item that the file doesn't have, too.
+        let list = with_installed(vec![sub(3, 30, false), sub(1, 10, true)], [1, 5]);
+        assert_eq!(ids(&list), [3, 1, 5]);
+        assert_eq!(ids(&follow(list, &now)), [5, 4, 3, 2, 1]);
+        // Steam may not say when: the order is still nobody's.
+        let silent = now.map(|n| (n.0, 0));
+        assert_eq!(ids(&follow(follow(with_installed(vec![], [1, 2]), &silent), &now)), [5, 4, 3, 2, 1]);
+        // Once somebody has put them in order, it counts.
+        let mut list = with_installed(vec![], [1, 2]);
+        placed(&mut list);
+        let list = follow(list, &now);
+        assert_eq!((ids(&list), list[0].since), (vec![1, 2, 3, 4, 5], 10));
+    }
+
+    #[test]
+    fn an_item_that_was_left_and_taken_again_is_a_new_one() {
+        // 3 was off, and stood last. The account has left it and taken it again.
+        let list = vec![sub(1, 10, false), sub(2, 20, true), sub(3, 30, true)];
+        assert_eq!(follow(list.clone(), &[(3, 9_000), (2, 20), (1, 10)]), [sub(1, 10, false), sub(2, 20, true), sub(3, 9_000, false)]);
+        let steams = vec![sub(3, 30, true), sub(2, 20, true), sub(1, 10, false)];
+        assert_eq!(follow(steams, &[(2, 9_000), (3, 30), (1, 10)]), [sub(2, 9_000, false), sub(3, 30, true), sub(1, 10, false)]);
+        // Two clocks that differ by seconds are no second time.
+        assert!(follow(list, &[(3, 33), (2, 20), (1, 10)])[2].disabled);
+    }
+
+    #[test]
+    fn the_file_follows_steam_once_there_is_a_choice() {
+        let now = [(3, 30), (1, 10)];
+        let refreshed = |mut list: Vec<Subscription>, now: &[(u64, u32)]| {
+            refresh(&mut list, now);
+            list
+        };
+        assert_eq!(refreshed(vec![], &now), []);
+        assert_eq!(refreshed(vec![sub(2, 20, false), sub(1, 10, true)], &now), [sub(3, 30, false), sub(1, 10, true)]);
+        assert_eq!(refreshed(vec![sub(1, 10, true)], &[]), [sub(1, 10, true)]);
     }
 
     #[test]
