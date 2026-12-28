@@ -838,7 +838,7 @@ impl State {
                     entry.active_member_count = *n;
                 }
             }
-            Event::ChatGroupRemoved(id) => {
+            Event::ChatGroupRemoved { group_id: id, .. } => {
                 self.chat_groups.remove(id);
                 self.group_invite_links.remove(id);
                 self.group_bans.remove(id);
@@ -882,15 +882,18 @@ impl State {
                 if m.from == self.steam_id && let Some(e) = &mut self.emoticons {
                     e.used_in(&m.raw, m.time);
                 }
+                let blocked = self.is_blocked(m.from);
                 if let Some(g) = self.chat_groups.get_mut(&m.group_id) {
                     let group_muted = g.unread_muted;
                     if let Some(ch) = g.channel_mut(m.chat_id) {
+                        // As in Steam, what blocked people write is read, unless something else waits already.
+                        let read = m.from == self.steam_id || blocked && ch.unread_badge() == 0;
                         ch.time_last_message = ch.time_last_message.max(m.time as u32);
                         ch.accountid_last_message = steam_id_to_account(m.from);
                         if !m.text.is_empty() {
                             ch.last_message = m.text.clone();
                         }
-                        if m.from == self.steam_id {
+                        if read {
                             ch.time_last_ack = ch.time_last_ack.max(m.time as u32);
                             ch.unread = 0;
                         } else if is_new && m.server_msg.is_none() && !group_muted && !ch.unread_muted {
@@ -998,7 +1001,7 @@ impl State {
                 }
             }
             // The window that asked shows why.
-            Event::GroupChanged { .. } | Event::GroupPictureSet { .. } => {}
+            Event::GroupChanged { .. } | Event::GroupPictureSet { .. } | Event::GroupLinkMade { .. } => {}
             Event::GroupMemberSearch { group_id, results } => {
                 self.group_member_search.insert(*group_id, results.clone());
             }
@@ -1226,6 +1229,11 @@ impl State {
 
     pub fn persona(&self, id: SteamId) -> Persona {
         self.personas.get(&id).cloned().unwrap_or_else(|| Persona { steam_id: id, ..Default::default() })
+    }
+
+    /// Whether the player wants to hear nothing of somebody.
+    pub fn is_blocked(&self, id: SteamId) -> bool {
+        matches!(self.friends.get(&id), Some(Relationship::Blocked | Relationship::Ignored))
     }
 
     /// Accepted friends with their persona (if known yet).
@@ -1861,6 +1869,12 @@ mod group_tests {
             media: Vec::new(),
             ..Default::default()
         };
+        // What somebody who is blocked writes is read as it comes.
+        s.friends.insert(9, Relationship::Blocked);
+        let unwanted = GroupMessage { from: 9, time: 40, ..msg.clone() };
+        s.apply(&Event::GroupMessage(unwanted));
+        assert_eq!((s.total_unread(), s.chat_groups[&100].rooms[0].time_last_ack), (0, 40));
+        s.group_messages.clear();
         s.apply(&Event::GroupMessage(msg.clone()));
         // Duplicate delivery is ignored.
         s.apply(&Event::GroupMessage(msg));
