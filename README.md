@@ -67,7 +67,8 @@ In the film, the name of the account and the wallpaper are hidden, and the pictu
 
 [Features](docs/features.md) compares all of it with Valve's client, gaps included.
 
-Games with anti-cheat start through Valve's official client by default, and Altess does not touch them. On Linux, keep
+Before the first start of a game with anti-cheat, Altess asks how to start it. Valve's official client is the safe answer,
+and Altess does not touch the game then. On Linux, keep
 Steam installed: Altess uses its files for Proton, for Steam's DRM and for those games.
 
 ## Installation
