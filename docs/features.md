@@ -24,7 +24,7 @@ and package.
 | Inventory, trading, and Market | 0.5 | View inventory, check prices, list items, and send basic trade offers. The trade inbox and Market browsing open Steam's website. |
 | Steam's own web pages | 0.75 | On Linux with WebKitGTK 4.1, signed in. The Steam Desktop theme shows them in the main window, the other themes in a second one. In that theme the address row leads from Altess's page to Steam's and back, and **Settings › Interface** can put Steam's store, community and profiles first. Payments use the second window. On Windows these pages open in the browser. |
 | Steam Cloud | 1 | Per-game sync, conflict resolution with local backups, and viewing and deleting remote saves. |
-| Game launch and Proton | 1 | Native Linux launches, per-game Proton selection, and installing Proton and the Steam Linux Runtimes. The windowless Steam host is the default when available. Anti-cheat games use the official client unless you choose the host for a game. |
+| Game launch and Proton | 1 | Native Linux launches, per-game Proton selection, and installing Proton and the Steam Linux Runtimes. The windowless Steam host is the default when available. Altess asks how a game with anti-cheat starts. |
 | In-game Steam features | 0.75 | Achievements, stats, lobbies, and other Steamworks features on supported routes. Altess's own implementation lacks Steam Datagram Relay for modern multiplayer. |
 | Steam Input | 0.75 | Controller testing, calibration, per-game overrides, community layouts, and an editor for layouts with activators, action sets, layers, and mode shifts. What works in a game depends on the launch route. Layouts have not been tried with a real controller yet. |
 | Shift+Tab overlay | 1 | In-game rendering on supported Windows games and via a Vulkan layer on Linux, with a window fallback on some launch paths. Includes notes, screenshots, and an FPS counter. An in-game browser is outside Altess's scope. |
@@ -68,7 +68,9 @@ records, so the official client uses them too. When a game needs one that isn't
 there, Altess asks before its first start and names the size. While the
 official client is open, Altess leaves the installed ones to it.
 
-Games with anti-cheat start through the official Steam client. **Manage ›
-Launch route** changes that for one game; the first launch on the windowless
-host then asks you to acknowledge the risk of launch failures, kicks or bans.
+Before the first start of a game with anti-cheat, Altess asks whether the
+official Steam client or the windowless host starts it, and names the risk of
+launch failures, kicks or bans on the host. It remembers the answer, and
+**Manage › Launch route** changes it. The official client starts it without a
+question when it is open already, or when there is no host.
 Compatible games can also start when the host is unavailable.

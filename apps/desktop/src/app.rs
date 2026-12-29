@@ -134,7 +134,7 @@ pub struct Prefs {
     /// Linux: a Proton forced for single games (their Manage menu).
     #[serde(default)]
     pub proton_per_app: std::collections::BTreeMap<model::AppId, String>,
-    /// Games whose first-launch anti-cheat warning was accepted.
+    /// Games with anti-cheat that the player starts on the windowless host, having read the warning.
     pub anti_cheat_acknowledged: BTreeSet<model::AppId>,
     /// Linux: compile a game's shaders before it starts (Settings > Downloads).
     #[serde(default = "yes")]
@@ -1190,9 +1190,7 @@ impl SteamApp {
                     }
                 }
                 Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud } => {
-                    if !self.prefs.anti_cheat_acknowledged.contains(app_id)
-                        && !self.anti_cheat_notices.iter().any(|notice| notice.app_id == *app_id)
-                    {
+                    if !self.anti_cheat_notices.iter().any(|notice| notice.app_id == *app_id) {
                         self.anti_cheat_notices.push_back(AntiCheatNotice {
                             app_id: *app_id,
                             install_dir: install_dir.clone(),
@@ -1846,79 +1844,45 @@ impl SteamApp {
         }
     }
 
-    fn anti_cheat_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
+    /// Ask how a game with anti-cheat starts. The answer counts for its later starts.
+    fn anti_cheat_question(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
+        use crate::builtin::tools::{Look, question};
         use i18n::t;
-        use ui::{icons, widgets as w};
-
         let Some(notice) = self.anti_cheat_notices.front() else { return };
-        let app_id = notice.app_id;
-        let name = self.state.app_name(app_id).unwrap_or_default();
-        let theme = &self.prefs.theme;
-        let mut play = false;
-        let mut use_official = false;
-        let mut cancel = false;
-        let modal = w::modal(ctx, egui::Id::unique(("anti-cheat-launch", app_id))).show(ctx, |ui| {
-            ui.set_width(500.0);
-            ui.label(w::text(icons::WARNING, 28.0, theme.danger));
-            ui.label(w::text_bold(t!("Play anti-cheat games at your own risk"), 20.0, theme.text));
-            ui.add_space(6.0);
-            for text in [
-                t!("{name} uses anti-cheat. Altess will start it through the windowless Steam host.", name = name).to_string(),
-                t!("The anti-cheat may see this as an unsupported setup. That can mean a kick, a game ban or a Steam (VAC) ban on your account, and bans are usually permanent.").to_string(),
-                t!("Some games won't start, or can't go online, without the official client.").to_string(),
-            ] {
-                ui.add(egui::Label::new(w::text(text, 14.0, theme.text_dim)).wrap());
-                ui.add_space(6.0);
+        let title = t!("How should {name} start?", name = self.state.app_name(notice.app_id).unwrap_or_default());
+        let text = [
+            t!("This game has anti-cheat. The official Steam client is the safe way to start it. Altess opens it without a window and closes it after the game. That takes longer and needs more memory."),
+            t!("Altess can also start it itself, with the windowless Steam host. That is faster and needs less memory."),
+            t!("The anti-cheat may see this as an unsupported setup. That can mean a kick, a game ban or a Steam (VAC) ban on your account, and bans are usually permanent."),
+            t!("Some games won't start, or can't go online, without the official client."),
+            t!("Altess remembers your answer for this game. Manage › Launch route changes it."),
+        ];
+        let buttons = [(t!("Start through official Steam"), Look::Main), (t!("Start through Altess"), Look::Danger), (t!("Cancel"), Look::Other)];
+        let Some(answer) = question(ctx, &self.prefs.theme, "anti-cheat-launch", &title, &text.map(String::from), &buttons) else { return };
+        let AntiCheatNotice { app_id, install_dir, args, skip_cloud } = self.anti_cheat_notices.pop_front().unwrap();
+        crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, answer < 2);
+        let route = match answer {
+            0 => client::LaunchRoute::OfficialSteam,
+            1 => {
+                self.prefs.anti_cheat_acknowledged.insert(app_id);
+                client::acknowledge_anti_cheat(app_id);
+                client::LaunchRoute::WindowlessHost
             }
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                let button = w::button(ui, theme, None, t!("Cancel"), w::Kind::Secondary, w::Size::Md);
-                w::autofocus(&button, true);
-                cancel = button.clicked();
-                use_official = w::button(ui, theme, Some(icons::PLAY), t!("Start through official Steam"), w::Kind::Primary, w::Size::Md).clicked();
-                play = w::button(ui, theme, Some(icons::PLAY), t!("Continue"), w::Kind::Danger, w::Size::Md).clicked();
-            });
-        });
-        if !play && !use_official && !cancel && !modal.should_close() {
-            return;
+            _ => return,
+        };
+        let env = extensions::Env {
+            state: &self.state,
+            local: &self.local,
+            theme: &self.prefs.theme,
+            zoom: self.prefs.zoom,
+            client: &self.client,
+            actions,
+        };
+        let set = self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.set_game_launch_route(app_id, route));
+        if set.is_none() {
+            client::set_app_launch_route(app_id, route);
         }
-        let notice = self.anti_cheat_notices.pop_front().unwrap();
-        let launching = play || use_official;
-        crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, launching);
-        if use_official {
-            let env = extensions::Env {
-                state: &self.state,
-                local: &self.local,
-                theme: &self.prefs.theme,
-                zoom: self.prefs.zoom,
-                client: &self.client,
-                actions,
-            };
-            if self
-                .registry
-                .with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| {
-                    lib.set_game_launch_route(app_id, client::LaunchRoute::OfficialSteam);
-                })
-                .is_none()
-            {
-                client::set_app_launch_route(app_id, client::LaunchRoute::OfficialSteam);
-            }
-            let AntiCheatNotice { app_id, install_dir, args, skip_cloud } = notice;
-            self.client.send(if skip_cloud {
-                Command::LaunchWithoutCloud { app_id, install_dir, args }
-            } else {
-                Command::Launch { app_id, install_dir, args }
-            });
-        } else if play {
-            self.prefs.anti_cheat_acknowledged.insert(app_id);
-            client::acknowledge_anti_cheat(app_id);
-            let AntiCheatNotice { app_id, install_dir, args, skip_cloud } = notice;
-            self.client.send(if skip_cloud {
-                Command::LaunchWithoutCloud { app_id, install_dir, args }
-            } else {
-                Command::Launch { app_id, install_dir, args }
-            });
-        }
+        self.client.send(if skip_cloud { Command::LaunchWithoutCloud { app_id, install_dir, args } } else { Command::Launch { app_id, install_dir, args } });
     }
 
     fn show_window(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, token: Option<String>) {
@@ -3061,7 +3025,7 @@ impl eframe::App for SteamApp {
                 crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, starts);
             }
             self.web_game_question(&ctx);
-            self.anti_cheat_notice(&ctx, &mut actions);
+            self.anti_cheat_question(&ctx, &mut actions);
             crate::builtin::tools::notice(self, &ctx);
             self.shared_copy_question(&ctx);
             self.old_saves_question(&ctx);

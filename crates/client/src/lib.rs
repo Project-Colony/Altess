@@ -957,7 +957,7 @@ pub enum Event {
     /// A game asked for Steam's overlay (see `ipc::protocol::Request::Overlay`
     /// for `dialog` and `target`): Altess's overlay should open there.
     GameOverlay { app_id: AppId, dialog: String, target: String },
-    /// Launch paused before a detected anti-cheat game uses the headless host.
+    /// Launch paused: the player chooses how a game with anti-cheat starts.
     AntiCheatWarning { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool },
     /// Launch paused because the game's Proton, its runtime or its
     /// redistributables aren't installed. Send the launch again with
