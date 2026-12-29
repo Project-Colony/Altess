@@ -1554,8 +1554,8 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
     if !asked {
         tell_steam(&exe, &request, given_up).map_err(|e| format!("Couldn't ask Steam to start the game: {e}"))?;
     }
-    // Steam may update the game first; give it a while.
-    let runs = wait_until(Duration::from_secs(600), || app_running(app_id) || given_up());
+    // Steam may update the game, install what comes with it and prepare its shaders first.
+    let runs = wait_until(Duration::from_secs(1800), || app_running(app_id) || given_up());
     if given_up() && !app_running(app_id) {
         return give_up();
     }
@@ -4092,18 +4092,20 @@ mod win {
     }
 
     /// Steam starts every game as `reaper SteamLaunch AppId=<id> -- ...`.
-    /// `None`: is there one of any game?
+    /// `None`: is there one of any game? What it installs for a game before the
+    /// start (anti-cheat, redistributables) also has `Install=1` and is no game.
     pub fn steam_launch_running(app_id: Option<AppId>) -> bool {
         let want = app_id.map(|id| format!("AppId={id}"));
         pids().any(|pid| {
             let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
             let mut args = raw.split(|b| *b == 0).take_while(|a| *a != b"--");
-            let (mut launch, mut id) = (false, false);
+            let (mut launch, mut id, mut install) = (false, false, false);
             for a in &mut args {
                 launch |= a == b"SteamLaunch";
+                install |= a == b"Install=1";
                 id |= want.as_ref().map_or(a.starts_with(b"AppId="), |want| a == want.as_bytes());
             }
-            launch && id
+            launch && id && !install
         })
     }
 
@@ -5402,7 +5404,7 @@ mod tests {
         // A game goes along with the start of Steam, which would lose it when it
         // came a moment later. A Steam that is open is asked on its own.
         assert!(!steam_running());
-        program("steam", "case \"$*\" in *-applaunch*) /bin/sh -c '/bin/sleep 1; :' reaper SteamLaunch AppId=4100000011 -- game & ;; esac\n[ \"$1\" = -silent ] || exit 0\necho $$ > \"$HOME/.steam/steam.pid\"\n/bin/sleep 30");
+        program("steam", "case \"$*\" in *-applaunch*) (/bin/sh -c '/bin/sleep 1; :' reaper SteamLaunch AppId=4100000011 Install=1 -- setup; /bin/sleep 1; /bin/sh -c '/bin/sleep 1; :' reaper SteamLaunch AppId=4100000011 -- game) & ;; esac\n[ \"$1\" = -silent ] || exit 0\necho $$ > \"$HOME/.steam/steam.pid\"\n/bin/sleep 30");
         let args = LaunchArgs { user: "-windowed".into(), connect: "+connect 192.168.1.10:27015".into(), ..Default::default() };
         let play = |given_up: bool| {
             let mut started = false;
@@ -5410,7 +5412,9 @@ mod tests {
         };
         let request = "<-applaunch><4100000011><-windowed><+connect><192.168.1.10:27015>";
         let start = format!("{}{request}", LEAN.map(|o| format!("<{o}>")).concat());
+        let since = Instant::now();
         assert_eq!(play(false), Ok(true));
+        assert!(since.elapsed() >= Duration::from_millis(2900), "the setup before the game was taken for the game: {:?}", since.elapsed());
         assert_eq!(said(1), [start.as_str()]);
         assert_eq!(play(false), Ok(true));
         assert_eq!(said(1), [request]);
@@ -5456,9 +5460,11 @@ mod tests {
         let start = |args: &[&str]| Command::new("sh").args(["-c", "read _", "reaper"]).args(args).stdin(std::process::Stdio::piped()).spawn().unwrap();
         let mut game = start(&["SteamLaunch", "AppId=4100000007", "--", "game"]);
         let mut other = start(&["--", "SteamLaunch", "AppId=4100000008"]);
+        let mut setup = start(&["SteamLaunch", "AppId=4100000009", "Install=1", "--", "setup"]);
         assert!(win::steam_launch_running(Some(4_100_000_007)) && win::steam_launch_running(None));
         assert!(!win::steam_launch_running(Some(410)) && !win::steam_launch_running(Some(4_100_000_008)));
-        for child in [&mut game, &mut other] {
+        assert!(!win::steam_launch_running(Some(4_100_000_009)), "what comes before the game is not the game");
+        for child in [&mut game, &mut other, &mut setup] {
             child.kill().unwrap();
             child.wait().unwrap();
         }
