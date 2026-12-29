@@ -143,7 +143,10 @@ fn is_steam_drm(mode: &client::LaunchMode) -> bool {
 
 /// Where a game's Steam features come from, in words: the name of the way and
 /// why it is taken (see docs/steam-compatibility.md).
-fn steam_features(mode: &client::LaunchMode) -> (&'static str, String) {
+fn steam_features(id: AppId, mode: &client::LaunchMode) -> (&'static str, String) {
+    if let client::LaunchMode::OfficialSteam { anti_cheat } = mode && client::anti_cheat_unanswered(id, mode) {
+        return (t!("Altess asks how to start it"), t!("Uses {name}: before the first start, you choose between the official Steam client and the windowless Steam host.", name = anti_cheat));
+    }
     let (label, mut why) = match mode {
         client::LaunchMode::Altess => (t!("Altess"), t!("Achievements, cloud saves and friends work through Altess.").to_string()),
         client::LaunchMode::OfficialSteam { anti_cheat } => (if anti_cheat == client::STEAM_DRM { t!("Runs through Steam (Steam DRM)") } else if cfg!(windows) && anti_cheat != "Steam" { t!("Runs through Steam (anti-cheat)") } else { t!("Runs through Steam") }, t!("Uses {name}: starts through the official Steam client, which opens in the background.", name = anti_cheat)),
@@ -963,7 +966,7 @@ impl Extension for Library {
         });
         if !cfg!(windows) {
             let before = self.through_steam;
-            super::settings::switch(ui, &t, t!("Start games through the official Steam client"), t!("Altess uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game."), &mut self.through_steam);
+            super::settings::switch(ui, &t, t!("Start games through the official Steam client"), t!("Altess uses the windowless Steam host by default, and asks before the first start of a game with anti-cheat. Turn this on to use the official client for every game."), &mut self.through_steam);
             if self.through_steam != before {
                 client::launch_through_steam(self.through_steam);
             }
@@ -3382,7 +3385,7 @@ impl Library {
                                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                             }
                             if let Some(mode) = mode {
-                                let (mode, why) = steam_features(&mode);
+                                let (mode, why) = steam_features(id, &mode);
                                 ui.add_space(20.0);
                                 ui.scope(|ui| w::stat(ui, t, t!("Steam features"), mode)).response.on_hover_text(why);
                             }

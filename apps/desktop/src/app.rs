@@ -1197,6 +1197,8 @@ impl SteamApp {
                             args: args.clone(),
                             skip_cloud: *skip_cloud,
                         });
+                        // The click may have been in the window of the friends or of a chat.
+                        self.steam.settings.to_main |= ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().focused == Some(false));
                     }
                 }
                 Event::ToolsMissing { app_id, install_dir, args, skip_cloud, missing } => {
@@ -1850,15 +1852,17 @@ impl SteamApp {
         use i18n::t;
         let Some(notice) = self.anti_cheat_notices.front() else { return };
         let title = t!("How should {name} start?", name = self.state.app_name(notice.app_id).unwrap_or_default());
-        let text = [
+        let mut text = vec![
             t!("This game has anti-cheat. The official Steam client is the safe way to start it. Altess opens it without a window and closes it after the game. That takes longer and needs more memory."),
             t!("Altess can also start it itself, with the windowless Steam host. That is faster and needs less memory."),
             t!("The anti-cheat may see this as an unsupported setup. That can mean a kick, a game ban or a Steam (VAC) ban on your account, and bans are usually permanent."),
             t!("Some games won't start, or can't go online, without the official client."),
-            t!("Altess remembers your answer for this game. Manage › Launch route changes it."),
         ];
+        // Big Picture has no such menu.
+        text.push(if self.bigpicture.active { t!("Altess remembers your answer for this game. The library on the desktop can change it.") } else { t!("Altess remembers your answer for this game. Manage › Launch route changes it.") });
+        let text: Vec<String> = text.into_iter().map(String::from).collect();
         let buttons = [(t!("Start through official Steam"), Look::Main), (t!("Start through Altess"), Look::Danger), (t!("Cancel"), Look::Other)];
-        let Some(answer) = question(ctx, &self.prefs.theme, "anti-cheat-launch", &title, &text.map(String::from), &buttons) else { return };
+        let Some(answer) = question(ctx, &self.prefs.theme, "anti-cheat-launch", &title, &text, &buttons) else { return };
         let AntiCheatNotice { app_id, install_dir, args, skip_cloud } = self.anti_cheat_notices.pop_front().unwrap();
         crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, answer < 2);
         let route = match answer {

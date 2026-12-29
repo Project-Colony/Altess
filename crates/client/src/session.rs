@@ -5233,12 +5233,12 @@ impl Online {
                 // The official client runs it; we only follow along. No
                 // GamesPlayed from us (Steam sends its own) and no cloud sync.
                 self.running.insert(app_id, 0);
-                self.stop_flags.insert(app_id, stop_flag);
+                self.stop_flags.insert(app_id, stop_flag.clone());
                 self.official.insert(app_id, dir.to_path_buf());
                 let (tx, sink, args, me, offline) = (exit_tx.clone(), sink.clone(), args.clone(), self.me, self.link != Link::Online);
                 tokio::task::spawn_blocking(move || {
                     let started = || sink(Event::GameStarted { app_id });
-                    if let Err(e) = launch::run_through_steam(app_id, &args, me, offline, started) {
+                    if let Err(e) = launch::run_through_steam(app_id, &args, me, offline, &stop_flag, started) {
                         sink(Event::Error(e));
                     }
                     let _ = tx.send((app_id, None));
