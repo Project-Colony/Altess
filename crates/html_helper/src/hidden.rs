@@ -1209,7 +1209,7 @@ fn show(gtk: &Extra, shown: &Shown, on: bool) {
     unsafe extern "C" fn away(_: Ptr) -> c_int {
         let Some((gtk, shown)) = both() else { return 0 };
         shown.turns.set(shown.turns.get() + 1);
-        if shown.turns.get() * TURN < 10 * 60 && !memory_is_short() {
+        if shown.turns.get() * TURN < 2 * 60 && !memory_is_short() {
             return 1;
         }
         shown.away.set(0);
