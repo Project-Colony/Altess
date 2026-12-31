@@ -67,7 +67,8 @@ In the film, the name of the account and the wallpaper are hidden, and the pictu
 
 [Features](docs/features.md) compares all of it with Valve's client, gaps included.
 
-Games with anti-cheat start through Valve's official client by default, and Altess does not touch them. On Linux, keep
+Before the first start of a game with anti-cheat, Altess asks how to start it. Valve's official client is the safe answer,
+and Altess does not touch the game then. On Linux, keep
 Steam installed: Altess uses its files for Proton, for Steam's DRM and for those games.
 
 ## Installation
@@ -113,7 +114,8 @@ Trailers and recordings need `ffmpeg`, their sound `libpulse`, and Steam's own p
 
 The first start copies Aurora's settings and sign-ins, and leaves Aurora as it was. Games and Proton prefixes that Aurora
 keeps in its own folder are used where they are, so keep `~/.local/share/steaminrust` while Altess needs them. If Aurora
-stopped in the middle of moving a game, let Aurora finish that first.
+stopped in the middle of moving a game, let Aurora finish that first. If you never chose a theme in Aurora, Altess starts
+with Steam Desktop; Settings › Appearance has Aurora's look too.
 
 ## Documentation
 

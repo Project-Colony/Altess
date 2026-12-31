@@ -6,8 +6,8 @@ Altess found no Steam and said "no connection to Steam" (or quit).
 
 The game page shows how a Steam game will start. Altess prefers the
 windowless host when online and with Steam's engine and the host helper
-available. Games with anti-cheat are the exception: they start through the
-official client. On Linux, the official-client setting does the same for every
+available. Games with anti-cheat are the exception: Altess asks before their
+first start, and the official client is the safe answer. On Linux, the official-client setting does the same for every
 game.
 
 | Route | Steam features from |
@@ -37,8 +37,8 @@ If one save of a game has a conflict, none of them moves until the player has
 chosen a side.
 
 **Manage › Launch route** picks the host or the official client for one game.
-Altess asks for confirmation the first time it starts a detected anti-cheat
-game through the host. Continuing saves that acknowledgement for the game.
+For a detected anti-cheat game Altess asks before the first start, and keeps the
+answer there.
 
 ## 1. Our steamclient (games without anti-cheat)
 
@@ -370,9 +370,10 @@ While developing, the launcher also finds
 
 ## 2. Anti-cheat and the official Steam fallback
 
-Detected anti-cheat games start through the official Steam client, unless you
-chose the windowless host for the game. The warning before such a launch covers
-launch failures, kicks and bans.
+Before the first start of a detected anti-cheat game, you choose between the
+official Steam client and the windowless host. The question names the launch
+failures, kicks and bans that can follow on the host. Without a host, or while
+the official client is open, that client starts the game without a question.
 
 Detection (`launch::anti_cheat`), safe side when unsure:
 

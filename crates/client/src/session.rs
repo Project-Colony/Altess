@@ -1199,7 +1199,7 @@ async fn online(
             if let Err(e) = launch::safe_connect_args(&args.connect) {
                 sink(Event::Error(e));
             } else if !st.running.contains_key(&app_id)
-                && app.zip(mode.as_ref()).is_some_and(|(app, mode)| launch::needs_anti_cheat_warning(app, &install_dir, mode))
+                && app.zip(mode.as_ref()).is_some_and(|(app, mode)| st.asks_about_anti_cheat(app, &install_dir, mode, args.controller))
             {
                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: true });
                 st.launch_given_up(app_id, sink);
@@ -1503,7 +1503,7 @@ async fn online(
                                 sink(Event::CdKeyFirst { app_id, install_dir, args });
                                 continue;
                             }
-                            if !st.running.contains_key(&app_id) && launch::needs_anti_cheat_warning(app, &install_dir, &mode) {
+                            if !st.running.contains_key(&app_id) && st.asks_about_anti_cheat(app, &install_dir, &mode, args.controller) {
                                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: false });
                                 continue;
                             }
@@ -4909,6 +4909,11 @@ impl Online {
         }
     }
 
+    fn asks_about_anti_cheat(&self, app: &OwnedApp, dir: &std::path::Path, mode: &crate::LaunchMode, controller: u8) -> bool {
+        // Without a connection there is no host to choose.
+        launch::asks_about_anti_cheat(app, dir, mode, || if self.link == Link::Online { launch::mode_by_host(app, dir, controller) } else { mode.clone() })
+    }
+
     /// Give `errand` to Valve's programs. `busy`: a copy or a move works on the
     /// files of this game.
     fn hand_over(&self, errand: crate::Errand, busy: impl Fn(AppId) -> bool, sink: &Sink) {
@@ -5199,7 +5204,7 @@ impl Online {
         }
         let mode = self.game_launch_mode(app, dir, args.controller);
         // The available Steam route can change during shader compilation.
-        if launch::needs_anti_cheat_warning(app, dir, &mode) {
+        if self.asks_about_anti_cheat(app, dir, &mode, args.controller) {
             sink(Event::AntiCheatWarning { app_id, install_dir: dir.to_path_buf(), args: args.clone(), skip_cloud: true });
             return Ok(());
         }
@@ -5228,12 +5233,12 @@ impl Online {
                 // The official client runs it; we only follow along. No
                 // GamesPlayed from us (Steam sends its own) and no cloud sync.
                 self.running.insert(app_id, 0);
-                self.stop_flags.insert(app_id, stop_flag);
+                self.stop_flags.insert(app_id, stop_flag.clone());
                 self.official.insert(app_id, dir.to_path_buf());
                 let (tx, sink, args, me, offline) = (exit_tx.clone(), sink.clone(), args.clone(), self.me, self.link != Link::Online);
                 tokio::task::spawn_blocking(move || {
                     let started = || sink(Event::GameStarted { app_id });
-                    if let Err(e) = launch::run_through_steam(app_id, &args, me, offline, started) {
+                    if let Err(e) = launch::run_through_steam(app_id, &args, me, offline, &stop_flag, started) {
                         sink(Event::Error(e));
                     }
                     let _ = tx.send((app_id, None));

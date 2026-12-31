@@ -7,8 +7,9 @@
 //! what was put away took about a third of its size.
 //!
 //! Only Steam is asked for. It runs in a scope of its own for this, and it starts
-//! every game in another one (`app-steam-app<id>-<pid>.scope`): the game and its
-//! anti-cheat are left alone. Without a scope of the game nothing is put away.
+//! every game in another one (`app-app<id>.slice/app-steam-app<id>-<pid>.scope`):
+//! the game and its anti-cheat are left alone. Without a scope of the game nothing
+//! is put away.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -75,10 +76,14 @@ fn number(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse().ok())
 }
 
-/// Whether a game runs in a scope of its own beside `scope`.
+/// Whether a game runs in a scope of its own beside `scope`, or in a slice there.
 fn game_is_apart(scope: &Path) -> bool {
-    let beside = scope.parent().and_then(|slice| slice.read_dir().ok());
-    beside.is_some_and(|mut dir| dir.any(|entry| entry.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("app-steam-app"))))
+    let names = |dir: &Path| -> Vec<String> { dir.read_dir().into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect() };
+    let game = |name: &String| name.starts_with("app-steam-app") && name.ends_with(".scope");
+    scope.parent().is_some_and(|slice| {
+        let beside = names(slice);
+        beside.iter().any(game) || beside.iter().filter(|name| name.ends_with(".slice")).any(|name| names(&slice.join(name)).iter().any(game))
+    })
 }
 
 /// Ask Linux to put the memory of this Steam into swap. Nothing happens without
@@ -136,9 +141,15 @@ mod tests {
         let slice = std::env::temp_dir().join(format!("altess-scopes-{}", std::process::id()));
         let steam = slice.join("altess-steam-1.scope");
         std::fs::create_dir_all(&steam).unwrap();
+        // The slice of a game that has ended may stay for a moment.
+        std::fs::create_dir(slice.join("app-app480.slice")).unwrap();
         assert!(!game_is_apart(&steam));
-        std::fs::create_dir(slice.join("app-steam-app480-7.scope")).unwrap();
-        assert!(game_is_apart(&steam));
+        // As Steam did it in December 2026, and as it did before.
+        for game in ["app-app480.slice/app-steam-app480-7.scope", "app-steam-app480-7.scope"] {
+            std::fs::create_dir(slice.join(game)).unwrap();
+            assert!(game_is_apart(&steam), "{game}");
+            std::fs::remove_dir(slice.join(game)).unwrap();
+        }
         std::fs::remove_dir_all(&slice).unwrap();
     }
 

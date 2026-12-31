@@ -1764,7 +1764,7 @@
 "Home" = "Главная"
 "My profile" = "Мой профиль"
 "Start games through the official Steam client" = "Запускать игры через официальный клиент Steam"
-"Altess uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game." = "По умолчанию Altess использует хост Steam без окна, а для игр с античитом — официальный клиент. Включите эту настройку, чтобы запускать все игры через официальный клиент."
+"Altess uses the windowless Steam host by default, and asks before the first start of a game with anti-cheat. Turn this on to use the official client for every game." = "По умолчанию Altess использует хост Steam без окна, а перед первым запуском игры с античитом спрашивает. Включите эту настройку, чтобы запускать все игры через официальный клиент."
 
 # Steam-DRM games on the headless host / background Steam (Linux & Windows)
 "Your Steam (no window)" = "Ваш Steam (без окна)"
@@ -1781,8 +1781,15 @@
 "Which Proton runs your Windows games (including Steam-DRM games). Automatic follows Steam's own choice per game." = "Какой Proton запускает ваши игры для Windows (включая игры с Steam DRM). «Автоматически» следует выбору самого Steam для каждой игры."
 
 # --- Settings > Library: experimental anti-cheat games on the headless host ---
-"Play anti-cheat games at your own risk" = "Игры с античитом — на свой страх и риск"
-"{name} uses anti-cheat. Altess will start it through the windowless Steam host." = "В игре {name} используется античит. Altess запустит её через хост Steam без окна."
+"How should {name} start?" = "Как запустить {name}?"
+"This game has anti-cheat. The official Steam client is the safe way to start it. Altess opens it without a window and closes it after the game. That takes longer and needs more memory." = "В этой игре есть античит. Безопаснее всего запускать её через официальный клиент Steam. Altess открывает его без окна и закрывает после игры. Это дольше и требует больше памяти."
+"Altess can also start it itself, with the windowless Steam host. That is faster and needs less memory." = "Altess может запустить её и сам, через хост Steam без окна. Это быстрее и требует меньше памяти."
+"Altess remembers your answer for this game. Manage › Launch route changes it." = "Altess запомнит ответ для этой игры. Изменить его можно здесь: Управление › Способ запуска."
+"Start through Altess" = "Запустить через Altess"
+"Altess remembers your answer for this game. The library on the desktop can change it." = "Altess запомнит ответ для этой игры. Изменить его можно в библиотеке на рабочем столе."
+"Altess asks how to start it" = "Altess спросит, как её запустить"
+"Uses {name}: before the first start, you choose between the official Steam client and the windowless Steam host." = "Использует {name}: перед первым запуском вы выбираете между официальным клиентом Steam и хостом Steam без окна."
+"Steam is running but not signed in. Sign in to the Steam window, and the game starts." = "Steam запущен, но вход не выполнен. Войдите в окне Steam, и игра запустится."
 "The anti-cheat may see this as an unsupported setup. That can mean a kick, a game ban or a Steam (VAC) ban on your account, and bans are usually permanent." = "Античит может счесть такую конфигурацию неподдерживаемой. Это может привести к исключению из игры, блокировке в игре или блокировке Steam (VAC) вашей учётной записи, а блокировки обычно бессрочные."
 "Some games won't start, or can't go online, without the official client." = "Некоторые игры без официального клиента не запустятся или не смогут подключиться к сети."
 "Skip" = "Пропустить"
@@ -2883,7 +2890,7 @@
 "Status when Altess starts" = "Статус при запуске Altess"
 "With Invisible, friends see you as offline, and you can still chat." = "В режиме «Невидимка» друзья видят вас не в сети, но вы можете общаться в чате."
 "Launch route" = "Способ запуска"
-"Choose whether this game starts through the windowless Steam host or the official Steam client. Auto uses the official client when the game has anti-cheat." = "Выберите, запускать ли эту игру через фоновый хост Steam без окна или через официальный клиент Steam. «Авто» выбирает официальный клиент, если в игре есть античит."
+"Choose whether this game starts through the windowless Steam host or the official Steam client. With Auto, Altess asks before the first start when the game has anti-cheat." = "Выберите, запускать ли эту игру через фоновый хост Steam без окна или через официальный клиент Steam. В режиме «Авто» Altess спрашивает перед первым запуском, если в игре есть античит."
 "Official Steam client" = "Официальный клиент Steam"
 "Windowless Steam host" = "Фоновый хост Steam без окна"
 "Start through official Steam" = "Запустить через официальный Steam"

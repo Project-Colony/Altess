@@ -1326,7 +1326,7 @@ impl Library {
         if let (Some(o), Some(g)) = (&game.owned, &game.installed) {
             match client::launch_mode_peek(o, &g.install_dir) {
                 Some(mode) => {
-                    let (label, why) = steam_features(&mode);
+                    let (label, why) = steam_features(game.id, &mode);
                     out.push((format!("{} · {label}", t!("Steam features")), why));
                 }
                 None => {

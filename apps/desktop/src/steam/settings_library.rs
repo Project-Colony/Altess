@@ -16,7 +16,7 @@ impl Library {
             *flags.lock().unwrap() = f;
         }
         if !cfg!(windows) {
-            let help = t!("Altess uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game.");
+            let help = t!("Altess uses the windowless Steam host by default, and asks before the first start of a game with anti-cheat. Turn this on to use the official client for every game.");
             if s::setting_switch(ui, t!("Start games through the official Steam client"), help, &mut self.through_steam) {
                 client::launch_through_steam(self.through_steam);
             }

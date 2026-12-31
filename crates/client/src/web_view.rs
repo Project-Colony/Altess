@@ -4,7 +4,7 @@
 //!
 //! It is a second helper beside the one of [`crate::web_window`], with a private
 //! session of its own. The page of a payment never shows here: the helper ends
-//! some minutes after Altess's page was left, and a payment must not end halfway.
+//! two minutes after Altess's page was left, and a payment must not end halfway.
 //! It goes to the window.
 
 // Elsewhere than on Linux `View::new` says no, and nothing here is used.
@@ -163,7 +163,7 @@ pub enum Input<'a> {
     /// An entry of the list, by its place.
     Pick(Option<usize>),
     Answer(bool, &'a str),
-    /// Whether the page is on screen. It pauses while it is not. After ten minutes
+    /// Whether the page is on screen. It pauses while it is not. After two minutes
     /// of that the helper ends, or sooner when memory gets short.
     Show(bool),
 }

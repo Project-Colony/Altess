@@ -657,7 +657,7 @@ impl Library {
             (client::LaunchRoute::OfficialSteam, t!("Official Steam client")),
             (client::LaunchRoute::WindowlessHost, t!("Windowless Steam host")),
         ];
-        let help = t!("Choose whether this game starts through the windowless Steam host or the official Steam client. Auto uses the official client when the game has anti-cheat.");
+        let help = t!("Choose whether this game starts through the windowless Steam host or the official Steam client. With Auto, Altess asks before the first start when the game has anti-cheat.");
         if s::setting(ui, t!("Launch route"), help, |ui| s::choose(ui, &mut route, &routes)) {
             self.set_game_launch_route(app, route);
         }
@@ -1159,7 +1159,8 @@ impl Library {
         // Without that choice it goes to Steam too when it has anti-cheat, or when the settings say so for all games.
         // shortcut: only known of a game that is installed.
         let mode = || client::launch_mode_peek(game.owned.as_ref()?, &game.installed.as_ref()?.install_dir);
-        let anyway = !chosen && matches!(mode(), Some(client::LaunchMode::OfficialSteam { .. }));
+        // A game with anti-cheat asks at its first start, and this is an answer.
+        let anyway = !chosen && mode().is_some_and(|mode| matches!(mode, client::LaunchMode::OfficialSteam { .. }) && !client::anti_cheat_unanswered(game.id, &mode));
         let help = if anyway { t!("This game starts through the official Steam client in any case, so Steam can record it.") } else { t!("The game then starts through the official Steam client, which can record it. Otherwise Steam doesn't take part in the start and nothing is recorded.") };
         let mut on = chosen || anyway;
         if ui.add_enabled_ui(!anyway, |ui| s::setting_switch(ui, t!("Record with Steam"), help, &mut on)).inner {

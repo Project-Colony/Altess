@@ -1494,8 +1494,9 @@ fn wait_until(limit: Duration, f: impl FnMut() -> bool) -> bool {
 /// Steam reports the game running. `steam_id` is the Altess account:
 /// Steam signs in to it by itself when it remembers it. With `offline`,
 /// Steam starts in its own offline mode (if it isn't running already).
-/// Errors are for the player to read.
-pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offline: bool, started: impl FnOnce()) -> Result<(), String> {
+/// `stop` is set when the player gives up the start. Errors are for the player to read.
+pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offline: bool, stop: &std::sync::atomic::AtomicBool, started: impl FnOnce()) -> Result<(), String> {
+    let given_up = || stop.load(std::sync::atomic::Ordering::Acquire);
     let connect = safe_connect_args(&args.connect)?;
     drop(idle_host()?);
     swap_restore_now();
@@ -1505,36 +1506,60 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
     if offline && !steam_running() && remembered_account(steam_id).is_none() {
         return Err("This game runs through the official Steam client. Steam can only start offline for an account it remembers: sign in to Steam once with \"Remember me\" while online.".into());
     }
-    // Started here just for this game: it closes again afterwards.
-    let ours = !steam_running();
-    if ours {
-        start_steam(&exe, steam_id, offline, &LEAN)?;
-    }
-    if !wait_until(Duration::from_secs(20), signed_in) && win::reg_dword(ACTIVE, "ActiveUser").unwrap_or(0) == 0 {
-        // Waiting at the account picker or the sign-in window: nobody is
-        // signed in, so restarting it signed in to this account loses nothing.
-        if remembered_account(steam_id).is_some() {
-            tracing::info!("Steam is waiting for an account; restarting it signed in to this one");
-            quiet(Command::new(&exe).arg("-shutdown")).spawn().map_err(|e| format!("Couldn't restart Steam: {e}"))?;
-            wait_until(Duration::from_secs(60), || !steam_running());
-            start_steam(&exe, steam_id, offline, &LEAN)?;
-        }
-    }
-    if !wait_until(Duration::from_secs(60), signed_in) {
-        return Err("Steam is running but not signed in. Sign in to the Steam window, then press Play again.".into());
-    }
-    restore_login_user();
     // Steam starts the game itself: it only takes arguments, its own launch
     // options (Properties in Steam) do the rest.
     let opts = UserOptions::parse(&args.user);
     if !opts.args_only() {
         tracing::warn!("launch options: variables and wrappers don't apply when the official Steam client starts the game; set them in Steam's launch options");
     }
-    let mut cmd = Command::new(&exe);
-    cmd.arg("-applaunch").arg(app_id.to_string()).args(&opts.args).args(&connect);
-    quiet(&mut cmd).spawn().map_err(|e| format!("Couldn't ask Steam to start the game: {e}"))?;
-    // Steam may update the game first; give it a while.
-    if !wait_until(Duration::from_secs(600), || app_running(app_id)) {
+    let id = app_id.to_string();
+    let request: Vec<&str> = ["-applaunch", &id].into_iter().chain(opts.args.iter().chain(&connect).map(String::as_str)).collect();
+    // Started here just for this game: it closes again afterwards.
+    let ours = !steam_running();
+    let mut asked = ours;
+    if ours {
+        start_steam(&exe, steam_id, offline, &LEAN, &request)?;
+    }
+    // One that just starts needs up to half a minute for the sign-in.
+    if !wait_until(Duration::from_secs(if ours { 75 } else { 20 }), || signed_in() || given_up()) && win::reg_dword(ACTIVE, "ActiveUser").unwrap_or(0) == 0 {
+        // Waiting at the account picker or the sign-in window: nobody is
+        // signed in, so restarting it signed in to this account loses nothing.
+        if remembered_account(steam_id).is_some() {
+            tracing::info!("Steam is waiting for an account; restarting it signed in to this one");
+            quiet(Command::new(&exe).arg("-shutdown")).spawn().map_err(|e| format!("Couldn't restart Steam: {e}"))?;
+            wait_until(Duration::from_secs(60), || !steam_running());
+            start_steam(&exe, steam_id, offline, &LEAN, &request)?;
+            asked = true;
+        }
+    }
+    // Steam still has the game to start, so it goes: nobody would see it come up.
+    let give_up = || {
+        if asked {
+            let _ = quiet(Command::new(&exe).arg("-shutdown")).spawn();
+            wait_until(Duration::from_secs(60), || !steam_running());
+        }
+        Ok(())
+    };
+    let ready = wait_until(Duration::from_secs(60), || signed_in() || given_up());
+    if given_up() {
+        return give_up();
+    }
+    if !ready && asked {
+        return Err("Steam is running but not signed in. Sign in to the Steam window, and the game starts.".into());
+    }
+    if !ready {
+        return Err("Steam is running but not signed in. Sign in to the Steam window, then press Play again.".into());
+    }
+    restore_login_user();
+    if !asked {
+        tell_steam(&exe, &request, given_up).map_err(|e| format!("Couldn't ask Steam to start the game: {e}"))?;
+    }
+    // Steam may update the game, install what comes with it and prepare its shaders first.
+    let runs = wait_until(Duration::from_secs(1800), || app_running(app_id) || given_up());
+    if given_up() && !app_running(app_id) {
+        return give_up();
+    }
+    if !runs {
         return Err("Steam didn't start the game. Check the Steam window for a message.".into());
     }
     started();
@@ -1543,6 +1568,20 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
     }
     while app_running(app_id) {
         std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
+/// How old Steam has to be to hear what it is asked. In its first seconds it
+/// loses that without a word.
+const LISTENS_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
+
+/// Ask the Steam that runs for something. One that was opened a moment ago gets it
+/// a little later.
+fn tell_steam(exe: &Path, request: &[&str], given_up: impl Fn() -> bool) -> std::io::Result<()> {
+    wait_until(LISTENS_AFTER, || given_up() || steam_pid().and_then(win::age).is_none_or(|age| age >= LISTENS_AFTER));
+    if !given_up() {
+        quiet(Command::new(exe).args(request)).spawn()?;
     }
     Ok(())
 }
@@ -1711,7 +1750,9 @@ pub fn close_steam_after_game(pid: u32) {
 /// Linux, see `background_steam`.
 const LEAN: [&str; 6] = ["-silent", "-nofriendsui", "-nochatui", "-cef-single-process", "-cef-disable-gpu", "-cef-disable-gpu-compositing"];
 
-fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str]) -> Result<(), String> {
+/// `request`: what Steam does once it is signed in. It goes along with the start,
+/// because Steam loses what it is asked in its first seconds, without a word.
+fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str], request: &[&str]) -> Result<(), String> {
     match auto_login(steam_id, offline) {
         Some(account) => tracing::info!("starting the official Steam client in the background, signed in as {account}"),
         None => tracing::info!("starting the official Steam client in the background (it doesn't remember this account)"),
@@ -1720,7 +1761,7 @@ fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str]) -> Re
     let mut cmd = if options == LEAN { crate::background_steam::command(exe) } else { Command::new(exe) };
     #[cfg(not(target_os = "linux"))]
     let mut cmd = Command::new(exe);
-    quiet(cmd.args(options)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
+    quiet(cmd.args(options).args(request)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
     if !wait_until(Duration::from_secs(90), steam_running) {
         return Err("Steam didn't start. Open Steam yourself, then press Play again.".into());
     }
@@ -1817,9 +1858,7 @@ fn ask_steam(exe: &Path, address: &str, steam_id: u64) -> Result<(), String> {
     same_user(steam_id)?;
     let ours = !steam_running();
     if ours {
-        // With the address, as the desktop starts Steam for one. Sent on its own
-        // it could come before Steam listens.
-        start_steam(exe, steam_id, false, &["-silent", address]).map_err(|e| {
+        start_steam(exe, steam_id, false, &["-silent"], &[address]).map_err(|e| {
             tracing::warn!("{e}");
             "Steam didn't start. Open Steam yourself, then try again."
         })?;
@@ -1831,7 +1870,7 @@ fn ask_steam(exe: &Path, address: &str, steam_id: u64) -> Result<(), String> {
     restore_login_user();
     if !ours {
         same_user(steam_id)?;
-        quiet(Command::new(exe).arg(address)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
+        tell_steam(exe, &[address], || false).map_err(|e| format!("Couldn't start Steam: {e}"))?;
     }
     Ok(())
 }
@@ -3122,12 +3161,28 @@ pub fn acknowledge_anti_cheat(app_id: AppId) {
     ANTI_CHEAT_ACKNOWLEDGED.lock().unwrap().insert(app_id);
 }
 
-pub(crate) fn needs_anti_cheat_warning(app: &OwnedApp, install_dir: &Path, mode: &LaunchMode) -> bool {
-    if !matches!(mode, LaunchMode::HeadlessHost { .. }) {
-        return false;
+/// Whether the player has to choose how a game with anti-cheat starts: nothing was
+/// chosen for it yet and both ways are open, or it would go to the windowless host
+/// without the warning. `by_host` is how it starts when the host is chosen.
+pub(crate) fn asks_about_anti_cheat(app: &OwnedApp, install_dir: &Path, mode: &LaunchMode, by_host: impl FnOnce() -> LaunchMode) -> bool {
+    let on_host = |mode: &LaunchMode| matches!(mode, LaunchMode::HeadlessHost { .. });
+    if on_host(mode) {
+        let acknowledged = ANTI_CHEAT_ACKNOWLEDGED.lock().unwrap().contains(&app.app_id);
+        return !acknowledged && anti_cheat(app, install_dir).is_some();
     }
-    let acknowledged = ANTI_CHEAT_ACKNOWLEDGED.lock().unwrap().contains(&app.app_id);
-    !acknowledged && anti_cheat(app, install_dir).is_some()
+    app_launch_route(app.app_id) == LaunchRoute::Auto && !prefer_official() && anti_cheat(app, install_dir).is_some() && on_host(&by_host())
+}
+
+/// The same as [`asks_about_anti_cheat`] for a mode that is known already, which
+/// spares a look into the folder of the game.
+pub fn anti_cheat_unanswered(app: AppId, mode: &LaunchMode) -> bool {
+    let named = matches!(mode, LaunchMode::OfficialSteam { anti_cheat } if ![STEAM_DRM, "Steam", "Steam for Linux"].contains(&anti_cheat.as_str()));
+    named && app_launch_route(app) == LaunchRoute::Auto && !prefer_official() && headless_host_available() && !official_steam_open()
+}
+
+/// How the game would start on the windowless host, or what comes instead.
+pub(crate) fn mode_by_host(app: &OwnedApp, install_dir: &Path, controller: u8) -> LaunchMode {
+    mode_with_options(app, install_dir, controller, headless_host_available() && !official_steam_open(), LaunchRoute::WindowlessHost, false)
 }
 
 /// Linux: a Proton/compat tool (its internal name) the player chose in
@@ -3890,6 +3945,11 @@ mod win {
         image(pid).is_some_and(|(alive, _)| alive)
     }
 
+    /// Not needed: Steam says here when it is signed in.
+    pub fn age(_: u32) -> Option<std::time::Duration> {
+        None
+    }
+
     pub fn is_steam_process(pid: u32) -> bool {
         image(pid).is_some_and(|(alive, name)| alive && name.to_lowercase().ends_with("\\steam.exe"))
     }
@@ -3997,6 +4057,17 @@ mod win {
     pub fn is_alive(pid: u32) -> bool {
         pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
     }
+    /// How long a process has been running.
+    pub fn age(pid: u32) -> Option<std::time::Duration> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // Behind the name, which may hold anything: the state is the third field, the start the 22nd.
+        let start: f64 = stat.rsplit_once(") ")?.1.split(' ').nth(19)?.parse().ok()?;
+        // SAFETY: a plain question.
+        let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+        let up: f64 = std::fs::read_to_string("/proc/uptime").ok()?.split(' ').next()?.parse().ok()?;
+        std::time::Duration::try_from_secs_f64(up - start / ticks).ok()
+    }
+
     pub fn is_steam_process(pid: u32) -> bool {
         is_alive(pid) && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "steam")
     }
@@ -4021,18 +4092,20 @@ mod win {
     }
 
     /// Steam starts every game as `reaper SteamLaunch AppId=<id> -- ...`.
-    /// `None`: is there one of any game?
+    /// `None`: is there one of any game? What it installs for a game before the
+    /// start (anti-cheat, redistributables) also has `Install=1` and is no game.
     pub fn steam_launch_running(app_id: Option<AppId>) -> bool {
         let want = app_id.map(|id| format!("AppId={id}"));
         pids().any(|pid| {
             let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
             let mut args = raw.split(|b| *b == 0).take_while(|a| *a != b"--");
-            let (mut launch, mut id) = (false, false);
+            let (mut launch, mut id, mut install) = (false, false, false);
             for a in &mut args {
                 launch |= a == b"SteamLaunch";
+                install |= a == b"Install=1";
                 id |= want.as_ref().map_or(a.starts_with(b"AppId="), |want| a == want.as_bytes());
             }
-            launch && id
+            launch && id && !install
         })
     }
 
@@ -4406,18 +4479,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = OwnedApp { app_id: 4_000_000_222, ..Default::default() };
         let host = LaunchMode::HeadlessHost { steam_drm: false };
-        assert!(!needs_anti_cheat_warning(&app, &dir, &host));
+        let asks = |app: &OwnedApp, mode: &LaunchMode, by_host: &LaunchMode| asks_about_anti_cheat(app, &dir, mode, || by_host.clone());
+        let steam = LaunchMode::OfficialSteam { anti_cheat: "Valve Anti-Cheat".into() };
+        assert!(!asks(&app, &host, &host) && !asks(&app, &steam, &host), "no anti-cheat");
 
         app.categories.push(CATEGORY_VAC);
-        let steam = LaunchMode::OfficialSteam { anti_cheat: "Valve Anti-Cheat".into() };
-        assert!(!needs_anti_cheat_warning(&app, &dir, &steam));
-        assert!(needs_anti_cheat_warning(&app, &dir, &host));
-        assert!(needs_anti_cheat_warning(&app, &dir, &host));
+        assert!(asks(&app, &steam, &host), "both ways are open");
+        assert!(!asks(&app, &steam, &steam), "there is no host, or Steam is open");
+        assert!(asks(&app, &host, &host) && asks(&app, &host, &host));
         acknowledge_anti_cheat(app.app_id);
-        assert!(!needs_anti_cheat_warning(&app, &dir, &host));
+        assert!(!asks(&app, &host, &host));
 
         app.app_id += 1;
-        assert!(needs_anti_cheat_warning(&app, &dir, &host));
+        assert!(asks(&app, &host, &host) && asks(&app, &steam, &host));
+        set_app_launch_route(app.app_id, LaunchRoute::OfficialSteam);
+        assert!(!asks(&app, &steam, &host), "it was chosen");
+        set_app_launch_route(app.app_id, LaunchRoute::Auto);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4507,13 +4584,13 @@ mod tests {
         set_app_launch_route(vac.app_id, LaunchRoute::OfficialSteam);
         assert_eq!(app_launch_route(vac.app_id), LaunchRoute::OfficialSteam);
         assert_eq!(mode_with_host(&vac, &dir, 2, true), expected_official_vac);
-        assert!(!needs_anti_cheat_warning(&vac, &dir, &mode_with_host(&vac, &dir, 2, true)));
+        assert!(!asks_about_anti_cheat(&vac, &dir, &mode_with_host(&vac, &dir, 2, true), || expected_host.clone()));
 
         set_app_launch_route(vac.app_id, LaunchRoute::WindowlessHost);
         assert_eq!(app_launch_route(vac.app_id), LaunchRoute::WindowlessHost);
         assert_eq!(mode_with_host(&vac, &dir, 2, true), expected_host);
 
-        assert!(needs_anti_cheat_warning(&vac, &dir, &mode_with_host(&vac, &dir, 2, true)));
+        assert!(asks_about_anti_cheat(&vac, &dir, &mode_with_host(&vac, &dir, 2, true), || expected_host.clone()));
 
         set_app_launch_route(vac.app_id, LaunchRoute::Auto);
         assert_eq!(app_launch_route(vac.app_id), LaunchRoute::Auto);
@@ -5076,7 +5153,7 @@ mod tests {
             let args = LaunchArgs { user: "-novid".into(), connect: payload.clone(), ..Default::default() };
             assert!(spawn(&test_app, &dir, &args, None).is_err(), "spawn must fail closed for {payload}");
             assert!(spawn_with_steamclient(&test_app, &dir, &args, "127.0.0.1:1:tok", "acct", None, None, false).is_err());
-            assert!(run_through_steam(480, &args, 1, false, || {}).unwrap_err().contains("refusing launch"));
+            assert!(run_through_steam(480, &args, 1, false, &Default::default(), || {}).unwrap_err().contains("refusing launch"));
             assert!(run_through_host(&test_app, &dir, &args, "acct", "tok", 1, None, false, || {}).unwrap_err().contains("refusing launch"));
             assert!(!pwned.exists(), "evil wrapper executed!");
             assert!(!out.exists(), "game started despite unsafe connect!");
@@ -5316,8 +5393,39 @@ mod tests {
         close_steam_when_idle(home.join("bin/steam"), || true);
         assert!(wait_until(Duration::from_secs(5), || !OUR_STEAM.lock().unwrap().watched));
         assert!(steam_running() && said(0).is_empty());
-        // SAFETY: it is the script from above.
-        unsafe { libc::kill(steam_pid().unwrap() as i32, libc::SIGKILL) };
+        // SAFETY: it is the script from above, a child of this process.
+        let kill = || unsafe {
+            let steam = steam_pid().unwrap() as i32;
+            libc::kill(steam, libc::SIGKILL);
+            libc::waitpid(steam, std::ptr::null_mut(), 0);
+        };
+        kill();
+
+        // A game goes along with the start of Steam, which would lose it when it
+        // came a moment later. A Steam that is open is asked on its own.
+        assert!(!steam_running());
+        program("steam", "case \"$*\" in *-applaunch*) (/bin/sh -c '/bin/sleep 1; :' reaper SteamLaunch AppId=4100000011 Install=1 -- setup; /bin/sleep 1; /bin/sh -c '/bin/sleep 1; :' reaper SteamLaunch AppId=4100000011 -- game) & ;; esac\n[ \"$1\" = -silent ] || exit 0\necho $$ > \"$HOME/.steam/steam.pid\"\n/bin/sleep 30");
+        let args = LaunchArgs { user: "-windowed".into(), connect: "+connect 192.168.1.10:27015".into(), ..Default::default() };
+        let play = |given_up: bool| {
+            let mut started = false;
+            run_through_steam(4_100_000_011, &args, ME, false, &given_up.into(), || started = true).map(|()| started)
+        };
+        let request = "<-applaunch><4100000011><-windowed><+connect><192.168.1.10:27015>";
+        let start = format!("{}{request}", LEAN.map(|o| format!("<{o}>")).concat());
+        let since = Instant::now();
+        assert_eq!(play(false), Ok(true));
+        assert!(since.elapsed() >= Duration::from_millis(2900), "the setup before the game was taken for the game: {:?}", since.elapsed());
+        assert_eq!(said(1), [start.as_str()]);
+        assert_eq!(play(false), Ok(true));
+        assert_eq!(said(1), [request]);
+        assert_eq!(play(true), Ok(false));
+        assert!(said(0).is_empty() && steam_running(), "a Steam that was open stays, and hears nothing of it");
+        kill();
+        // Given up while Steam starts: it still has the game to start, so it closes.
+        program("steam", "[ \"$1\" = -shutdown ] && /bin/kill -9 $(/bin/cat \"$HOME/.steam/steam.pid\") && /bin/rm \"$HOME/.steam/steam.pid\"\n[ \"$1\" = -silent ] || exit 0\necho $$ > \"$HOME/.steam/steam.pid\"\n/bin/sleep 30");
+        assert_eq!(play(true), Ok(false));
+        assert_eq!(said(2), [start.as_str(), "<-shutdown>"]);
+        assert!(!steam_running());
     }
 
     #[test]
@@ -5352,9 +5460,11 @@ mod tests {
         let start = |args: &[&str]| Command::new("sh").args(["-c", "read _", "reaper"]).args(args).stdin(std::process::Stdio::piped()).spawn().unwrap();
         let mut game = start(&["SteamLaunch", "AppId=4100000007", "--", "game"]);
         let mut other = start(&["--", "SteamLaunch", "AppId=4100000008"]);
+        let mut setup = start(&["SteamLaunch", "AppId=4100000009", "Install=1", "--", "setup"]);
         assert!(win::steam_launch_running(Some(4_100_000_007)) && win::steam_launch_running(None));
         assert!(!win::steam_launch_running(Some(410)) && !win::steam_launch_running(Some(4_100_000_008)));
-        for child in [&mut game, &mut other] {
+        assert!(!win::steam_launch_running(Some(4_100_000_009)), "what comes before the game is not the game");
+        for child in [&mut game, &mut other, &mut setup] {
             child.kill().unwrap();
             child.wait().unwrap();
         }
@@ -5366,7 +5476,7 @@ mod tests {
         let first = HostCount::acquire().expect("idle host acquires");
         assert!(HostCount::acquire().is_err(), "running host must reject concurrent acquire");
         // Nor may the official client start beside it, for an anti-cheat game say.
-        let official = run_through_steam(480, &LaunchArgs::default(), 1, true, || {});
+        let official = run_through_steam(480, &LaunchArgs::default(), 1, true, &Default::default(), || {});
         assert!(official.unwrap_err().contains("windowless Steam host"));
         first.begin_stopping();
         let releaser = std::thread::spawn(move || {

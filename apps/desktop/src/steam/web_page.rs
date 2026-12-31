@@ -6,7 +6,8 @@
 //!
 //! Its pages are steps in Altess's own history, as in Steam's client, so the
 //! arrows go through the library and the store in the order of the visits. The
-//! page waits for some minutes when another one is shown, as it was left.
+//! page waits for two minutes when another one is shown, as it was left. After
+//! that its address loads again.
 //!
 //! When the page cannot be drawn here, it opens in the window for Steam's pages
 //! or in the browser, as it does without this file.
@@ -153,7 +154,7 @@ impl Extension for WebPage {
     }
 
     /// The page pauses while another one is shown. The program that draws it
-    /// ends by itself after some minutes, see [`Input::Show`].
+    /// ends by itself after two minutes, see [`Input::Show`].
     fn tick(&mut self, ctx: &mut Ctx) {
         if std::mem::take(&mut self.drawn) {
             return;
