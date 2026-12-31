@@ -1,0 +1,10 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Project-Colony/Project-Colony-Resources/main/generated/colony.schema.json",
+  "name": "Altess",
+  "category": "game",
+  "icon": "assets/icon-256.png",
+  "platforms": ["linux"],
+  "releaseFiles": {
+    "linux": { "tag": "latest", "filePattern": "*-x86_64.AppImage" }
+  }
+}
